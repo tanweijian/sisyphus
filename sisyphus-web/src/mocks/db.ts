@@ -290,7 +290,24 @@ export function retryArtifactDeletion(project: string, id: number): DeletionJobR
 // 项目异步删除（票 #139）：冻结即从 PROJECTS 可见面摘除，任务快照独立保留。
 // ---------------------------------------------------------------------------
 
-const PROJECT_DELETIONS: DeletionJobResponse[] = []
+// 演示模式预置四条已冻结项目的清理记录；不占用可见项目列表，也不影响真实 API。
+// 刷新时 queued/running 仍按下方队列规则推进，failed 可手动重试。
+const PROJECT_DELETIONS: DeletionJobResponse[] = (
+  [
+    { id: 900, project_id: 900, project_name: 'demo-cleanup-queued', state: 'queued', attempts: 0, last_error: null },
+    { id: 901, project_id: 901, project_name: 'demo-cleanup-running', state: 'running', attempts: 1, last_error: null },
+    { id: 902, project_id: 902, project_name: 'demo-cleanup-failed', state: 'failed', attempts: 1, last_error: '对象存储删除失败（演示数据）' },
+    { id: 903, project_id: 903, project_name: 'demo-cleanup-completed', state: 'completed', attempts: 1, last_error: null },
+  ] as const
+).map((item, index) => ({
+  ...item,
+  scope: 'project' as const,
+  pipeline_name: null,
+  build_number: null,
+  set_id: null,
+  created_at: NOW - (index + 1) * 3600e3,
+  updated_at: NOW - (index + 1) * 1800e3,
+}))
 const PROJECT_DELETION_FAIL_ONCE = new Set<number>()
 let nextProjectDeletionId = 1_000
 

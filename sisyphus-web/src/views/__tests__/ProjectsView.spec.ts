@@ -297,6 +297,7 @@ describe('ProjectsView 项目列表 + 新建', () => {
   it('测试连接按钮已解禁：点击调 scm-probe + scm-branches，预填默认分支、展示 head', async () => {
     fetchMock
       .mockResolvedValueOnce(jsonResponse(200, [])) // 列表
+      .mockResolvedValueOnce(jsonResponse(200, { items: [] })) // 清理任务
       .mockResolvedValueOnce(jsonResponse(200, { head: 'abc123' })) // scm-probe
       .mockResolvedValueOnce(
         jsonResponse(200, {
@@ -325,7 +326,9 @@ describe('ProjectsView 项目列表 + 新建', () => {
   })
 
   it('保存带 SCM 凭据：POST /projects 含 scm_username/scm_password', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse(200, [])) // 列表
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(200, [])) // 列表
+      .mockResolvedValueOnce(jsonResponse(200, { items: [] })) // 清理任务
     const wrapper = mountView()
     await vi.waitFor(() => expect(wrapper.text()).toContain('暂无项目'))
 

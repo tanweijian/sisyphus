@@ -122,7 +122,7 @@ watch(
 onMounted(() => {
   consumeCreateQuery()
   void load()
-  if (isAdmin.value && route.query.deletion) void loadProjectDeletions()
+  if (isAdmin.value) void loadProjectDeletions()
 })
 
 /** 加载项目列表（按可见性过滤）。 */
