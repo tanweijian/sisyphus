@@ -60,12 +60,20 @@ const filteredProjects = computed(() => {
     [project.name, project.scm_url, project.scm_type].some((value) => value.toLowerCase().includes(searchQuery.value)),
   )
 })
+const visibleProjectDeletions = computed(() => projectDeletions.value.filter((job) =>
+  job.state !== 'completed'
+  && (searchQuery.value === '' || job.project_name.toLowerCase().includes(searchQuery.value)),
+))
+const hasVisibleProjectCards = computed(() =>
+  filteredProjects.value !== null
+  && (filteredProjects.value.length > 0 || visibleProjectDeletions.value.length > 0),
+)
 
 /** 新建表单。 */
 const showForm = ref(false)
 const formRef = ref<FormInst | null>(null)
 const name = ref('')
-const scmType = ref<ScmTypeDto>('git')
+const scmType = ref<ScmTypeDto>('none')
 const scmUrl = ref('')
 const defaultBranch = ref('')
 const scmUsername = ref('')
@@ -233,7 +241,7 @@ async function createProject(): Promise<void> {
     })
     showForm.value = false
     name.value = ''
-    scmType.value = 'git'
+    scmType.value = 'none'
     scmUrl.value = ''
     defaultBranch.value = ''
     scmUsername.value = ''
@@ -365,7 +373,6 @@ function onScmTypeChange(v: ScmTypeDto): void {
           :placeholder="t('projects.scmPasswordPlaceholder')"
         />
       </n-form-item>
-      <p class="form-hint">{{ t('projects.scmCredHint') }}</p>
       </template>
 
       <div class="project-form-actions">
@@ -405,16 +412,21 @@ function onScmTypeChange(v: ScmTypeDto): void {
         </n-tag>
       </div>
 
-      <p v-if="scmType === 'git'" class="form-hint">{{ t('projects.branchPrefillHint') }}</p>
-      <p v-if="scmType !== 'none'" class="form-hint">{{ t('projects.testConnectionHint') }}</p>
-
       <n-alert v-if="submitError" type="error" :title="submitError" role="alert" class="projects-alert" />
       </n-form>
       </n-card>
     </div>
 
+    <n-alert
+      v-if="deletionListError"
+      type="error"
+      :title="deletionListError"
+      role="alert"
+      class="projects-alert"
+    />
+
     <!-- 项目列表（卡片布局；可见性过滤）。 -->
-    <template v-if="filteredProjects && filteredProjects.length > 0">
+    <template v-if="hasVisibleProjectCards">
       <div class="project-card-grid" aria-label="projects">
         <n-card
           v-for="p in filteredProjects"
@@ -447,6 +459,53 @@ function onScmTypeChange(v: ScmTypeDto): void {
             </span>
           </div>
         </n-card>
+
+        <n-card
+          v-for="job in visibleProjectDeletions"
+          :key="`deletion-${job.id}`"
+          class="project-card project-cleanup-card"
+          size="medium"
+          :bordered="true"
+          :data-testid="`project-cleanup-card-${job.id}`"
+        >
+          <template #header>
+            <span class="project-card-name">{{ job.project_name }}</span>
+          </template>
+          <template #header-extra>
+            <n-tag
+              size="small"
+              :bordered="false"
+              round
+              :type="job.state === 'failed' ? 'error' : 'info'"
+            >
+              {{ t(`artifacts.deletionState.${job.state}`) }}
+            </n-tag>
+          </template>
+          <p class="project-card-meta">
+            {{ job.state === 'failed' ? t('projects.cleanupFailed') : t('projects.cleanupInProgress') }}
+          </p>
+          <p v-if="job.last_error" class="project-cleanup-error">{{ job.last_error }}</p>
+          <div class="project-cleanup-actions">
+            <n-button
+              v-if="job.state === 'failed'"
+              size="small"
+              :loading="retryingProjectDeletion === job.id"
+              :data-testid="`retry-project-deletion-${job.id}`"
+              @click="retryProjectDeletion(job)"
+            >
+              {{ t('projects.retryDeletion') }}
+            </n-button>
+            <n-button
+              v-else
+              size="small"
+              :loading="loadingDeletions"
+              :data-testid="`refresh-project-deletion-${job.id}`"
+              @click="loadProjectDeletions"
+            >
+              {{ t('projects.refreshDeletions') }}
+            </n-button>
+          </div>
+        </n-card>
       </div>
     </template>
 
@@ -464,52 +523,10 @@ function onScmTypeChange(v: ScmTypeDto): void {
       </n-empty>
     </div>
 
-    <section v-if="isAdmin" class="project-deletions" data-testid="project-deletions">
-      <header>
-        <h2>{{ t('projects.deletionsTitle') }}</h2>
-        <n-button size="small" :loading="loadingDeletions" @click="loadProjectDeletions">
-          {{ t('projects.refreshDeletions') }}
-        </n-button>
-      </header>
-      <n-alert v-if="deletionListError" type="error">{{ deletionListError }}</n-alert>
-      <ul v-if="projectDeletions.length > 0">
-        <li v-for="job in projectDeletions" :key="job.id" :data-testid="`project-deletion-${job.id}`">
-          <strong>{{ job.project_name }}</strong>
-          <n-tag :type="job.state === 'failed' ? 'error' : job.state === 'completed' ? 'success' : 'info'">
-            {{ t(`artifacts.deletionState.${job.state}`) }}
-          </n-tag>
-          <span v-if="job.last_error" class="project-deletion-error">{{ job.last_error }}</span>
-          <n-button
-            v-if="job.state === 'failed'"
-            size="small"
-            :loading="retryingProjectDeletion === job.id"
-            :data-testid="`retry-project-deletion-${job.id}`"
-            @click="retryProjectDeletion(job)"
-          >
-            {{ t('projects.retryDeletion') }}
-          </n-button>
-        </li>
-      </ul>
-    </section>
   </div>
 </template>
 
 <style scoped>
-.project-deletions header,
-.project-deletions li {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.project-deletions {
-  margin-top: 28px;
-  padding-top: 20px;
-  border-top: 1px solid var(--n-border-color, #e5e7eb);
-}
-.project-deletions header { justify-content: space-between; }
-.project-deletions h2 { margin: 0; font-size: 18px; }
-.project-deletions ul { display: grid; gap: 8px; padding: 0; list-style: none; }
-.project-deletion-error { color: #d03050; }
 /* #98: 自 main.css 原样收编（.n-form 非 inline 时根部无组件样式，无层叠
  * 冲突）。外围卡片样式 + 操作行布局，其余视觉由 NForm 系列提供。 */
 .project-form {
@@ -563,6 +580,29 @@ function onScmTypeChange(v: ScmTypeDto): void {
 .project-card:focus-visible {
   outline: 2px solid var(--sisy-color-primary);
   outline-offset: 2px;
+}
+
+.project-cleanup-card {
+  cursor: default;
+  border-color: color-mix(in srgb, var(--sisy-color-primary) 32%, transparent);
+}
+
+.project-cleanup-card:hover {
+  border-color: color-mix(in srgb, var(--sisy-color-primary) 32%, transparent);
+  box-shadow: none;
+}
+
+.project-cleanup-error {
+  margin: 0 0 10px;
+  color: var(--n-color-error, #d03050);
+  font-size: 12px;
+  word-break: break-word;
+}
+
+.project-cleanup-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: auto;
 }
 
 .project-card-name {

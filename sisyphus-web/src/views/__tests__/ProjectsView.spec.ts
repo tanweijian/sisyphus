@@ -35,6 +35,16 @@ function project(id: number, name: string, scmType: 'git' | 'svn' | 'none', url:
   }
 }
 
+async function selectScm(wrapper: VueWrapper, label: string): Promise<void> {
+  await wrapper.get('.n-base-selection').trigger('click')
+  await vi.waitFor(() => {
+    const option = [...document.querySelectorAll('.n-base-select-option')].find((item) => item.textContent?.includes(label))
+    expect(option).toBeTruthy()
+    ;(option as HTMLElement).click()
+  })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+}
+
 describe('ProjectsView 项目列表 + 新建', () => {
   let pinia: Pinia
   let router: Router
@@ -107,14 +117,12 @@ describe('ProjectsView 项目列表 + 新建', () => {
       return jsonResponse(404, { code: 'NOT_FOUND', message: `no mock for ${url}` })
     })
     const wrapper = mountView()
-    await vi.waitFor(() => expect(wrapper.text()).toContain('暂无项目'))
-
-    await wrapper.get('[data-testid="project-deletions"] button').trigger('click')
-    await vi.waitFor(() => expect(wrapper.find('[data-testid="project-deletion-72"]').exists()).toBe(true))
-    expect(wrapper.get('[data-testid="project-deletion-72"]').text()).toContain('object delete denied')
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="project-cleanup-card-72"]').exists()).toBe(true))
+    expect(wrapper.find('[data-testid="project-deletions"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="project-cleanup-card-72"]').text()).toContain('object delete denied')
     await wrapper.get('[data-testid="retry-project-deletion-72"]').trigger('click')
 
-    await vi.waitFor(() => expect(wrapper.get('[data-testid="project-deletion-72"]').text()).toContain('排队中'))
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="project-cleanup-card-72"]').text()).toContain('排队中'))
     expect(fetchMock.mock.calls.some((call) => call[0] === '/api/v1/project-deletions/72/retry' && call[1]?.method === 'POST')).toBe(true)
     wrapper.unmount()
   })
@@ -129,8 +137,9 @@ describe('ProjectsView 项目列表 + 新建', () => {
       return jsonResponse(404, { code: 'NOT_FOUND', message: 'not found' })
     })
     const wrapper = mountView()
-    await vi.waitFor(() => expect(wrapper.get('[data-testid="project-deletion-71"]').text()).toContain('demo'))
-    expect(wrapper.get('[data-testid="project-deletion-71"]').text()).toContain('排队中')
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="project-cleanup-card-71"]').text()).toContain('demo'))
+    expect(wrapper.get('[data-testid="project-cleanup-card-71"]').text()).toContain('项目正在清理中')
+    expect(wrapper.get('[data-testid="project-cleanup-card-71"]').text()).toContain('排队中')
     wrapper.unmount()
   })
 
@@ -174,6 +183,7 @@ describe('ProjectsView 项目列表 + 新建', () => {
     // 展开新建表单。
     await wrapper.get('.project-empty-action').trigger('click')
     expect(wrapper.text()).toContain('仓库类型')
+    await selectScm(wrapper, 'git')
 
     routes.set('create', jsonResponse(201, project(3, 'newproj', 'git', 'https://x/new.git')))
     await wrapper.get('input[name="project-name"]').setValue('newproj')
@@ -219,14 +229,7 @@ describe('ProjectsView 项目列表 + 新建', () => {
     await vi.waitFor(() => expect(wrapper.text()).toContain('暂无项目'))
 
     await wrapper.get('.project-empty-action').trigger('click')
-    // 选 svn（NSelect 下拉：点开菜单再点选项，jsdom 下需 virtual-scroll 关闭）。
-    await wrapper.get('.n-base-selection').trigger('click')
-    await vi.waitFor(() => {
-      const svnOption = [...document.querySelectorAll('.n-base-select-option')].find((o) => o.textContent === 'svn')
-      expect(svnOption).toBeTruthy()
-      ;(svnOption as HTMLElement).click()
-    })
-    await new Promise((r) => setTimeout(r, 50))
+    await selectScm(wrapper, 'svn')
     expect(wrapper.find('input[name="project-branch"]').exists()).toBe(false)
 
     routes.set('create', jsonResponse(201, project(4, 'legacy', 'svn', 'https://svn/x/trunk')))
@@ -249,7 +252,7 @@ describe('ProjectsView 项目列表 + 新建', () => {
     wrapper.unmount()
   })
 
-  it('无 SCM 项目：隐藏仓库字段并允许空 URL 直接创建', async () => {
+  it('首次新建默认无 SCM，隐藏仓库字段并允许空 URL 直接创建', async () => {
     const routes = new Map<string, Response>()
     fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
@@ -263,14 +266,7 @@ describe('ProjectsView 项目列表 + 新建', () => {
     await vi.waitFor(() => expect(wrapper.text()).toContain('暂无项目'))
 
     await wrapper.get('.project-empty-action').trigger('click')
-    await wrapper.get('.n-base-selection').trigger('click')
-    await vi.waitFor(() => {
-      const noneOption = [...document.querySelectorAll('.n-base-select-option')].find((o) => o.textContent?.includes('无 SCM'))
-      expect(noneOption).toBeTruthy()
-      ;(noneOption as HTMLElement).click()
-    })
-    await new Promise((r) => setTimeout(r, 50))
-
+    expect(wrapper.get('.n-base-selection').text()).toContain('无 SCM')
     expect(wrapper.find('input[name="project-url"]').exists()).toBe(false)
     expect(wrapper.find('input[name="project-branch"]').exists()).toBe(false)
     expect(wrapper.find('button[name="project-test-connection"]').exists()).toBe(false)
@@ -309,6 +305,7 @@ describe('ProjectsView 项目列表 + 新建', () => {
     await vi.waitFor(() => expect(wrapper.text()).toContain('暂无项目'))
 
     await wrapper.get('.project-empty-action').trigger('click')
+    await selectScm(wrapper, 'git')
     const testBtn = wrapper.get('button[name="project-test-connection"]')
     expect((testBtn.element as HTMLButtonElement).disabled).toBe(false)
     await wrapper.get('input[name="project-url"]').setValue('https://x/repo.git')
@@ -333,6 +330,7 @@ describe('ProjectsView 项目列表 + 新建', () => {
     await vi.waitFor(() => expect(wrapper.text()).toContain('暂无项目'))
 
     await wrapper.get('.project-empty-action').trigger('click')
+    await selectScm(wrapper, 'git')
     fetchMock.mockResolvedValueOnce(
       jsonResponse(201, project(5, 'credproj', 'git', 'https://x/c.git')),
     )
@@ -367,6 +365,7 @@ describe('ProjectsView 项目列表 + 新建', () => {
     await vi.waitFor(() => expect(wrapper.text()).toContain('暂无项目'))
 
     await wrapper.get('.project-empty-action').trigger('click')
+    await selectScm(wrapper, 'git')
     fetchMock.mockResolvedValue(jsonResponse(403, { code: 'FORBIDDEN', message: '创建项目为全局管理员专属操作' }))
     await wrapper.get('input[name="project-name"]').setValue('proj')
     await wrapper.get('input[name="project-url"]').setValue('https://x/p.git')
@@ -484,6 +483,7 @@ describe('ProjectsView Naive UI 迁移（#92）', () => {
     await vi.waitFor(() => expect(wrapper.find('.n-empty').exists()).toBe(true))
 
     await wrapper.find('.project-empty-action').trigger('click')
+    await selectScm(wrapper, 'git')
     await wrapper.get('input[name="project-name"]').setValue('proj')
     await wrapper.get('input[name="project-url"]').setValue('git@github.com:x/y.git')
     await wrapper.get('form').trigger('submit')
@@ -514,6 +514,7 @@ describe('ProjectsView Naive UI 迁移（#92）', () => {
     await vi.waitFor(() => expect(wrapper.find('.n-empty').exists()).toBe(true))
 
     await wrapper.find('.project-empty-action').trigger('click')
+    await selectScm(wrapper, 'git')
     const testBtn = wrapper.find('button[name="project-test-connection"]')
     // NTag 徽章容器（初始隐藏）。
     expect(wrapper.find('.probe-badge').exists()).toBe(false)
@@ -547,6 +548,7 @@ describe('ProjectsView Naive UI 迁移（#92）', () => {
     await vi.waitFor(() => expect(wrapper.find('.n-empty').exists()).toBe(true))
 
     await wrapper.find('.project-empty-action').trigger('click')
+    await selectScm(wrapper, 'git')
     routes.set('create', jsonResponse(201, project(3, 'newproj', 'git', 'https://x/new.git')))
     await wrapper.get('input[name="project-name"]').setValue('newproj')
     await wrapper.get('input[name="project-url"]').setValue('https://x/new.git')

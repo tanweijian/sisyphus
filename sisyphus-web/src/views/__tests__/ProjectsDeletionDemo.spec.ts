@@ -79,7 +79,7 @@ describe('ProjectsView 项目清理状态 demo（票 #139）', () => {
     server.close()
   })
 
-  it('进入项目库即展示四种演示状态，删除后可经队列刷新展示 queued/running/completed', async () => {
+  it('清理任务作为项目卡片展示，并在完成后移除', async () => {
     wrapper = mount(Host, {
       attachTo: document.body,
       global: { plugins: [pinia, router, i18n] },
@@ -87,17 +87,18 @@ describe('ProjectsView 项目清理状态 demo（票 #139）', () => {
     await vi.waitFor(() => expect(wrapper?.text()).toContain(PROJECT_NAME))
     expect(wrapper.find(`[data-testid="delete-project-${PROJECT_NAME}"]`).exists()).toBe(false)
     await vi.waitFor(() => expect(deletionListResponses).toBe(1))
-    await vi.waitFor(() => expect(wrapper?.get('[data-testid="project-deletion-900"]').text()).toContain('排队中'))
-    expect(wrapper.get('[data-testid="project-deletion-901"]').text()).toContain('删除中')
-    expect(wrapper.get('[data-testid="project-deletion-902"]').text()).toContain('失败')
-    expect(wrapper.get('[data-testid="project-deletion-902"]').text()).toContain('对象存储删除失败')
-    expect(wrapper.get('[data-testid="project-deletion-903"]').text()).toContain('已完成')
+    await vi.waitFor(() => expect(wrapper?.get('[data-testid="project-cleanup-card-900"]').text()).toContain('排队中'))
+    expect(wrapper.get('[data-testid="project-cleanup-card-901"]').text()).toContain('删除中')
+    expect(wrapper.get('[data-testid="project-cleanup-card-902"]').text()).toContain('失败')
+    expect(wrapper.get('[data-testid="project-cleanup-card-902"]').text()).toContain('对象存储删除失败')
+    expect(wrapper.find('[data-testid="project-cleanup-card-903"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="project-deletions"]').exists()).toBe(false)
 
     const deleted = await fetch(`/api/v1/projects/${PROJECT_NAME}`, { method: 'DELETE' })
     expect(deleted.status).toBe(202)
-    const deletion = () => wrapper?.findAll('li[data-testid^="project-deletion-"]')
+    const deletion = () => wrapper?.findAll('[data-testid^="project-cleanup-card-"]')
       .find((item) => item.text().includes(PROJECT_NAME))
-    const refresh = () => wrapper?.get('[data-testid="project-deletions"] button')
+    const refresh = () => wrapper?.find('[data-testid^="refresh-project-deletion-"]')
     await refresh()?.trigger('click')
     await vi.waitFor(() => expect(deletionListResponses).toBe(2))
     await vi.waitFor(() => expect(deletion()?.text()).toContain('排队中'))
@@ -106,6 +107,6 @@ describe('ProjectsView 项目清理状态 demo（票 #139）', () => {
     await vi.waitFor(() => expect(deletion()?.text()).toContain('删除中'))
     await refresh()?.trigger('click')
     await vi.waitFor(() => expect(deletionListResponses).toBe(4))
-    await vi.waitFor(() => expect(deletion()?.text()).toContain('已完成'))
+    await vi.waitFor(() => expect(deletion()).toBeUndefined())
   })
 })

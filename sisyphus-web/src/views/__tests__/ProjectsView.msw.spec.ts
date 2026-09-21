@@ -51,6 +51,13 @@ describe('ProjectsView demo MSW SCM 创建闭环（#138）', () => {
 
   it('demo 中点击测试连接展示成功 head，并预填 Git 默认分支', async () => {
     wrapper = mount(ProjectsWrapper, { global: { plugins: [router, i18n] } })
+    await vi.waitFor(() => expect(wrapper.find('.n-base-selection').exists()).toBe(true))
+    await wrapper.get('.n-base-selection').trigger('click')
+    await vi.waitFor(() => {
+      const gitOption = [...document.querySelectorAll('.n-base-select-option')].find((item) => item.textContent === 'git')
+      expect(gitOption).toBeTruthy()
+      ;(gitOption as HTMLElement).click()
+    })
     await vi.waitFor(() => expect(wrapper.find('input[name="project-url"]').exists()).toBe(true))
 
     await wrapper.get('input[name="project-url"]').setValue('https://example.com/demo.git')
