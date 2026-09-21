@@ -396,6 +396,8 @@ export interface RecentBuildDto {
   status: BuildStatusDto
   /** 触发源（manual/cron/poll）。 */
   trigger: TriggerSourceDto
+  /** 触发人（构建触发上下文中的业务用户名）。 */
+  trigger_by: string
   /** 开始时刻（Unix 毫秒；未运行 null）。 */
   started_at: number | null
   /** 终态时刻（Unix 毫秒）。 */

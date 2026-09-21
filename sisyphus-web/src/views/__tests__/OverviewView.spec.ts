@@ -165,6 +165,8 @@ describe('OverviewView 工作台（指标卡 + 最近构建 + 右栏）', () => 
     expect(w.text()).toContain('成功 5 · 失败 1')
     // 队列 0 → 空闲副标。
     expect(w.text()).toContain('空闲，无排队')
+    expect(w.find('[aria-label="system health"] .health-summary').text()).toBe('正常')
+    expect(w.find('[aria-labelledby="attention-panel-title"] .attention-count').text()).toBe('无需处理')
     // 顶部指标卡行 4 张，今日构建调整为第一张。
     const metricCards = w.find('section[aria-label="metrics"]').findAll('.metric-card')
     expect(metricCards).toHaveLength(4)
@@ -195,6 +197,44 @@ describe('OverviewView 工作台（指标卡 + 最近构建 + 右栏）', () => 
     expect(w.text()).toContain('首要原因：等待匹配构建机：无在线构建机')
   })
 
+  it('工作台首屏以系统状态和待处理事项为主，并在桌面双栏呈现健康面板', async () => {
+    mockOverview({
+      ...emptySnapshot(),
+      agents_online: 1,
+      agents_total: 2,
+      slots_used: 2,
+      slots_total: 3,
+      queue_depth: 3,
+      queue_reasons: [{ reason: 'no_slot', depth: 3 }],
+      alerts: {
+        has_no_match: false,
+        has_offline_agent: true,
+        has_draining_incompatible: false,
+      },
+      recent_builds: [
+        {
+          project: 'demo',
+          pipeline: 'release',
+          number: 12,
+          status: 'failed',
+          trigger: 'manual',
+          started_at: 1_700_000_000_000,
+          finished_at: 1_700_000_060_000,
+        },
+      ],
+    })
+
+    const w = mountView()
+    await vi.waitFor(() => expect(w.find('[aria-labelledby="attention-panel-title"]').exists()).toBe(true))
+
+    expect(w.find('[aria-labelledby="attention-panel-title"] .attention-count').text()).toBe('3 项')
+    expect(w.find('[data-testid="overview-grid"]').exists()).toBe(true)
+    expect(w.find('[aria-label="system health"]').exists()).toBe(true)
+    expect(w.find('[aria-label="queue alerts"]').text()).toContain('3')
+    expect(w.find('[aria-label="queue alerts"] a').attributes('href')).toBe('/pipelines')
+    expect(w.find('[data-testid="overview-lower-grid"]').exists()).toBe(true)
+  })
+
   it('最近构建行：pipeline #号/项目/状态徽章/触发/耗时/相对时间；点击行 → 构建详情', async () => {
     mockOverview({
       ...emptySnapshot(),
@@ -205,6 +245,7 @@ describe('OverviewView 工作台（指标卡 + 最近构建 + 右栏）', () => 
           number: 12,
           status: 'succeeded',
           trigger: 'manual',
+          trigger_by: 'alice',
           started_at: 1_700_000_000_000,
           finished_at: 1_700_000_060_000,
         },
@@ -218,6 +259,7 @@ describe('OverviewView 工作台（指标卡 + 最近构建 + 右栏）', () => 
     expect(w.find('.run-row').text()).toContain('demo')
     expect(w.find('.run-row .badge').text()).toBe('成功')
     expect(w.find('.run-row').text()).toContain('手动')
+    expect(w.find('.run-row').text()).toContain('alice')
     expect(w.find('.run-row').text()).toContain('1m 0s')
     // 固定历史时间戳 → 相对时间「n 天前」。
     expect(w.find('.run-row').text()).toContain('天前')
@@ -305,6 +347,31 @@ describe('OverviewView 工作台（指标卡 + 最近构建 + 右栏）', () => 
     expect(failedLink.exists()).toBe(true)
     expect(failedLink.text()).toBe('demo / release #12')
     expect(failedLink.attributes('href')).toBe('/projects/demo/pipelines/release/builds/12')
+  })
+
+  it('最近一次构建超时也进入事项台，并直达构建详情', async () => {
+    mockOverview({
+      ...emptySnapshot(),
+      recent_builds: [
+        {
+          project: 'demo',
+          pipeline: 'nightly',
+          number: 7,
+          status: 'timeout',
+          trigger: 'manual',
+          started_at: 1_700_000_000_000,
+          finished_at: 1_700_000_060_000,
+        },
+      ],
+    })
+
+    const w = mountView()
+    await vi.waitFor(() => expect(w.find('section[aria-label="pipeline alerts"]').exists()).toBe(true))
+    const alert = w.find('section[aria-label="pipeline alerts"] [role="alert"]')
+    expect(alert.text()).toContain('构建超时：')
+    expect(alert.find('a.attention-build-link').attributes('href')).toBe(
+      '/projects/demo/pipelines/nightly/builds/7',
+    )
   })
 
   it('构建机事项与流水线事项分别展示在独立告警区', async () => {

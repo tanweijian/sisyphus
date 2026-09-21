@@ -49,6 +49,7 @@ export interface OverviewState {
     number: number
     status: string
     trigger: string
+    triggerBy: string
     startedAt: number | null
     finishedAt: number | null
   }[]
@@ -119,6 +120,7 @@ function fromSnapshot(snap: OverviewSnapshotResponse): OverviewState {
       number: b.number,
       status: b.status,
       trigger: b.trigger,
+      triggerBy: b.trigger_by ?? '',
       startedAt: b.started_at,
       finishedAt: b.finished_at,
     })),

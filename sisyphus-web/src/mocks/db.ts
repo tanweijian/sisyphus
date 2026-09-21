@@ -1767,6 +1767,7 @@ export function overviewSnapshot(
       number: r.summary.number,
       status: r.summary.status,
       trigger: r.summary.trigger,
+      trigger_by: r.summary.trigger_by,
       started_at: r.summary.started_at,
       finished_at: r.summary.finished_at,
     }))

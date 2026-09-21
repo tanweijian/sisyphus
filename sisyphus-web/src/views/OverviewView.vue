@@ -36,6 +36,7 @@ interface RecentBuildRow {
   number: number
   status: string
   trigger: string
+  triggerBy: string
   startedAt: number | null
   finishedAt: number | null
 }
@@ -173,7 +174,7 @@ const healthRows = computed<HealthRow[]>(() => {
 const healthIssues = computed(() => healthRows.value.filter((r) => r.issue))
 
 /**
- * 最近一次构建失败的流水线。
+ * 最近一次异常构建的流水线。
  *
  * 概览快照按最近活动倒序返回，因此同一流水线只保留首条，避免历史失败
  * 在最新构建已成功后仍继续占用事项提示。
@@ -184,8 +185,26 @@ const failedPipelineIssues = computed<RecentBuildRow[]>(() => {
     const key = `${row.project}/${row.pipeline}`
     if (!latestByPipeline.has(key)) latestByPipeline.set(key, row)
   }
-  return [...latestByPipeline.values()].filter((row) => row.status === 'failed')
+  return [...latestByPipeline.values()].filter((row) => row.status === 'failed' || row.status === 'timeout')
 })
+
+function pipelineAttentionPrefix(status: string): string {
+  return status === 'timeout'
+    ? t('overview.timeoutPipelinePrefix')
+    : t('overview.failedPipelinePrefix')
+}
+
+/** 队列压力是处置台中的独立事项，使用快照事实而不是人为阈值。 */
+const queuePressure = computed(() => overview.state?.queueDepth ?? 0)
+
+/** 首屏摘要只回答一个问题：当前是否需要介入。 */
+const systemNeedsAttention = computed(
+  () => healthIssues.value.length > 0 || failedPipelineIssues.value.length > 0 || queuePressure.value > 0,
+)
+
+const attentionCount = computed(
+  () => healthIssues.value.length + failedPipelineIssues.value.length + (queuePressure.value > 0 ? 1 : 0),
+)
 
 const recentBuilds = computed(() =>
   (overview.state?.recentBuilds ?? []).slice(0, RECENT_BUILDS_DISPLAY_LIMIT),
@@ -310,33 +329,10 @@ onMounted(() => {
     </div>
 
     <template v-if="overview.state != null">
-      <!-- 构建机事项与流水线事项分开呈现，分别提供对应的处理入口。 -->
-      <section v-if="healthIssues.length > 0" class="workbench-attention" aria-label="agent alerts">
-        <n-alert type="warning" :title="t('overview.agentAttentionTitle')" :show-icon="true">
-          <ul class="attention-list">
-            <li v-for="issue in healthIssues" :key="issue.key">{{ issue.full }}</li>
-          </ul>
-          <router-link class="attention-link" :to="{ name: 'machines' }">
-            {{ t('overview.reviewAgents') }}
-          </router-link>
-        </n-alert>
-      </section>
-
-      <section v-if="failedPipelineIssues.length > 0" class="workbench-attention" aria-label="pipeline alerts">
-        <n-alert type="warning" :title="t('overview.pipelineAttentionTitle')" :show-icon="true">
-          <ul class="attention-list">
-            <li v-for="build in failedPipelineIssues" :key="`${build.project}-${build.pipeline}-${build.number}`">
-              <span>{{ t('overview.failedPipelinePrefix') }}</span>
-              <router-link class="attention-build-link" :to="buildDetailRoute(build)">
-                {{ build.project }} / {{ build.pipeline }} #{{ build.number }}
-              </router-link>
-            </li>
-          </ul>
-        </n-alert>
-      </section>
-
-      <!-- 指标卡行（原型 metrics-row）。 -->
-      <section class="metric-row" aria-label="metrics">
+      <div class="overview-grid" data-testid="overview-grid">
+        <main class="status-column">
+          <!-- 指标卡行（原型 metrics-row）。 -->
+          <section class="metric-row" aria-label="metrics">
         <div class="metric-card">
           <span class="metric-label">{{ t('overview.metricBuilds') }}</span>
           <span class="metric-value">
@@ -383,9 +379,88 @@ onMounted(() => {
             </span>
           </span>
         </div>
-      </section>
+          </section>
 
-      <div class="dash-main">
+          <section class="attention-panel" aria-labelledby="attention-panel-title">
+            <div class="attention-panel-header">
+              <div>
+                <h2 id="attention-panel-title" class="card-title">{{ t('overview.attentionTitle') }}</h2>
+              </div>
+              <span v-if="systemNeedsAttention" class="attention-count">{{ t('overview.attentionCount', { n: attentionCount }) }}</span>
+              <span v-else class="attention-count attention-count--quiet">{{ t('overview.attentionNone') }}</span>
+            </div>
+
+            <!-- 构建机事项与流水线事项分开呈现，分别提供对应的处理入口。 -->
+            <section v-if="healthIssues.length > 0" class="workbench-attention" aria-label="agent alerts">
+              <n-alert type="warning" :title="t('overview.agentAttentionTitle')" :show-icon="true">
+                <ul class="attention-list">
+                  <li v-for="issue in healthIssues" :key="issue.key">{{ issue.full }}</li>
+                </ul>
+                <router-link class="attention-link" :to="{ name: 'machines' }">
+                  {{ t('overview.reviewAgents') }}
+                </router-link>
+              </n-alert>
+            </section>
+
+            <section v-if="queuePressure > 0" class="workbench-attention" aria-label="queue alerts">
+              <n-alert type="warning" :title="t('overview.queueAttentionTitle')" :show-icon="true">
+                <p class="attention-summary">{{ t('overview.queueAttention', { n: queuePressure }) }}</p>
+                <router-link class="attention-link" :to="{ name: 'pipelines' }">
+                  {{ t('overview.reviewQueue') }}
+                </router-link>
+              </n-alert>
+            </section>
+
+            <section v-if="failedPipelineIssues.length > 0" class="workbench-attention" aria-label="pipeline alerts">
+              <n-alert type="warning" :title="t('overview.pipelineAttentionTitle')" :show-icon="true">
+                <ul class="attention-list">
+                  <li v-for="build in failedPipelineIssues" :key="`${build.project}-${build.pipeline}-${build.number}`">
+                    <span>{{ pipelineAttentionPrefix(build.status) }}</span>
+                    <router-link class="attention-build-link" :to="buildDetailRoute(build)">
+                      {{ build.project }} / {{ build.pipeline }} #{{ build.number }}
+                    </router-link>
+                  </li>
+                </ul>
+              </n-alert>
+            </section>
+          </section>
+        </main>
+
+        <aside class="sisy-card system-health-panel" aria-label="system health">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">{{ t('overview.systemHealth') }}</h2>
+            </div>
+            <span class="health-summary" :class="{ 'health-summary--attention': systemNeedsAttention }">
+              {{ systemNeedsAttention ? t('overview.healthIssue') : t('overview.healthOk') }}
+            </span>
+          </div>
+          <div class="health-facts">
+            <div class="health-fact">
+              <span>{{ t('overview.healthOnline') }}</span>
+              <strong>{{ overview.state.agentsOnline }} / {{ overview.state.agentsTotal }}</strong>
+            </div>
+            <div class="health-fact">
+              <span>{{ t('overview.healthQueue') }}</span>
+              <strong :class="{ 'health-value--attention': queuePressure > 0 }">{{ queuePressure }}</strong>
+            </div>
+            <div class="health-fact">
+              <span>{{ t('overview.healthSlots') }}</span>
+              <strong>{{ overview.state.slotsUsed }} / {{ overview.state.slotsTotal }}</strong>
+            </div>
+          </div>
+          <div class="health-fact-list">
+            <div v-for="row in healthRows" :key="row.key" class="health-fact-row">
+              <span class="health-dot" :class="{ 'health-dot--issue': row.issue }" aria-hidden="true"></span>
+              <span>{{ row.short }}</span>
+              <span class="health-fact-state">{{ row.issue ? t('overview.healthIssue') : t('overview.healthOk') }}</span>
+            </div>
+          </div>
+          <router-link class="panel-link" :to="{ name: 'machines' }">{{ t('overview.reviewAgents') }}</router-link>
+        </aside>
+      </div>
+
+      <div class="dash-main" data-testid="overview-lower-grid">
         <!-- 最近构建（原型 runs-card）。 -->
         <section class="sisy-card runs-card" aria-label="recent builds">
           <div class="card-header">
@@ -398,6 +473,7 @@ onMounted(() => {
             <span class="col-name">{{ t('overview.colName') }}</span>
             <span class="col-status">{{ t('overview.colStatus') }}</span>
             <span class="col-trigger">{{ t('overview.colTrigger') }}</span>
+            <span class="col-trigger-by">{{ t('overview.colTriggerBy') }}</span>
             <span class="col-duration">{{ t('overview.colDuration') }}</span>
             <span class="col-time">{{ t('overview.colTime') }}</span>
           </div>
@@ -417,6 +493,7 @@ onMounted(() => {
                 <span class="badge" :class="statusBadgeClass(row.status)">{{ t(buildStatusKey(row.status)) }}</span>
               </span>
               <span class="col-trigger">{{ t(triggerKey(row.trigger)) }}</span>
+              <span class="col-trigger-by">{{ row.triggerBy || '—' }}</span>
               <span class="col-duration">{{ formatDuration(buildDuration(row)) }}</span>
               <span class="col-time">{{ relativeTimeText(row.finishedAt ?? row.startedAt) }}</span>
             </button>
@@ -514,6 +591,148 @@ onMounted(() => {
   gap: 20px;
 }
 
+/* 首屏：左侧回答系统是否需要介入，右侧保留可扫描的健康事实。 */
+.overview-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(280px, 0.75fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.status-column {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.attention-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  border: 1px solid var(--sisy-color-border);
+  border-radius: var(--sisy-radius-card);
+  background: var(--sisy-color-surface);
+}
+
+.attention-panel-header,
+.attention-panel-header > div {
+  display: flex;
+  align-items: center;
+}
+
+.attention-panel-header > div {
+  align-items: flex-start;
+  flex-direction: column;
+}
+
+.attention-panel-header {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.attention-count,
+.health-summary {
+  color: var(--sisy-color-warning);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.attention-count--quiet,
+.health-summary:not(.health-summary--attention) {
+  color: var(--sisy-color-success);
+}
+
+.attention-summary {
+  margin: 0;
+}
+
+.system-health-panel {
+  align-self: stretch;
+  min-width: 0;
+  padding: 20px;
+}
+
+.system-health-panel .card-header {
+  padding: 0;
+}
+
+.health-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.health-fact {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px;
+  border-radius: var(--sisy-radius-small);
+  background: var(--sisy-color-bg);
+}
+
+.health-fact span {
+  color: var(--sisy-color-text-tertiary);
+  font-size: 10px;
+}
+
+.health-fact strong {
+  color: var(--sisy-color-text);
+  font-size: 15px;
+}
+
+.health-value--attention {
+  color: var(--sisy-color-warning) !important;
+}
+
+.health-fact-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 20px 0;
+}
+
+.health-fact-row {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  color: var(--sisy-color-text-secondary);
+  font-size: 12px;
+}
+
+.health-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--sisy-color-success);
+}
+
+.health-dot--issue {
+  background: var(--sisy-color-danger);
+}
+
+.health-fact-state {
+  color: var(--sisy-color-text-tertiary);
+  font-size: 11px;
+}
+
+.panel-link {
+  margin-top: auto;
+  color: var(--sisy-color-primary);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.panel-link:hover {
+  text-decoration: underline;
+}
+
 .workbench-error {
   margin-bottom: 4px;
 }
@@ -568,12 +787,12 @@ onMounted(() => {
   width: 100%;
 }
 
-/* 主区：最近构建与收藏流水线上下竖列展示。 */
+/* 底部：最近构建与收藏流水线并排，窄屏再收为单列。 */
 .dash-main {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(280px, 0.75fr);
   gap: 20px;
-  align-items: stretch;
+  align-items: start;
 }
 
 .runs-card {
@@ -613,7 +832,7 @@ onMounted(() => {
   font-family: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background 0.15s;
+  transition: background 0.15s, box-shadow 0.15s;
   width: 100%;
 }
 
@@ -621,8 +840,12 @@ onMounted(() => {
   border-bottom: none;
 }
 
-.run-row:hover {
-  background: var(--sisy-color-bg);
+.run-row:hover,
+.run-row:focus-within {
+  position: relative;
+  z-index: 1;
+  background: var(--sisy-color-surface);
+  box-shadow: inset 0 0 0 1px var(--sisy-color-primary), 0 4px 16px rgba(0, 0, 0, 0.06);
 }
 
 .col-name {
@@ -667,6 +890,15 @@ onMounted(() => {
   color: var(--sisy-color-text);
 }
 
+.col-trigger-by {
+  width: 80px;
+  overflow: hidden;
+  color: var(--sisy-color-text);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .col-duration {
   width: 80px;
   font-size: 13px;
@@ -699,7 +931,7 @@ onMounted(() => {
 }
 
 .fav-list {
-  padding: 0 20px 8px;
+  padding: 0 0 8px;
 }
 
 .fav-row {
@@ -707,21 +939,21 @@ onMounted(() => {
   align-items: center;
   gap: 12px;
   min-height: 68px;
-  padding: 10px 0;
+  padding: 10px 20px;
   border-bottom: 1px solid var(--sisy-color-border-light);
-  transition: background 0.15s;
+  transition: background 0.15s, box-shadow 0.15s;
 }
 
 .fav-row:last-child {
   border-bottom: none;
 }
 
-.fav-row:hover {
-  background: var(--sisy-color-bg);
-}
-
+.fav-row:hover,
 .fav-row:focus-within {
-  background: var(--sisy-color-bg);
+  position: relative;
+  z-index: 1;
+  background: var(--sisy-color-surface);
+  box-shadow: inset 0 0 0 1px var(--sisy-color-primary), 0 4px 16px rgba(0, 0, 0, 0.06);
 }
 
 .fav-name {
@@ -880,9 +1112,29 @@ onMounted(() => {
 /* 平板档（~768px，侧栏未折叠）：最近构建表降级次要列——时间列最先收起，
    触发列随之（G2：列挤压不可读；桌面档不受影响）。 */
 @media (max-width: 900px) {
+  .overview-grid,
+  .dash-main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .system-health-panel {
+    align-self: auto;
+  }
+
   .runs-head .col-time,
   .run-row .col-time {
     display: none;
+  }
+
+  .runs-head .col-trigger-by,
+  .run-row .col-trigger-by {
+    display: none;
+  }
+}
+
+@media (max-width: 560px) {
+  .health-facts {
+    grid-template-columns: 1fr;
   }
 }
 

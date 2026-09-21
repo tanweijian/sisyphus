@@ -94,6 +94,8 @@ pub struct RecentBuild {
     pub status: String,
     /// 触发源（manual/cron/poll）。
     pub trigger: String,
+    /// 触发人（构建触发上下文中的业务用户名）。
+    pub trigger_by: String,
     /// 开始时刻（Unix 毫秒；未运行 null）。
     pub started_at: Option<i64>,
     /// 终态时刻（Unix 毫秒）。
@@ -168,6 +170,7 @@ pub async fn get(
                 number: b.number,
                 status: b.status.to_string(),
                 trigger: b.trigger.to_string(),
+                trigger_by: b.trigger_by,
                 started_at: b.started_at,
                 finished_at: b.finished_at,
             })
