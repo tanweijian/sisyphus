@@ -69,8 +69,26 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/projects/:name',
     name: 'project-detail',
-    component: () => import('@/views/ProjectDetailView.vue'),
+    component: () => import('@/views/ProjectWorkspaceView.vue'),
     meta: { title: 'routes.projectDetail' },
+  },
+  {
+    path: '/projects/:name/pipelines',
+    name: 'project-pipelines',
+    component: () => import('@/views/ProjectWorkspaceView.vue'),
+    meta: { title: 'routes.projectPipelines' },
+  },
+  {
+    path: '/projects/:name/builds',
+    name: 'project-builds',
+    component: () => import('@/views/ProjectWorkspaceView.vue'),
+    meta: { title: 'routes.projectBuilds' },
+  },
+  {
+    path: '/projects/:name/settings',
+    name: 'project-settings',
+    component: () => import('@/views/ProjectWorkspaceView.vue'),
+    meta: { title: 'routes.projectSettings' },
   },
   {
     path: '/projects/:name/pipelines/:pipeline',

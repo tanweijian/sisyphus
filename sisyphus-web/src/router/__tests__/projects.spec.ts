@@ -17,4 +17,12 @@ describe('项目库路由', () => {
       meta: { title: 'routes.buildDetail' },
     })
   })
+
+  it('项目交付工作台的四个子路由可深链且不吞掉既有单 Pipeline 路由', () => {
+    expect(router.resolve('/projects/demo')).toMatchObject({ name: 'project-detail' })
+    expect(router.resolve('/projects/demo/pipelines')).toMatchObject({ name: 'project-pipelines' })
+    expect(router.resolve('/projects/demo/builds')).toMatchObject({ name: 'project-builds' })
+    expect(router.resolve('/projects/demo/settings')).toMatchObject({ name: 'project-settings' })
+    expect(router.resolve('/projects/demo/pipelines/main')).toMatchObject({ name: 'pipeline-edit' })
+  })
 })

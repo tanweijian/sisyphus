@@ -219,6 +219,9 @@ const activeNav = computed<NavKey | ''>(() => {
       return 'workbench'
     case 'projects':
     case 'project-detail':
+    case 'project-pipelines':
+    case 'project-builds':
+    case 'project-settings':
       return 'projects'
     case 'pipelines':
     case 'pipeline-edit':
