@@ -170,6 +170,7 @@
     "parameterRequired": "请填写参数 {name}",
     "allPipelines": "全部流水线",
     "allStatuses": "全部状态",
+    "pipelineFilterError": "Pipeline 筛选项加载失败",
     "trigger": "触发源",
     "triggerBy": "触发人",
     "attempt": "Attempt",

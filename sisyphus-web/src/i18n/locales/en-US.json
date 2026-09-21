@@ -170,6 +170,7 @@
     "parameterRequired": "Enter parameter {name}",
     "allPipelines": "All pipelines",
     "allStatuses": "All statuses",
+    "pipelineFilterError": "Could not load pipeline filter options",
     "trigger": "Trigger",
     "triggerBy": "Triggered by",
     "attempt": "Attempt",
