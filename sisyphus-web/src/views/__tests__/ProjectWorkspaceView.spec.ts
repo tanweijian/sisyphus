@@ -210,6 +210,32 @@ describe('ProjectWorkspaceView 项目交付工作台（#149/#150）', () => {
     expect((item('VERSION')?.querySelector('input') as HTMLInputElement).value).toBe('2.0')
   })
 
+  it('参数运行弹窗关闭后恢复到触发按钮焦点', async () => {
+    server.use(
+      http.get('/api/v1/projects/demo/pipelines/success', () => HttpResponse.json({
+        definition: { name: 'success', parameters: [{ name: 'VERSION', type: 'string', default: '1.0' }], stages: [] },
+        revision: 1,
+        operator: 'admin',
+        updated_at: 1,
+      })),
+    )
+    await router.push('/projects/demo/pipelines')
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="workspace-pipeline-success"]').exists()).toBe(true))
+
+    const run = wrapper.get('[data-testid="workspace-pipeline-success"]')
+      .findAll('button').find((button) => button.text().trim() === '运行')!
+    run.element.focus()
+    await run.trigger('click')
+    await vi.waitFor(() => expect(document.querySelector('.n-modal')).toBeTruthy())
+
+    const cancel = [...document.querySelectorAll('.n-modal button')]
+      .find((button) => button.textContent?.trim() === '取消') as HTMLButtonElement
+    cancel.click()
+    await vi.waitFor(() => expect((document.querySelector('.n-modal') as HTMLElement).style.display).toBe('none'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(document.activeElement).toBe(run.element)
+  })
+
   it('无参数流水线直接使用项目默认分支与参数默认值运行', async () => {
     let definitionCalls = 0
     let triggerCalls = 0

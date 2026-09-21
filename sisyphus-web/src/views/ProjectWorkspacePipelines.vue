@@ -114,8 +114,23 @@ async function submit(row: Row, overrides: Record<string, string | number | bool
 
 const parameterTrigger = ref<HTMLElement | null>(null)
 
+function restoreParameterFocus(): void {
+  const trigger = parameterTrigger.value
+  if (trigger == null) return
+  // Naive UI releases its focus guards just after `after-leave`; defer one task
+  // so the guard cannot immediately steal focus back from the trigger.
+  window.setTimeout(() => trigger.focus(), 0)
+}
+
 async function chooseRun(row: Row, event?: Event): Promise<void> {
   if (acting.value !== '') return
+  // Event.currentTarget is cleared by the browser once the async handler yields;
+  // capture the trigger before loading the definition so the parameter dialog
+  // can restore focus when it closes.
+  const candidate = event?.currentTarget ?? event?.target ?? document.activeElement
+  const trigger = candidate instanceof HTMLElement
+    ? (candidate.closest('button') ?? candidate)
+    : null
   if (latest(row)?.status === 'queued' || latest(row)?.status === 'running') { await submit(row); return }
   acting.value = row.name
   definitionError.value = ''
@@ -127,7 +142,7 @@ async function chooseRun(row: Row, event?: Event): Promise<void> {
     params.value = declarations
     paramValues.value = Object.fromEntries(declarations.map((item) => [item.name, item.default ?? (item.type === 'bool' ? false : '')]))
     paramError.value = ''
-    parameterTrigger.value = event?.currentTarget as HTMLElement | null
+    parameterTrigger.value = trigger
     paramsRow.value = row
   } catch (err) { definitionError.value = describeSubmitError(err) }
   finally { acting.value = '' }
@@ -210,7 +225,7 @@ onBeforeUnmount(() => { if (timer != null) clearInterval(timer) })
       </div>
     </section>
 
-    <n-modal :show="paramsRow != null" preset="card" :title="t('workspace.runParameters')" style="width: min(520px, calc(100vw - 32px))" @update:show="(show: boolean) => { if (!show) paramsRow = null }" @after-leave="parameterTrigger?.focus()">
+    <n-modal :show="paramsRow != null" preset="card" :title="t('workspace.runParameters')" style="width: min(520px, calc(100vw - 32px))" @update:show="(show: boolean) => { if (!show) paramsRow = null }" @after-leave="restoreParameterFocus">
       <div class="parameter-form">
         <n-alert v-if="paramError" type="error" role="alert">{{ paramError }}
         </n-alert>

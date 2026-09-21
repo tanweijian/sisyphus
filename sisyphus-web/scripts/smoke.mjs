@@ -47,6 +47,8 @@ const project = {
   scm_type: 'git',
   scm_url: 'https://example.com/demo',
   default_branch: 'main',
+  pipeline_count: 1,
+  effective_role: 'admin',
   created_at: 0,
   updated_at: 0,
 }
@@ -130,6 +132,23 @@ const buildDetail = {
   ],
 }
 const buildList = { items: [], total: 0, page: 1, limit: 20 }
+const projectBuilds = {
+  items: [{
+    number: 1,
+    pipeline_name: 'release',
+    status: 'succeeded',
+    trigger: 'manual',
+    trigger_by: 'admin',
+    attempt: 1,
+    started_at: 0,
+    finished_at: 1000,
+    cancelled_at: null,
+    updated_at: 1000,
+  }],
+  total: 1,
+  page: 1,
+  limit: 20,
+}
 
 // 流水线清单 + 统计（票 #108 项目详情消费：清单按项目过滤成行，stats 成行
 // 成功率/耗时/最近构建徽章；成员/目录面 smoke 既有 mock 直返空）。
@@ -240,6 +259,7 @@ function mockApi(authed) {
       if (p === '/api/v1/projects') return json(200, [project])
       if (p === '/api/v1/pipelines') return json(200, pipelineList)
       if (p === '/api/v1/projects/demo') return json(200, project)
+      if (p === '/api/v1/projects/demo/builds') return json(200, projectBuilds)
       if (p === '/api/v1/projects/demo/members') return json(200, [])
       if (p === '/api/v1/projects/demo/secrets') return json(200, [])
       if (p === '/api/v1/projects/demo/pipelines/release') return json(200, pipelineDef)
@@ -392,6 +412,9 @@ async function runAuthed(browser) {
     // 项目页主 CTA 由 App.vue 统一渲染；项目页改为顶栏 CTA 后，
     // 通过 data-testid 保持 smoke 与页面契约同步。
     await page.locator('[data-testid="topbar-cta"]').click()
+    // 新建表单默认为无 SCM；先切换到 git，URL/测试连接控件才可用。
+    await page.locator('.project-form .n-base-selection').click()
+    await page.locator('.n-base-select-option').filter({ hasText: /^git$/ }).click()
     await page.locator('input[name="project-url"]').waitFor({ timeout: 5000 })
     await page.locator('input[name="project-url"]').fill('https://example.com/demo')
     await page.locator('button[name="project-test-connection"]').click()
@@ -407,6 +430,38 @@ async function runAuthed(browser) {
   } catch (err) {
     const body = await page.locator('body').innerText().catch(() => '<unreachable>')
     ok('projects test-connection renders head + prefilled branch', false, `${err.message} | body: ${body.slice(0, 160)}`)
+  }
+
+  // 项目交付工作台四个真实子路由：旧详情深链、筛选查询参数、项目级构建聚合
+  // 和设置分区均在构建产物中走一遍；这是页面级 Vitest 之外的路由/懒加载验收。
+  try {
+    await visit(page, '/projects/demo', 'demo', 'workspace-overview')
+    await visit(page, '/projects/demo/pipelines?search=release&status=other', 'demo', 'workspace-pipelines')
+    await expectLocation(page, '/projects/demo/pipelines', '?search=release&status=other', 'workspace pipeline filters')
+    await page.locator('[data-testid="workspace-pipeline-release"]').waitFor({ timeout: 5000 })
+    await page.locator('[data-testid="workspace-tabs"]').getByText('构建').click()
+    await page.locator('[data-testid="project-builds"]').waitFor({ timeout: 5000 })
+    await expectUrl(page, '/projects/demo/builds', 'workspace builds tab')
+    await page.goBack()
+    await expectLocation(page, '/projects/demo/pipelines', '?search=release&status=other', 'workspace browser back')
+    const buildRequest = page.waitForRequest((request) => {
+      const url = new URL(request.url())
+      return url.pathname === '/api/v1/projects/demo/builds'
+        && url.searchParams.get('page') === '2'
+        && url.searchParams.get('pipeline') === 'release'
+        && url.searchParams.get('status') === 'succeeded'
+    })
+    await page.goto(`${BASE}/projects/demo/builds?page=2&pipeline=release&status=succeeded`, { waitUntil: 'domcontentloaded' })
+    await buildRequest
+    await page.locator('[data-testid="project-builds"]').waitFor({ timeout: 5000 })
+    await expectLocation(page, '/projects/demo/builds', '?page=2&pipeline=release&status=succeeded', 'workspace build filters')
+    await page.locator('[data-testid="workspace-tabs"]').getByText('设置').click()
+    await page.locator('[data-testid="project-settings"]').waitFor({ timeout: 5000 })
+    await expectUrl(page, '/projects/demo/settings', 'workspace settings tab')
+    ok('project workspace routes + browser history', true)
+  } catch (err) {
+    const body = await page.locator('body').innerText().catch(() => '<unreachable>')
+    ok('project workspace routes + browser history', false, `${err.message} | body: ${body.slice(0, 200)}`)
   }
 
   // 退化标注消除巡检（B5-T9 AC：关键页面不再有退化标注）。B5-T3/T4/T7 已移除
@@ -504,6 +559,15 @@ async function expectUrl(page, expectedPath, label) {
   const actual = new URL(page.url()).pathname
   if (actual !== expectedPath) {
     throw new Error(`${label}: 期望路径 ${expectedPath}，实际 ${actual}（完整 ${page.url()}）`)
+  }
+}
+
+/** 断言 SPA 路由的路径和查询参数；expectUrl 仅用于不带查询的认证跳转。 */
+async function expectLocation(page, expectedPath, expectedQuery, label) {
+  const actual = new URL(page.url())
+  const expected = new URL(`http://smoke${expectedPath}${expectedQuery}`)
+  if (actual.pathname !== expected.pathname || actual.search !== expected.search) {
+    throw new Error(`${label}: 期望 ${expected.pathname}${expected.search}，实际 ${actual.pathname}${actual.search}`)
   }
 }
 
