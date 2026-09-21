@@ -16,6 +16,7 @@ const { t } = useI18n()
 const router = useRouter()
 const auth = useAuthStore()
 const canManage = computed(() => props.project.effective_role === 'admin')
+const isGlobalAdmin = computed(() => auth.user?.isAdmin === true)
 
 const editMode = ref(false)
 const scmUrl = ref(props.project.scm_url)
@@ -27,7 +28,10 @@ const basicSuccess = ref('')
 const members = ref<MemberResponse[]>([])
 const directory = ref<string[]>([])
 const membersLoading = ref(false)
+const membersReadFailed = ref(false)
 const membersError = ref('')
+const directoryLoading = ref(false)
+const directoryError = ref('')
 const memberSaving = ref(false)
 const memberSuccess = ref('')
 const newMember = ref('')
@@ -47,12 +51,13 @@ const roleOptions = [
   { label: 'runner', value: 'runner' },
   { label: 'admin', value: 'admin' },
 ]
+const accessControlReadFailed = computed(() => membersReadFailed.value || directoryError.value !== '')
 
 async function saveBasic(): Promise<void> {
   basicError.value = ''; basicSuccess.value = ''; basicSaving.value = true
   try {
     await projectsApi.update(props.project.name, { scm_url: scmUrl.value.trim(), default_branch: props.project.scm_type === 'git' ? (branch.value.trim() || null) : null })
-    basicSuccess.value = t('workspace.saved')
+    basicSuccess.value = t('projects.editSaved')
     editMode.value = false
     emit('project-updated')
   } catch (err) { basicError.value = describeSubmitError(err) }
@@ -63,10 +68,26 @@ async function loadMembers(): Promise<void> {
   if (!canManage.value) return
   membersLoading.value = true; membersError.value = ''
   try {
-    const [rows, users] = await Promise.all([projectsApi.listMembers(props.project.name), usersApi.directory()])
-    members.value = rows; directory.value = users.map((item) => item.username)
-  } catch (err) { membersError.value = describeSubmitError(err) }
+    members.value = await projectsApi.listMembers(props.project.name)
+    membersReadFailed.value = false
+  } catch (err) { membersReadFailed.value = true; membersError.value = describeSubmitError(err) }
   finally { membersLoading.value = false }
+}
+
+async function loadDirectory(): Promise<void> {
+  if (!canManage.value) return
+  directoryLoading.value = true; directoryError.value = ''
+  try {
+    directory.value = (await usersApi.directory()).map((item) => item.username)
+  } catch (err) { directoryError.value = describeSubmitError(err) }
+  finally { directoryLoading.value = false }
+}
+
+function loadAccessControl(): void {
+  // Keep the two reads independent: an unavailable directory must not hide a
+  // successfully loaded member list (and vice versa).
+  void loadMembers()
+  void loadDirectory()
 }
 
 async function saveMembers(): Promise<void> {
@@ -75,7 +96,7 @@ async function saveMembers(): Promise<void> {
     const assignments: MemberAssignment[] = members.value.map((item) => ({ username: item.username, role: item.role }))
     if (newMember.value) assignments.push({ username: newMember.value, role: newRole.value })
     members.value = await projectsApi.replaceMembers(props.project.name, assignments)
-    newMember.value = ''; memberSuccess.value = t('workspace.saved')
+    newMember.value = ''; memberSuccess.value = t('projects.membersSaved')
   } catch (err) { membersError.value = describeSubmitError(err) }
   finally { memberSaving.value = false }
 }
@@ -83,8 +104,12 @@ async function saveMembers(): Promise<void> {
 async function saveCredential(): Promise<void> {
   credentialError.value = ''; credentialSuccess.value = ''; credentialSaving.value = true
   try {
-    await projectsApi.putScmCredential(props.project.name, { username: username.value.trim() || null, password: password.value || null })
-    username.value = ''; password.value = ''; credentialSuccess.value = t('workspace.saved')
+    const request = { username: username.value.trim() || null, password: password.value || null }
+    await projectsApi.putScmCredential(props.project.name, request)
+    username.value = ''; password.value = ''
+    credentialSuccess.value = t(request.username == null && request.password == null
+      ? 'projects.credentialCleared'
+      : 'projects.credentialSaved')
   } catch (err) { credentialError.value = describeSubmitError(err) }
   finally { credentialSaving.value = false }
 }
@@ -103,39 +128,50 @@ async function deleteProject(): Promise<void> {
   finally { deleting.value = false }
 }
 
-onMounted(() => { void loadMembers() })
-watch(() => props.refreshToken, () => { if (props.refreshToken != null) void loadMembers() })
+watch(
+  () => [props.project.scm_url, props.project.default_branch] as const,
+  ([nextUrl, nextBranch]) => {
+    if (!editMode.value) {
+      scmUrl.value = nextUrl
+      branch.value = nextBranch ?? ''
+    }
+  },
+)
+onMounted(loadAccessControl)
+watch(() => props.refreshToken, () => { if (props.refreshToken != null) loadAccessControl() })
 </script>
 
 <template>
   <div class="workspace-settings" data-testid="project-settings">
     <section class="workspace-card" :aria-label="t('workspace.basicInfo')" data-testid="settings-basic">
-      <div class="workspace-card-header"><h3>{{ t('workspace.basicInfo') }}</h3><n-button v-if="canManage && !editMode" quaternary @click="editMode = true">{{ t('projects.editProject') }}</n-button></div>
+      <div class="workspace-card-header"><h3>{{ t('workspace.basicInfo') }}</h3><n-button v-if="canManage && !editMode" quaternary data-testid="settings-basic-edit" @click="editMode = true">{{ t('projects.editProject') }}</n-button></div>
       <n-alert v-if="basicError" type="error" role="alert">{{ basicError }}</n-alert><n-alert v-if="basicSuccess" type="success" role="status">{{ basicSuccess }}</n-alert>
       <div v-if="!editMode" class="settings-grid"><div><span>{{ t('projects.scmType') }}</span><strong>{{ project.scm_type }}</strong></div><div><span>{{ t('projects.scmUrl') }}</span><strong>{{ project.scm_url || t('projects.scmNone') }}</strong></div><div><span>{{ t('projects.metaDefaultBranch') }}</span><strong>{{ project.default_branch || '—' }}</strong></div><div><span>{{ t('projects.metaCreatedAt') }}</span><strong>{{ formatDateTime(project.created_at) }}</strong></div><div><span>{{ t('projects.metaUpdatedAt') }}</span><strong>{{ formatDateTime(project.updated_at) }}</strong></div></div>
-      <div v-else class="settings-form"><n-form-item :label="t('projects.scmUrl')"><n-input v-model:value="scmUrl" /></n-form-item><n-form-item v-if="project.scm_type === 'git'" :label="t('projects.metaDefaultBranch')"><n-input v-model:value="branch" /></n-form-item><div class="modal-actions"><n-button @click="editMode = false">{{ t('common.cancel') }}</n-button><n-button type="primary" :loading="basicSaving" @click="saveBasic">{{ t('projects.save') }}</n-button></div></div>
+      <div v-else class="settings-form"><n-form-item :label="t('projects.scmUrl')"><n-input v-model:value="scmUrl" name="settings-scm-url" /></n-form-item><n-form-item v-if="project.scm_type === 'git'" :label="t('projects.metaDefaultBranch')"><n-input v-model:value="branch" name="settings-default-branch" /></n-form-item><div class="modal-actions"><n-button @click="editMode = false">{{ t('common.cancel') }}</n-button><n-button type="primary" :loading="basicSaving" data-testid="settings-basic-save" @click="saveBasic">{{ t('projects.save') }}</n-button></div></div>
     </section>
 
     <section v-if="canManage" class="workspace-card" :aria-label="t('workspace.accessControl')" data-testid="settings-members">
       <div class="workspace-card-header"><h3>{{ t('workspace.accessControl') }}</h3></div>
-      <n-alert v-if="membersError" type="error" role="alert">{{ membersError }} <button type="button" class="btn-outline" @click="loadMembers">{{ t('common.retry') }}</button>
+      <n-alert v-if="membersError" type="error" role="alert" data-testid="settings-members-error">{{ membersError }} <button type="button" class="btn-outline" data-testid="settings-members-retry" @click="loadMembers">{{ t('common.retry') }}</button>
+      </n-alert>
+      <n-alert v-if="directoryError" type="error" role="alert" data-testid="settings-directory-error">{{ directoryError }} <button type="button" class="btn-outline" data-testid="settings-directory-retry" @click="loadDirectory">{{ t('common.retry') }}</button>
       </n-alert>
       <n-alert v-if="memberSuccess" type="success" role="status">{{ memberSuccess }}
       </n-alert>
       <n-skeleton v-if="membersLoading" text :repeat="3" height="36px" />
-      <template v-else><div v-for="member in members" :key="member.username" class="member-row"><span>{{ member.username }}</span><n-select v-model:value="member.role" :options="roleOptions" /><n-button quaternary type="error" @click="members = members.filter((item) => item.username !== member.username)">{{ t('projects.memberRemove') }}</n-button></div><div class="member-add"><n-select v-model:value="newMember" :options="directory.filter((name) => !members.some((member) => member.username === name)).map((name) => ({ label: name, value: name }))" :placeholder="t('projects.memberSelectPlaceholder')" /><n-select v-model:value="newRole" :options="roleOptions" /><n-button type="primary" :loading="memberSaving" @click="saveMembers">{{ t('projects.saveMembers') }}</n-button></div></template>
+      <template v-else><div v-for="member in members" :key="member.username" class="member-row" :data-testid="`settings-member-${member.username}`"><span>{{ member.username }}</span><n-select v-model:value="member.role" :options="roleOptions" :disabled="accessControlReadFailed" /><n-button v-if="!accessControlReadFailed" quaternary type="error" :data-testid="`settings-member-remove-${member.username}`" @click="members = members.filter((item) => item.username !== member.username)">{{ t('projects.memberRemove') }}</n-button></div><div v-if="!accessControlReadFailed" class="member-add"><n-select v-model:value="newMember" :options="directory.filter((name) => !members.some((member) => member.username === name)).map((name) => ({ label: name, value: name }))" :placeholder="t('projects.memberSelectPlaceholder')" :loading="directoryLoading" data-testid="settings-member-add" /><n-select v-model:value="newRole" :options="roleOptions" /><n-button type="primary" :loading="memberSaving" data-testid="settings-members-save" @click="saveMembers">{{ t('projects.saveMembers') }}</n-button></div></template>
     </section>
 
     <section v-if="canManage && project.scm_type !== 'none'" class="workspace-card" :aria-label="t('projects.scmCredTitle')" data-testid="settings-credentials">
       <div class="workspace-card-header"><h3>{{ t('projects.scmCredTitle') }}</h3></div>
       <n-alert v-if="credentialError" type="error" role="alert">{{ credentialError }}
       </n-alert><n-alert v-if="credentialSuccess" type="success" role="status">{{ credentialSuccess }}
-      </n-alert><div class="credential-form"><n-form-item :label="t('projects.scmUsername')"><n-input v-model:value="username" /></n-form-item><n-form-item :label="t('projects.scmPassword')"><n-input v-model:value="password" type="password" /></n-form-item><div class="modal-actions"><n-button :loading="credentialTesting" @click="testCredential">{{ t('projects.testConnectionExisting') }}</n-button><n-button type="primary" :loading="credentialSaving" @click="saveCredential">{{ t('projects.saveScmCredential') }}</n-button></div></div>
+      </n-alert><div class="credential-form"><n-form-item :label="t('projects.scmUsername')"><n-input v-model:value="username" name="settings-credential-username" /></n-form-item><n-form-item :label="t('projects.scmPassword')"><n-input v-model:value="password" name="settings-credential-password" type="password" /></n-form-item><div class="modal-actions"><n-button :loading="credentialTesting" data-testid="settings-credential-test" @click="testCredential">{{ t('projects.testConnectionExisting') }}</n-button><n-button type="primary" :loading="credentialSaving" data-testid="settings-credential-save" @click="saveCredential">{{ t('projects.saveScmCredential') }}</n-button></div></div>
     </section>
 
-    <section v-if="auth.user?.isAdmin" class="workspace-card danger-card" :aria-label="t('projects.dangerZone')" data-testid="settings-danger">
+    <section v-if="isGlobalAdmin" class="workspace-card danger-card" :aria-label="t('projects.dangerZone')" data-testid="settings-danger">
       <div class="workspace-card-header"><h3>{{ t('projects.dangerZone') }}</h3></div><p>{{ t('projects.deleteWarning') }}</p><n-alert v-if="deleteError" type="error" role="alert">{{ deleteError }}
-      </n-alert><n-popconfirm :positive-text="t('projects.delete')" :negative-text="t('common.cancel')" @positive-click="deleteProject"><template #trigger><n-button type="error" :loading="deleting">{{ t('projects.delete') }}
+      </n-alert><n-popconfirm :positive-text="t('projects.delete')" :negative-text="t('common.cancel')" @positive-click="deleteProject"><template #trigger><n-button type="error" :loading="deleting" data-testid="settings-delete">{{ t('projects.delete') }}
       </n-button></template>{{ t('projects.deleteConfirm', { name: project.name }) }}</n-popconfirm></section>
   </div>
 </template>

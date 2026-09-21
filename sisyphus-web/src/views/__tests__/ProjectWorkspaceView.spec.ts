@@ -353,4 +353,26 @@ describe('ProjectWorkspaceView 项目交付工作台（#149/#150）', () => {
     expect(wrapper.findAll('.summary-card strong').map((node) => node.text())).toEqual(['0', '0', '0', '0'])
     expect(wrapper.find('[data-testid="workspace-new-pipeline"]').exists()).toBe(true)
   })
+
+  it('项目权限读取失败时不展示写操作，重试成功后恢复项目上下文', async () => {
+    let reads = 0
+    server.use(
+      http.get('/api/v1/projects/demo', () => {
+        reads += 1
+        return reads === 1
+          ? HttpResponse.json({ code: 'INTERNAL', message: '权限读取失败' }, { status: 500 })
+          : HttpResponse.json(project)
+      }),
+    )
+    wrapper.unmount()
+    wrapper = mount(WorkspaceWrapper, { attachTo: document.body, global: { plugins: [createPinia(), router, i18n] } })
+
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="project-workspace-error"]').exists()).toBe(true))
+    expect(wrapper.find('[data-testid="workspace-new-pipeline"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="project-settings"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="project-workspace-retry"]').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="workspace-project-title"]').text()).toBe('demo'))
+    expect(wrapper.find('[data-testid="workspace-new-pipeline"]').exists()).toBe(true)
+  })
 })
