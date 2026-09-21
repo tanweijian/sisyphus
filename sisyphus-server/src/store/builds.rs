@@ -586,6 +586,64 @@ impl BuildRepo {
         };
         Ok(count)
     }
+
+    /// 项目范围构建列表分页（跨 pipeline，按最近更新时间倒序）。
+    /// `pipeline`/`status` 为可选过滤；`id DESC` 是同毫秒记录的稳定次序，
+    /// 也能区分不同 pipeline 的相同构建号及同号重跑。
+    pub async fn list_project_page(
+        &self,
+        project_id: i64,
+        pipeline: Option<&str>,
+        status: Option<BuildStatus>,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<BuildRow>, StoreError> {
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT id, project_id, pipeline_name, number, status, trigger, trigger_detail, \
+                    attempt, snapshot, started_at, finished_at, cancelled_at, updated_at \
+             FROM builds WHERE project_id = ",
+        );
+        query.push_bind(project_id);
+        if let Some(pipeline) = pipeline {
+            query.push(" AND pipeline_name = ").push_bind(pipeline);
+        }
+        if let Some(status) = status {
+            query.push(" AND status = ").push_bind(status.as_str());
+        }
+        query
+            .push(" ORDER BY updated_at DESC, builds.id DESC LIMIT ")
+            .push_bind(limit)
+            .push(" OFFSET ")
+            .push_bind(offset);
+        let rows = query
+            .build_query_as::<BuildTuple>()
+            .fetch_all(&self.pool)
+            .await?;
+        rows.into_iter().map(BuildRow::from_tuple).collect()
+    }
+
+    /// 项目范围构建总数（与 [`Self::list_project_page`] 的过滤条件一致）。
+    pub async fn count_project(
+        &self,
+        project_id: i64,
+        pipeline: Option<&str>,
+        status: Option<BuildStatus>,
+    ) -> Result<i64, StoreError> {
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT COUNT(*) FROM builds WHERE project_id = ",
+        );
+        query.push_bind(project_id);
+        if let Some(pipeline) = pipeline {
+            query.push(" AND pipeline_name = ").push_bind(pipeline);
+        }
+        if let Some(status) = status {
+            query.push(" AND status = ").push_bind(status.as_str());
+        }
+        Ok(query
+            .build_query_scalar::<i64>()
+            .fetch_one(&self.pool)
+            .await?)
+    }
 }
 
 /// builds 行元组（列形态唯一收敛点，免逐查询散落 `Row::get`）。

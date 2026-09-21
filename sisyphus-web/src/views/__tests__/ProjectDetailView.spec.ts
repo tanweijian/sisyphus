@@ -498,7 +498,7 @@ describe('ProjectDetailView 项目详情（票 #108 定稿）', () => {
       expect(wrapper.findAll('[data-testid^="run-row-"]').length).toBeGreaterThan(0),
     )
     const rows = wrapper.findAll('[data-testid^="run-row-"]')
-    expect(rows.length).toBeLessThanOrEqual(8)
+    expect(rows.length).toBeLessThanOrEqual(5)
     // mix 多流水线（fixture：main 13 + release 8 + nightly 5，最新互错）。
     const pipelinesInCard = new Set(
       rows.map((r) => (r.attributes('data-testid') ?? '').split('-').slice(2, -1).join('-')),
@@ -525,7 +525,7 @@ describe('ProjectDetailView 项目详情（票 #108 定稿）', () => {
 
     let refreshStarted = false
     server.use(
-      http.get(`${BASE}/pipelines/:pipeline/builds`, ({ request }) => {
+      http.get(`${BASE}/builds`, ({ request }) => {
         const status = new URL(request.url).searchParams.get('status')
         if (status === 'succeeded') {
           return HttpResponse.json({ items: [], total: 0, page: 1, limit: 8 })

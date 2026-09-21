@@ -179,6 +179,17 @@ async fn list_builds(app: &TestApp, cookie: &str, pipeline: &str, query: &str) -
     .await
 }
 
+async fn list_project_builds(app: &TestApp, cookie: &str, query: &str) -> Response {
+    req_with_cookie(
+        app,
+        "GET",
+        &format!("/api/v1/projects/demo/builds{query}"),
+        None,
+        Some(cookie),
+    )
+    .await
+}
+
 async fn detail(app: &TestApp, cookie: &str, pipeline: &str, number: i64) -> Response {
     req_with_cookie(
         app,
@@ -538,6 +549,63 @@ async fn list_descends_paginates_filters_and_matrix() {
         resp.status(),
         StatusCode::UNPROCESSABLE_ENTITY,
         "bad status 422"
+    );
+}
+
+/// 项目级聚合读取：跨 pipeline 统一按 updated_at + 稳定 id 排序，服务端分页、
+/// pipeline/status 过滤及 viewer/无角色权限矩阵。
+#[tokio::test]
+async fn project_list_aggregates_sorts_filters_and_authorizes() {
+    let (app, _admin, alice, bob, carol, dave) = fixture().await;
+    save_definition(&app, &carol, "build", minimal_definition()).await;
+    save_definition(&app, &carol, "lint", minimal_definition()).await;
+    let (build_one, _) = trigger_build(&app, &bob, "build", "{}").await;
+    let (build_two, _) = trigger_build(&app, &bob, "build", "{}").await;
+    let (lint_one, _) = trigger_build(&app, &bob, "lint", "{}").await;
+    let repo = BuildRepo::new(app.pool.clone());
+    repo.transition(build_one, BuildStatus::Running, 1_000)
+        .await
+        .expect("build #1 running");
+    repo.transition(build_one, BuildStatus::Succeeded, 3_000)
+        .await
+        .expect("build #1 succeeded");
+    repo.transition(build_two, BuildStatus::Running, 2_000)
+        .await
+        .expect("build #2 running");
+    repo.transition(build_two, BuildStatus::Failed, 4_000)
+        .await
+        .expect("build #2 failed");
+    repo.transition(lint_one, BuildStatus::Running, 4_000)
+        .await
+        .expect("lint #1 running");
+    let response = list_project_builds(&app, &alice, "?limit=2&page=1").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["total"], 3);
+    assert_eq!(body["items"].as_array().expect("items").len(), 2);
+    // 同毫秒以稳定 id 倒序：lint #1 是最后插入的 4_000ms 记录。
+    assert_eq!(body["items"][0]["pipeline_name"], "lint");
+    assert_eq!(body["items"][0]["updated_at"], 4_000);
+    assert_eq!(body["items"][1]["pipeline_name"], "build");
+    assert_eq!(body["items"][1]["number"], 2);
+
+    let response = list_project_builds(&app, &alice, "?pipeline=build&status=failed").await;
+    let body = body_json(response).await;
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["items"][0]["pipeline_name"], "build");
+    assert_eq!(body["items"][0]["updated_at"], 4_000);
+
+    let response = list_project_builds(&app, &alice, "?status=not-a-status").await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let response = list_project_builds(&app, &alice, "?pipeline=unknown").await;
+    assert_eq!(body_json(response).await["items"], serde_json::json!([]));
+    assert_eq!(
+        body_json(list_project_builds(&app, &dave, "").await).await["code"],
+        "NOT_FOUND"
+    );
+    assert_eq!(
+        list_project_builds(&app, &bob, "").await.status(),
+        StatusCode::OK
     );
 }
 

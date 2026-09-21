@@ -13,10 +13,10 @@
 //   失败卡内报错 + 重试（局部失败不整页化）；行内动作（终止/重试/运行）与
 //   流水线页共用 utils/pipelineAction 映射；「编辑」跳混合编辑器、
 //   「新建流水线」复用全局创建对话框并锁定当前项目。
-// - 最近构建：逐条流水线 `GET …/builds?limit=8` 客户端合并取最近 8 条
-//   （无新契约）；行点击跳构建详情。
-// - 轻轮询（5s）：仅对最近构建为排队/运行中的流水线重取统计并重刷最近
-//   构建合并——mock 动态构建生命周期在页面「活」起来（PipelinesView 同口径）。
+// - 最近构建：项目级聚合 `GET …/builds?limit=5` 一次读取，服务端按
+//   updated_at 排序分页；行点击跳构建详情。
+// - 轻轮询（5s）：仅对最近构建为排队/运行中的流水线重取统计并重刷项目
+//   聚合构建——mock 动态构建生命周期在页面「活」起来（PipelinesView 同口径）。
 // - `effective_role` 是动作呈现的唯一权限来源：runner 可运行，admin 可编辑
 //   与查看设置；成员/SCM 接口不再承担权限探测职责。
 // - 编辑项目（契约先行，`PATCH /projects/{name}`，项目 admin 档）：scm_url /
@@ -80,8 +80,8 @@ let disposed = false
 
 /** 统计窗口（契约票 #102；与流水线页同口径）。 */
 const WINDOW = 20
-/** 最近构建每条流水线取回条数（合并后全局取 8）。 */
-const RECENT_PER_PIPELINE = 8
+/** 概览最近构建条数（由项目级聚合接口服务端分页）。 */
+const RECENT_BUILDS_LIMIT = 5
 /** 活跃行轻轮询间隔。 */
 const POLL_MS = 5000
 
@@ -262,19 +262,11 @@ const runsError = ref('')
 async function loadRecent(): Promise<void> {
   const name = projectName.value
   if (disposed || name === '') return
-  const pipelines = rows.value.map((r) => r.pipeline)
   runsLoading.value = true
   runsError.value = ''
   try {
-    const lists = await Promise.all(
-      pipelines.map((p) =>
-        buildsApi.list(name, p, { page: 1, limit: RECENT_PER_PIPELINE, status: '' }),
-      ),
-    )
-    runs.value = lists
-      .flatMap((l) => l.items)
-      .sort((a, b) => (b.finished_at ?? b.started_at ?? 0) - (a.finished_at ?? a.started_at ?? 0))
-      .slice(0, RECENT_PER_PIPELINE)
+    const page = await buildsApi.listProject(name, { page: 1, limit: RECENT_BUILDS_LIMIT })
+    runs.value = page.items
   } catch (err) {
     // 刷新失败时继续保留上一份列表，避免短暂网络错误把内容替换成空态。
     runsError.value = describeSubmitError(err)
@@ -684,7 +676,7 @@ function openNewPipeline(): void {
       </template>
     </section>
 
-    <!-- 最近构建卡（本项目全部流水线合并 top 8；行点击跳构建详情）。 -->
+    <!-- 最近构建卡（本项目全部流水线合并 top 5；行点击跳构建详情）。 -->
     <section class="sisy-card project-runs-card" aria-label="recent builds">
       <div class="card-header">
         <h2 class="card-title">{{ t('projects.recentBuildsTitle') }}</h2>

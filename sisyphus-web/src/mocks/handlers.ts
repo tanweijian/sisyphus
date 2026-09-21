@@ -186,6 +186,21 @@ function mergedSummaries(project: string, pipeline: string): BuildSummaryRespons
   return [...byNumber.values()]
 }
 
+/** 项目级构建聚合：同一 pipeline/number 的动态构建覆盖 fixture，排序与服务端
+ * 契约同形（updated_at DESC，pipeline/number 作为稳定次序）。 */
+function mergedProjectSummaries(project: string): BuildSummaryResponse[] {
+  const byRef = new Map<string, BuildSummaryResponse>()
+  for (const summary of db.projectBuildSummaries(project)) {
+    byRef.set(`${summary.pipeline_name}#${summary.number}`, summary)
+  }
+  for (const dynamic of allDynamicSummaries()) {
+    if (dynamic.project === project) {
+      byRef.set(`${dynamic.pipeline}#${dynamic.summary.number}`, dynamic.summary)
+    }
+  }
+  return [...byRef.values()]
+}
+
 export function createHandlers(options: MockHandlerOptions) {
   const h = {
     // ----- 认证（后端 api/auth.rs，ADR-0014）-----
@@ -719,6 +734,36 @@ export function createHandlers(options: MockHandlerOptions) {
     ),
 
     // ----- 构建（后端 api/builds.rs，ADR-0006/0008/0013）-----
+    projectBuildList: http.get('/api/v1/projects/:name/builds', async ({ request, params }) => {
+      const denied = guard(options, request)
+      if (denied != null) return denied
+      const name = String(params.name)
+      await delay(150)
+      if (isErrorFixture(name)) {
+        return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
+      }
+      if (!db.PROJECTS.some((project) => project.name === name) || db.projectRoleOf(sessionUser(request) ?? 'admin', name) == null) {
+        return jsonError(404, 'NOT_FOUND', '项目不存在')
+      }
+      const url = new URL(request.url)
+      const statusParam = url.searchParams.get('status')
+      const validStatuses: BuildStatusDto[] = ['queued', 'running', 'succeeded', 'failed', 'cancelled', 'timeout']
+      if (statusParam != null && statusParam !== '' && !validStatuses.includes(statusParam as BuildStatusDto)) {
+        return validationError([{ path: 'status', message: `未知状态：${statusParam}` }])
+      }
+      const pageRaw = Number(url.searchParams.get('page') ?? '1')
+      const limitRaw = Number(url.searchParams.get('limit') ?? '20')
+      if (!Number.isInteger(pageRaw) || pageRaw < 1 || !Number.isInteger(limitRaw) || limitRaw < 1 || limitRaw > 100) {
+        return validationError([{ path: pageRaw < 1 ? 'page' : 'limit', message: '分页参数非法' }])
+      }
+      const pipeline = url.searchParams.get('pipeline')?.trim() || null
+      const all = mergedProjectSummaries(name)
+        .filter((summary) => pipeline == null || summary.pipeline_name === pipeline)
+        .filter((summary) => statusParam == null || statusParam === '' || summary.status === statusParam)
+        .sort((a, b) => b.updated_at - a.updated_at || b.pipeline_name.localeCompare(a.pipeline_name) || b.number - a.number)
+      const items = all.slice((pageRaw - 1) * limitRaw, pageRaw * limitRaw)
+      return HttpResponse.json({ items, total: all.length, page: pageRaw, limit: limitRaw } satisfies BuildListResponse)
+    }),
     buildList: http.get(
       '/api/v1/projects/:name/pipelines/:pipeline/builds',
       async ({ request, params }) => {

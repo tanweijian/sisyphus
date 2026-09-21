@@ -796,6 +796,7 @@ const EMPTY_PIPELINES = new Set(['empty-repo/main', 'empty-repo/release', 'docs-
         started_at: startedAt,
         finished_at: finishedAt,
         cancelled_at: cancelledAt,
+        updated_at: finishedAt ?? startedAt ?? NOW - (i + 1) * 3600e3,
       }
       const record: BuildRecord = { key, summary }
       records.push(record)
@@ -811,6 +812,14 @@ export function buildSummaries(project: string, pipeline: string): BuildSummaryR
   return (BUILD_RECORDS.get(`${project}/${pipeline}`) ?? [])
     .filter((r) => !DELETED_BUILDS.has(buildRef(r.key, r.summary.number)))
     .map((r) => r.summary)
+}
+
+/** 项目范围构建概要（跨 Pipeline 聚合读取的 fixture 源）。 */
+export function projectBuildSummaries(project: string): BuildSummaryResponse[] {
+  return ALL_RECORDS
+    .filter((record) => record.key.startsWith(`${project}/`))
+    .filter((record) => !DELETED_BUILDS.has(buildRef(record.key, record.summary.number)))
+    .map((record) => record.summary)
 }
 
 /** fixture 构建删除（手动删构建，ADR-0013）：记录保留不可真删，改为从

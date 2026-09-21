@@ -48,6 +48,7 @@ export const sharedApiEndpoints: readonly ApiEndpoint[] = [
   'GET /api/v1/project-deletions',
   'GET /api/v1/projects',
   'GET /api/v1/projects/:param',
+  'GET /api/v1/projects/:param/builds',
   'GET /api/v1/projects/:param/artifact-deletions',
   'GET /api/v1/projects/:param/members',
   'GET /api/v1/projects/:param/pipelines/:param',

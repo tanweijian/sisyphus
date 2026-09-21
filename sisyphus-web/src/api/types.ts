@@ -554,6 +554,8 @@ export interface BuildSummaryResponse {
   finished_at: number | null
   /** 取消时刻。 */
   cancelled_at: number | null
+  /** 最近更新时间（Unix 毫秒；状态迁移/重跑时更新）。 */
+  updated_at: number
 }
 
 /** 分页列表响应（按号倒序）。 */

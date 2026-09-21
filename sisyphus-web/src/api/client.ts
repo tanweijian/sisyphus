@@ -361,6 +361,16 @@ export const buildsApi = {
       { query },
     ),
 
+  /** 项目级构建聚合列表（viewer 档）：跨 Pipeline 按 updated_at 倒序分页。 */
+  listProject: (
+    project: string,
+    query: { page?: number; limit?: number; pipeline?: string; status?: BuildStatusDto | '' },
+  ) =>
+    http.get<BuildListResponse>(
+      `projects/${encodeURIComponent(project)}/builds`,
+      { query },
+    ),
+
   /** 构建详情（viewer 档）：状态/触发人/attempt/耗时/阶段与任务状态。 */
   detail: (project: string, pipeline: string, number: number) =>
     http.get<BuildDetailResponse>(

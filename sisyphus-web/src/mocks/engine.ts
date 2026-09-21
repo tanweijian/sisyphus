@@ -191,6 +191,7 @@ function summaryOf(b: DynBuild): BuildSummaryResponse {
     started_at: b.startedAt,
     finished_at: b.finishedAt,
     cancelled_at: b.cancelledAt,
+    updated_at: b.finishedAt ?? b.startedAt ?? b.createdAt,
   }
 }
 

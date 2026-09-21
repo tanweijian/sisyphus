@@ -78,6 +78,7 @@ use super::users;
         builds::cancel,
         builds::rerun,
         builds::list,
+        builds::list_project,
         builds::detail,
         builds::remove,
         deletions::list,

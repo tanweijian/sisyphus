@@ -208,6 +208,20 @@ pub struct ListBuildsQuery {
     pub status: Option<String>,
 }
 
+/// 项目级构建聚合查询参数（跨 Pipeline；非法 status/page/limit 返回 422）。
+#[derive(Debug, Default, Deserialize, IntoParams)]
+pub struct ProjectBuildsQuery {
+    /// 单页条数（1..=100，默认 20）。
+    pub limit: Option<i64>,
+    /// 页码（从 1 起，默认 1）。
+    pub page: Option<i64>,
+    /// 可选 Pipeline 名过滤。
+    pub pipeline: Option<String>,
+    /// 状态过滤（queued/running/succeeded/failed/cancelled/timeout；非法 422）。
+    #[param(schema_with = build_status_query_schema)]
+    pub status: Option<String>,
+}
+
 /// 状态过滤参数的 OpenAPI schema：取值域与 [`BuildStatus`] 契约同源。
 fn build_status_query_schema() -> utoipa::openapi::schema::Object {
     ObjectBuilder::new()
@@ -248,6 +262,8 @@ pub struct BuildSummaryResponse {
     pub finished_at: Option<i64>,
     /// 取消时刻。
     pub cancelled_at: Option<i64>,
+    /// 最近更新时间（状态迁移/重跑时更新；Unix 毫秒）。
+    pub updated_at: i64,
 }
 
 /// 分页列表响应。
@@ -525,6 +541,60 @@ pub async fn list(
     }))
 }
 
+/// 项目级构建聚合列表（viewer 档）：跨 Pipeline 按更新时间倒序分页。
+#[utoipa::path(
+    get,
+    path = "/api/v1/projects/{name}/builds",
+    tag = "builds",
+    params(
+        ("name" = String, Path, description = "项目名"),
+        ProjectBuildsQuery,
+    ),
+    responses(
+        (status = 200, description = "项目范围构建概要列表（按 updated_at 倒序）", body = BuildListResponse),
+        (status = 401, description = "未认证", body = ErrorBody),
+        (status = 403, description = "权限不足（列表需 viewer 档）", body = ErrorBody),
+        (status = 404, description = "项目不存在/不可见", body = ErrorBody),
+        (status = 422, description = "分页/状态过滤参数非法", body = ErrorBody),
+    )
+)]
+pub async fn list_project(
+    State(state): State<AppState>,
+    RequireViewer(access): RequireViewer,
+    Path(_project): Path<String>,
+    Query(query): Query<ProjectBuildsQuery>,
+) -> Result<Json<BuildListResponse>, ApiError> {
+    let (limit, page) = parse_project_paging(&query)?;
+    let status = parse_project_status_filter(&query)?;
+    let pipeline = query
+        .pipeline
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let offset = (page - 1).checked_mul(limit).ok_or_else(|| {
+        ApiError::validation(
+            "构建分页参数非法",
+            vec![ValidationIssue {
+                path: "page".into(),
+                message: "page 超出可分页范围".into(),
+            }],
+        )
+    })?;
+    let repo = BuildRepo::new(state.pool.clone());
+    let rows = repo
+        .list_project_page(access.project.id, pipeline, status, limit, offset)
+        .await?;
+    let total = repo
+        .count_project(access.project.id, pipeline, status)
+        .await?;
+    Ok(Json(BuildListResponse {
+        items: rows.iter().map(build_summary).collect(),
+        total,
+        page,
+        limit,
+    }))
+}
+
 /// 构建详情（viewer 档）：状态/触发人/attempt/耗时/阶段与任务状态。
 #[utoipa::path(
     get,
@@ -675,6 +745,7 @@ fn build_summary(row: &BuildRow) -> BuildSummaryResponse {
         started_at: row.started_at,
         finished_at: row.finished_at,
         cancelled_at: row.cancelled_at,
+        updated_at: row.updated_at,
     }
 }
 
@@ -760,15 +831,19 @@ fn job_view(j: &crate::store::jobs::JobRow) -> JobViewDto {
 
 /// 分页解析：limit 默认 20、1..=100；page 默认 1、>= 1。非法即 422。
 fn parse_paging(query: &ListBuildsQuery) -> Result<(i64, i64), ApiError> {
+    parse_paging_values(query.limit, query.page)
+}
+
+fn parse_paging_values(limit: Option<i64>, page: Option<i64>) -> Result<(i64, i64), ApiError> {
     let mut issues = Vec::new();
-    let limit = query.limit.unwrap_or(BUILDS_PAGE_DEFAULT);
+    let limit = limit.unwrap_or(BUILDS_PAGE_DEFAULT);
     if !(1..=BUILDS_PAGE_MAX).contains(&limit) {
         issues.push(ValidationIssue {
             path: "limit".into(),
             message: format!("limit 须在 1..={BUILDS_PAGE_MAX} 之间"),
         });
     }
-    let page = query.page.unwrap_or(BUILDS_PAGE_NUMBER_DEFAULT);
+    let page = page.unwrap_or(BUILDS_PAGE_NUMBER_DEFAULT);
     if page < 1 {
         issues.push(ValidationIssue {
             path: "page".into(),
@@ -784,21 +859,35 @@ fn parse_paging(query: &ListBuildsQuery) -> Result<(i64, i64), ApiError> {
 
 /// 状态过滤解析：未知值 422（取值域与 BuildStatus 契约同源）。
 fn parse_status_filter(query: &ListBuildsQuery) -> Result<Option<BuildStatus>, ApiError> {
-    match &query.status {
-        Some(raw) => match BuildStatus::parse(raw) {
-            Ok(status) => Ok(Some(status)),
-            Err(_) => Err(ApiError::validation(
+    parse_status_value(query.status.as_deref())
+}
+
+fn parse_project_paging(query: &ProjectBuildsQuery) -> Result<(i64, i64), ApiError> {
+    parse_paging_values(query.limit, query.page)
+}
+
+fn parse_project_status_filter(
+    query: &ProjectBuildsQuery,
+) -> Result<Option<BuildStatus>, ApiError> {
+    parse_status_value(query.status.as_deref())
+}
+
+fn parse_status_value(raw: Option<&str>) -> Result<Option<BuildStatus>, ApiError> {
+    let raw = raw.filter(|value| !value.is_empty());
+    raw.map(|value| {
+        BuildStatus::parse(value).map_err(|_| {
+            ApiError::validation(
                 "构建状态过滤参数非法",
                 vec![ValidationIssue {
                     path: "status".into(),
                     message: format!(
-                        "未知状态：{raw}（取值：queued/running/succeeded/failed/cancelled/timeout）"
+                        "未知状态：{value}（取值：queued/running/succeeded/failed/cancelled/timeout）"
                     ),
                 }],
-            )),
-        },
-        None => Ok(None),
-    }
+            )
+        })
+    })
+    .transpose()
 }
 
 #[cfg(test)]
