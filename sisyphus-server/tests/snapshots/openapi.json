@@ -3033,11 +3033,11 @@
         ],
         "responses": {
           "200": {
-            "description": "项目",
+            "description": "项目及调用者的有效角色",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProjectResponse"
+                  "$ref": "#/components/schemas/ProjectDetailResponse"
                 }
               }
             }
@@ -9079,6 +9079,82 @@
           }
         }
       },
+      "ProjectDetailResponse": {
+        "allOf": [
+          {
+            "oneOf": [
+              {
+                "type": "object",
+                "description": "项目视图（list / create / get 共用）。",
+                "required": [
+                  "id",
+                  "name",
+                  "scm_type",
+                  "scm_url",
+                  "created_at",
+                  "updated_at",
+                  "pipeline_count"
+                ],
+                "properties": {
+                  "created_at": {
+                    "type": "integer",
+                    "format": "int64",
+                    "description": "创建时间（Unix 毫秒）。"
+                  },
+                  "default_branch": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "git 默认分支（可空；svn 恒空）。"
+                  },
+                  "id": {
+                    "type": "integer",
+                    "format": "int64",
+                    "description": "行 id。"
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "项目名（唯一）。"
+                  },
+                  "pipeline_count": {
+                    "type": "integer",
+                    "format": "int64",
+                    "description": "项目下的流水线定义数量。"
+                  },
+                  "scm_type": {
+                    "$ref": "#/components/schemas/ScmTypeDto",
+                    "description": "仓库类型（`git` / `svn` / `none`）。"
+                  },
+                  "scm_url": {
+                    "type": "string",
+                    "description": "仓库 URL；`none` 类型为空字符串。"
+                  },
+                  "updated_at": {
+                    "type": "integer",
+                    "format": "int64",
+                    "description": "最后更新时间（Unix 毫秒）。"
+                  }
+                }
+              }
+            ],
+            "description": "项目事实字段。"
+          },
+          {
+            "type": "object",
+            "required": [
+              "effective_role"
+            ],
+            "properties": {
+              "effective_role": {
+                "$ref": "#/components/schemas/RoleDto",
+                "description": "调用者的有效项目角色。"
+              }
+            }
+          }
+        ],
+        "description": "项目详情视图，在项目字段之外明示调用者的有效角色。"
+      },
       "ProjectResponse": {
         "type": "object",
         "description": "项目视图（list / create / get 共用）。",
@@ -9174,7 +9250,8 @@
           "pipeline",
           "number",
           "status",
-          "trigger"
+          "trigger",
+          "trigger_by"
         ],
         "properties": {
           "finished_at": {
@@ -9213,6 +9290,10 @@
           "trigger": {
             "type": "string",
             "description": "触发源（manual/cron/poll）。"
+          },
+          "trigger_by": {
+            "type": "string",
+            "description": "触发人（构建触发上下文中的业务用户名）。"
           }
         }
       },

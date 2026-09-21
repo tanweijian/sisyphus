@@ -289,7 +289,16 @@ async fn projects_round_trip() {
     // get：字段等价读回；不存在 404 统一形态。
     let resp = authed_get(&app, &cookie, "/api/v1/projects/alpha").await;
     assert_eq!(resp.status(), StatusCode::OK);
-    assert_eq!(body_json(resp).await, alpha, "get 与 create 读回等价");
+    let mut detail = body_json(resp).await;
+    assert_eq!(
+        detail["effective_role"], "admin",
+        "全局 admin 映射为项目 admin"
+    );
+    detail
+        .as_object_mut()
+        .expect("详情响应为对象")
+        .remove("effective_role");
+    assert_eq!(detail, alpha, "除详情专属角色外，项目字段与创建响应等价");
 
     let resp = authed_get(&app, &cookie, "/api/v1/projects/nope").await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);

@@ -17,8 +17,8 @@
 //   （无新契约）；行点击跳构建详情。
 // - 轻轮询（5s）：仅对最近构建为排队/运行中的流水线重取统计并重刷最近
 //   构建合并——mock 动态构建生命周期在页面「活」起来（PipelinesView 同口径）。
-// - 成员/SCM 凭据（项目 admin 档）：403 卡内退化提示（membersAdminOnly /
-//   credentialAdminOnly），不渲染表单；成员保存为整组替换（PUT）。
+// - `effective_role` 是动作呈现的唯一权限来源：runner 可运行，admin 可编辑
+//   与查看设置；成员/SCM 接口不再承担权限探测职责。
 // - 编辑项目（契约先行，`PATCH /projects/{name}`，项目 admin 档）：scm_url /
 //   default_branch 可选字段，本票即契约冻结点，后端阶段照单实现。
 
@@ -59,10 +59,9 @@ import type {
   MemberAssignment,
   MemberResponse,
   MemberRoleDto,
-  ProjectResponse,
+  ProjectDetailResponse,
 } from '@/api/types'
 import PipelineCreateDialog from '@/components/PipelineCreateDialog.vue'
-import { useManageableProjects } from '@/composables/useManageableProjects'
 import { useAuthStore } from '@/stores/auth'
 import { returnSourceQuery } from '@/utils/returnSource'
 
@@ -74,8 +73,6 @@ const auth = useAuthStore()
 
 const projectName = computed(() => String(route.params.name ?? ''))
 const isGlobalAdmin = computed(() => auth.user?.isAdmin === true)
-const creationPermission = useManageableProjects(() => projectName.value)
-const canCreatePipeline = computed(() => creationPermission.status.value === 'ready' && creationPermission.projects.value.some(p => p.name === projectName.value))
 
 /** 组件卸载后异步续跑不得再发请求/写状态——卸载后的 route 被 vue-router
  *  复位（测试环境实测回 '/'），projectName 不再可采信。 */
@@ -92,7 +89,12 @@ const POLL_MS = 5000
 // 项目元数据（页面锚点）
 // ---------------------------------------------------------------------------
 
-const project = ref<ProjectResponse | null>(null)
+const project = ref<ProjectDetailResponse | null>(null)
+const canRunPipeline = computed(() =>
+  project.value?.effective_role === 'runner' || project.value?.effective_role === 'admin',
+)
+const isProjectAdmin = computed(() => project.value?.effective_role === 'admin')
+const canCreatePipeline = isProjectAdmin
 const loading = ref(true)
 const loadError = ref('')
 const notFound = ref(false)
@@ -123,7 +125,7 @@ async function loadProject(): Promise<void> {
     if (disposed) return
     project.value = result
     void loadPipelines()
-    void loadMembers()
+    if (result.effective_role === 'admin') void loadMembers()
   } catch (err) {
     project.value = null
     if (err instanceof ApiError && err.status === 404) {
@@ -215,7 +217,7 @@ function latestRunText(row: PipelineRow): string {
 }
 
 async function runRowAction(row: PipelineRow): Promise<void> {
-  if (actingPipeline.value !== '') return
+  if (!canRunPipeline.value || actingPipeline.value !== '') return
   actingPipeline.value = row.pipeline
   try {
     const toast = await runPipelineRowAction(row.action.kind, {
@@ -325,12 +327,8 @@ async function refreshLive(): Promise<void> {
 const members = ref<MemberResponse[] | null>(null)
 const directory = ref<string[]>([])
 const memberError = ref('')
-/** 成员面首次加载落定（骨架 → 表单/403 提示；未落定前不闪 403 假提示）。 */
+/** 成员面首次加载落定（骨架 → 表单或错误提示）。 */
 const membersDone = ref(false)
-/** 成员面 403（非项目 admin）：凭据卡退化提示同源门控；其它错误不算 403。 */
-const memberForbidden = ref(false)
-/** 当前用户有项目 admin 档（成员清单可读 = 是）；凭据卡与编辑项目按钮同门控。 */
-const isProjectAdmin = ref(false)
 const newMember = ref('')
 const newRole = ref<MemberRoleDto>('viewer')
 const savingMembers = ref(false)
@@ -343,8 +341,6 @@ const addableUsers = computed(() =>
 async function loadMembers(): Promise<void> {
   memberError.value = ''
   membersDone.value = false
-  memberForbidden.value = false
-  isProjectAdmin.value = false
   try {
     const [memberRows, dir] = await Promise.all([
       projectsApi.listMembers(projectName.value),
@@ -352,16 +348,9 @@ async function loadMembers(): Promise<void> {
     ])
     members.value = memberRows
     directory.value = dir.map((d) => d.username)
-    isProjectAdmin.value = true
   } catch (err) {
     members.value = null
-    // 403 = 非项目 admin：卡内退化提示（非致命，viewer 面正常展示）；其它错误
-    // 走错误展示（不伪装成权限提示）。
-    if (err instanceof ApiError && err.status === 403) {
-      memberForbidden.value = true
-    } else {
-      memberError.value = describeSubmitError(err)
-    }
+    memberError.value = describeSubmitError(err)
   } finally {
     membersDone.value = true
   }
@@ -382,6 +371,7 @@ async function saveMembers(): Promise<void> {
     }
     members.value = await projectsApi.replaceMembers(projectName.value, assignments)
     newMember.value = ''
+    await loadProject()
     message.success(t('projects.membersSaved'))
   } catch (err) {
     memberError.value = describeSubmitError(err)
@@ -505,9 +495,10 @@ async function submitEditProject(): Promise<void> {
 // 新建流水线（复用全局选择器，项目锁定；查询参数承载弹层历史）
 // ---------------------------------------------------------------------------
 
-const createOpen = computed(() => route.query.create === '1')
+const createOpen = computed(() => isProjectAdmin.value && route.query.create === '1')
 
 function openNewPipeline(): void {
+  if (!isProjectAdmin.value) return
   void router.push({ query: { ...route.query, create: '1' } })
 }
 </script>
@@ -577,12 +568,6 @@ function openNewPipeline(): void {
         </button>
       </div>
     </header>
-
-    <n-alert v-if="creationPermission.status.value === 'error'" type="error" role="alert" data-testid="pipeline-create-permission-error" :title="creationPermission.error.value">
-      <n-button data-testid="pipeline-create-permission-retry" @click="creationPermission.reload">
-        {{ t('plines.retry') }}
-      </n-button>
-    </n-alert>
 
     <!-- 项目信息卡（viewer 档元数据）。 -->
     <section class="sisy-card project-info-card" aria-label="project info">
@@ -675,6 +660,7 @@ function openNewPipeline(): void {
           <span class="ppl-col-latest">{{ latestRunText(row) }}</span>
           <div class="ppl-col-action">
             <button
+              v-if="canRunPipeline"
               type="button"
               class="btn-outline"
               :class="row.action.cls"
@@ -685,6 +671,7 @@ function openNewPipeline(): void {
               {{ t(row.action.labelKey) }}
             </button>
             <button
+              v-if="isProjectAdmin"
               type="button"
               class="btn-outline"
               :data-testid="`pipeline-edit-${row.pipeline}`"
@@ -757,8 +744,8 @@ function openNewPipeline(): void {
       </div>
     </section>
 
-    <!-- 成员卡（项目 admin 档；403 卡内退化提示）。 -->
-    <section class="sisy-card project-members-card" aria-label="project members">
+    <!-- 成员卡（项目 admin 档）。 -->
+    <section v-if="isProjectAdmin" class="sisy-card project-members-card" aria-label="project members">
       <div class="card-header">
         <h2 class="card-title">{{ t('projects.members') }}</h2>
       </div>
@@ -771,10 +758,6 @@ function openNewPipeline(): void {
           {{ t('plines.retry') }}
         </button>
       </n-alert>
-      <div v-else-if="memberForbidden" class="card-hint" data-testid="members-forbidden">
-        <p class="form-hint">{{ t('projects.membersAdminOnly') }}</p>
-      </div>
-
       <template v-else-if="members">
         <div v-for="m in members" :key="m.username" class="member-row" :data-testid="`member-row-${m.username}`">
           <span class="member-name">{{ m.username }}</span>
@@ -836,19 +819,13 @@ function openNewPipeline(): void {
     </section>
 
     <!-- SCM 凭据卡（项目 admin 档；username + password 皆空 = 清除）。 -->
-    <section v-if="project.scm_type !== 'none'" class="sisy-card project-cred-card" aria-label="scm credentials">
+    <section v-if="isProjectAdmin && project.scm_type !== 'none'" class="sisy-card project-cred-card" aria-label="scm credentials">
       <div class="card-header">
         <h2 class="card-title">{{ t('projects.scmCredTitle') }}</h2>
       </div>
 
       <div v-if="!membersDone" class="card-skeleton">
         <n-skeleton text :repeat="2" height="36px" />
-      </div>
-      <div v-else-if="memberForbidden" class="card-hint" data-testid="cred-forbidden">
-        <p class="form-hint">{{ t('projects.credentialAdminOnly') }}</p>
-      </div>
-      <div v-else-if="!isProjectAdmin" class="card-hint">
-        <!-- 成员面非 403 失败（500 等）：凭据卡不造假呈现「需 admin 档」。 -->
       </div>
       <n-alert v-else-if="credError" type="error" :title="credError" role="alert" class="card-alert" />
 

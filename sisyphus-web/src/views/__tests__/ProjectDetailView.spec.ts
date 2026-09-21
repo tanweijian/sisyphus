@@ -34,6 +34,8 @@ function projectFixture(name = 'web-app') {
     default_branch: 'main',
     created_at: 1,
     updated_at: 1,
+    pipeline_count: 3,
+    effective_role: 'admin',
   }
 }
 
@@ -67,19 +69,6 @@ function mockStats(pipeline: string, latestStatus: string | null): void {
                 finished_at: Date.now() - 3540e3,
               },
       }),
-    ),
-  )
-}
-
-/** members/directory 403 退化覆盖（非项目 admin 视角）。 */
-function mockMembersForbidden(): void {
-  server.use(
-    http.get('/api/v1/projects', () => HttpResponse.json([])),
-    http.get(`${BASE}/members`, () =>
-      HttpResponse.json({ code: 'FORBIDDEN', message: '项目权限不足' }, { status: 403 }),
-    ),
-    http.get('/api/v1/users/directory', () =>
-      HttpResponse.json({ code: 'FORBIDDEN', message: '项目权限不足' }, { status: 403 }),
     ),
   )
 }
@@ -192,6 +181,73 @@ describe('ProjectDetailView 项目详情（票 #108 定稿）', () => {
     expect(meta.text()).toContain('默认分支')
   })
 
+  it('viewer 只看到只读内容，不探测管理接口或呈现任何写操作', async () => {
+    let membersRequests = 0
+    server.use(
+      http.get(BASE, () =>
+        HttpResponse.json({ ...projectFixture(), effective_role: 'viewer' }),
+      ),
+      http.get(`${BASE}/members`, () => {
+        membersRequests += 1
+        return HttpResponse.json([], { status: 200 })
+      }),
+    )
+
+    wrapper = await mountAt('/projects/web-app?create=1')
+    await vi.waitFor(() =>
+      expect(wrapper.find('[data-testid="pipeline-row-main"]').exists()).toBe(true),
+    )
+
+    expect(wrapper.find('[data-testid^="pipeline-action-"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid^="pipeline-edit-"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="new-pipeline-btn"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="edit-project-btn"]').exists()).toBe(false)
+    expect(wrapper.find('.project-members-card').exists()).toBe(false)
+    expect(wrapper.find('.project-cred-card').exists()).toBe(false)
+    expect(document.querySelector('[data-testid="new-pipeline-dialog"]')).toBeNull()
+    expect(membersRequests).toBe(0)
+  })
+
+  it('runner 可运行流水线，但看不到编辑、新建和设置入口', async () => {
+    server.use(
+      http.get(BASE, () =>
+        HttpResponse.json({ ...projectFixture(), effective_role: 'runner' }),
+      ),
+    )
+
+    wrapper = await mountAt('/projects/web-app')
+    await vi.waitFor(() =>
+      expect(wrapper.find('[data-testid="pipeline-action-main"]').exists()).toBe(true),
+    )
+
+    expect(wrapper.find('[data-testid^="pipeline-edit-"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="new-pipeline-btn"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="edit-project-btn"]').exists()).toBe(false)
+    expect(wrapper.find('.project-members-card').exists()).toBe(false)
+    expect(wrapper.find('.project-cred-card').exists()).toBe(false)
+  })
+
+  it('项目 admin 可运行、编辑、新建并进入成员和凭据设置', async () => {
+    server.use(
+      http.get(BASE, () =>
+        HttpResponse.json({ ...projectFixture(), effective_role: 'admin' }),
+      ),
+    )
+
+    wrapper = await mountAt('/projects/web-app')
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="member-row-alice"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="pipeline-action-main"]').exists()).toBe(true)
+    })
+
+    expect(wrapper.find('[data-testid="pipeline-action-main"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="pipeline-edit-main"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="new-pipeline-btn"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="edit-project-btn"]').exists()).toBe(true)
+    expect(wrapper.find('.project-members-card').exists()).toBe(true)
+    expect(wrapper.find('.project-cred-card').exists()).toBe(true)
+  })
+
   it('全局管理员在详情页看到危险提示，确认后删除并返回清理状态页', async () => {
     useAuthStore().setAuthed({ username: 'admin', isAdmin: true })
     let deleteCalls = 0
@@ -264,6 +320,10 @@ describe('ProjectDetailView 项目详情（票 #108 定稿）', () => {
     await vi.waitFor(() =>
       expect(wrapper.find('[data-testid="project-detail-retry"]').exists()).toBe(true),
     )
+    expect(wrapper.find('[data-testid^="pipeline-action-"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="new-pipeline-btn"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="edit-project-btn"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="delete-project-btn"]').exists()).toBe(false)
 
     // error-demo 的 500 内建在基础 handler（非临时 override）——恢复须显式覆盖 200。
     server.use(
@@ -276,6 +336,8 @@ describe('ProjectDetailView 项目详情（票 #108 定稿）', () => {
           default_branch: 'main',
           created_at: 0,
           updated_at: 0,
+          pipeline_count: 0,
+          effective_role: 'admin',
         }),
       ),
     )
@@ -538,22 +600,38 @@ describe('ProjectDetailView 项目详情（票 #108 定稿）', () => {
     expect(putBody).toEqual([{ username: 'alice', role: 'admin' }])
   })
 
-  it('成员/凭据 403：卡内退化提示，不渲染表单与编辑项目按钮', async () => {
-    mockMembersForbidden()
+  it('项目 admin 自降为 viewer 后刷新有效角色并立即收起写操作', async () => {
+    let detailReads = 0
+    server.use(
+      http.get(BASE, () => {
+        detailReads += 1
+        return HttpResponse.json({
+          ...projectFixture(),
+          effective_role: detailReads === 1 ? 'admin' : 'viewer',
+        })
+      }),
+      http.put(`${BASE}/members`, async ({ request }) =>
+        HttpResponse.json(await request.json() as object[]),
+      ),
+    )
+
     wrapper = await mountAt('/projects/web-app')
     await vi.waitFor(() =>
-      expect(wrapper.find('[data-testid="members-forbidden"]').exists()).toBe(true),
+      expect(wrapper.find('[data-testid="member-row-alice"]').exists()).toBe(true),
     )
-    expect(wrapper.find('[data-testid="members-forbidden"]').text()).toContain('成员管理需项目 admin 档')
-    expect(wrapper.find('[data-testid="cred-forbidden"]').text()).toContain('凭据管理需项目 admin 档')
-    // 表单面不渲染；编辑项目按钮（项目 admin 专属）不出现。
-    expect(wrapper.find('[data-testid="member-save"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="edit-project-btn"]').exists()).toBe(false)
+    await pickSelectOption(
+      wrapper,
+      '[data-testid="member-row-alice"] .member-role-select',
+      'viewer',
+    )
+    await wrapper.get('[data-testid="member-save"]').trigger('click')
+
+    await vi.waitFor(() => expect(detailReads).toBe(2))
+    await vi.waitFor(() => expect(wrapper.find('.project-members-card').exists()).toBe(false))
+    expect(wrapper.find('[data-testid^="pipeline-action-"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid^="pipeline-edit-"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="new-pipeline-btn"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="pipeline-empty-create-btn"]').exists()).toBe(false)
-    // 项目信息/流水线/最近构建（viewer 档面）不受影响。
-    expect(wrapper.find('.project-info-card').exists()).toBe(true)
-    expect(wrapper.find('.project-pipelines-card').exists()).toBe(true)
+    expect(wrapper.find('.project-cred-card').exists()).toBe(false)
   })
 
   it('SCM 凭据：保存 PUT {username,password} → toast 已保存', async () => {

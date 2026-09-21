@@ -34,6 +34,9 @@ export const NETWORK_ERROR_CODE = 'NETWORK_ERROR'
 /** 项目仓库类型（后端 `ScmTypeDto`，`git` / `svn` / `none`）。 */
 export type ScmTypeDto = 'git' | 'svn' | 'none'
 
+/** 调用者在单个项目上的有效角色；全局管理员由服务端映射为 admin。 */
+export type ProjectRoleDto = 'viewer' | 'runner' | 'admin'
+
 /** 项目视图（后端 `ProjectResponse`：id/name/scm_type/scm_url/default_branch）。 */
 export interface ProjectResponse {
   id: number
@@ -44,6 +47,11 @@ export interface ProjectResponse {
   created_at: number
   updated_at: number
   pipeline_count: number
+}
+
+/** 项目详情读取响应：项目事实字段 + 调用者的有效项目角色。 */
+export interface ProjectDetailResponse extends ProjectResponse {
+  effective_role: ProjectRoleDto
 }
 
 /** 建项目请求体（后端 `CreateProjectRequest`）。 */
@@ -876,7 +884,7 @@ export interface CacheDeleteRequest {
 // ---------------------------------------------------------------------------
 
 /** 项目成员角色（后端 `RoleDto`：viewer / runner / admin，ADR-0014 三档）。 */
-export type MemberRoleDto = 'viewer' | 'runner' | 'admin'
+export type MemberRoleDto = ProjectRoleDto
 
 /** 成员分配请求项（后端 `MemberAssignment`；PUT 为整组替换语义）。 */
 export interface MemberAssignment {

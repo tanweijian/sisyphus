@@ -127,6 +127,17 @@ impl From<Project> for ProjectResponse {
     }
 }
 
+/// 项目详情视图，在项目字段之外明示调用者的有效角色。
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProjectDetailResponse {
+    /// 项目事实字段。
+    #[serde(flatten)]
+    #[schema(inline)]
+    pub project: ProjectResponse,
+    /// 调用者的有效项目角色。
+    pub effective_role: super::members::RoleDto,
+}
+
 /// 项目清单权限过滤值。
 #[derive(Debug, Clone, Copy, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
@@ -277,15 +288,18 @@ pub async fn create(
     tag = "projects",
     params(("name" = String, Path, description = "项目名")),
     responses(
-        (status = 200, description = "项目", body = ProjectResponse),
+        (status = 200, description = "项目及调用者的有效角色", body = ProjectDetailResponse),
         (status = 401, description = "未认证", body = ErrorBody),
         (status = 404, description = "项目不存在或对调用者不可见（不泄露存在性）", body = ErrorBody),
     )
 )]
 pub async fn get_one(
     RequireViewer(access): RequireViewer,
-) -> Result<Json<ProjectResponse>, ApiError> {
-    Ok(Json(access.project.into()))
+) -> Result<Json<ProjectDetailResponse>, ApiError> {
+    Ok(Json(ProjectDetailResponse {
+        project: access.project.into(),
+        effective_role: access.role.into(),
+    }))
 }
 
 /// 更新项目设置（项目 admin；PATCH 语义，票 #136）。

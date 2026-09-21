@@ -157,6 +157,7 @@ use super::users;
         projects::CreateProjectRequest,
         projects::UpdateProjectRequest,
         projects::ProjectResponse,
+        projects::ProjectDetailResponse,
         scm::ScmProbeRequest,
         scm::ScmProbeResponse,
         scm::ScmBranchesRequest,

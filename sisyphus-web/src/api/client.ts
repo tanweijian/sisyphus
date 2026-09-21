@@ -29,6 +29,7 @@ import type {
   PipelineDefinitionResponse,
   PipelineListResponse,
   PipelineStatsResponse,
+  ProjectDetailResponse,
   ProjectResponse,
   PipelineFavoriteResponse,
   PutSecretRequest,
@@ -138,7 +139,7 @@ export const projectsApi = {
     http.get<ProjectResponse[]>('projects', { query: options }),
 
   /** 项目详情（viewer 档声明：无角色与不存在同形 404，不暴露存在性，票 B2b-T5）。 */
-  get: (name: string) => http.get<ProjectResponse>(`projects/${encodeURIComponent(name)}`),
+  get: (name: string) => http.get<ProjectDetailResponse>(`projects/${encodeURIComponent(name)}`),
 
   /** 编辑项目（契约先行，票 #108；项目 admin 档）：PATCH 语义——字段缺省
    *  不动，`default_branch: null` 清除默认分支；返回更新后的项目。 */

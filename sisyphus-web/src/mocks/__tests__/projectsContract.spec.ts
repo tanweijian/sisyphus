@@ -42,6 +42,19 @@ describe('项目域 mock 契约（票 #108）', () => {
     expect((await json('/projects/web-app', 'GET', undefined, 'bob')).status).toBe(200)
   })
 
+  it('GET /projects/{name} 明示 viewer、runner、项目 admin 与全局 admin 的有效角色', async () => {
+    for (const [project, user, expectedRole] of [
+      ['web-app', 'bob', 'viewer'],
+      ['api-gateway', 'bob', 'runner'],
+      ['web-app', 'alice', 'admin'],
+      ['mobile-app', 'admin', 'admin'],
+    ] as const) {
+      const response = await json(`/projects/${project}`, 'GET', undefined, user)
+      expect(response.status).toBe(200)
+      expect((await response.json()).effective_role).toBe(expectedRole)
+    }
+  })
+
   it('同一用户混合 viewer/runner/admin 的管理清单仅含 admin，缺省仍含全部可见项目', async () => {
     // bob's existing viewer and runner roles stay visible, but cannot create.
     const visible = await (await json('/projects', 'GET', undefined, 'bob')).json() as { name: string }[]

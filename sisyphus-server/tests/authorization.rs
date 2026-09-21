@@ -168,6 +168,42 @@ async fn role_matrix_on_definition_endpoints() {
     assert_eq!(body_json(resp).await["operator"], "carol");
 }
 
+/// 项目详情显式返回调用者的有效角色；全局 admin 无成员行也映射为 admin。
+/// 前端据此呈现动作，但写接口仍独立执行最终授权。
+#[tokio::test]
+async fn project_detail_exposes_effective_role_without_weakening_write_authorization() {
+    let (app, global_admin, viewer, runner, project_admin, _unassigned) =
+        fixture_with_roles("demo").await;
+
+    for (cookie, expected_role) in [
+        (&viewer, "viewer"),
+        (&runner, "runner"),
+        (&project_admin, "admin"),
+        (&global_admin, "admin"),
+    ] {
+        let response =
+            req_with_cookie(&app, "GET", "/api/v1/projects/demo", None, Some(cookie)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["effective_role"], expected_role);
+    }
+
+    for cookie in [&viewer, &runner] {
+        let response = req_with_cookie(
+            &app,
+            "PATCH",
+            "/api/v1/projects/demo",
+            Some(r#"{ "default_branch": "unauthorized" }"#.into()),
+            Some(cookie),
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::FORBIDDEN,
+            "详情角色只用于呈现，写接口仍须服务端授权"
+        );
+    }
+}
+
 /// 两名项目管理员同时首次创建：HTTP 条件在服务端裁决，不依赖 GET 预检。
 #[tokio::test]
 async fn conditional_pipeline_create_is_atomic_and_ordinary_edit_stays_compatible() {

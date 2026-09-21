@@ -452,7 +452,7 @@ export function createHandlers(options: MockHandlerOptions) {
       const p = db.PROJECTS.find((x) => x.name === name)
       // 无角色与不存在同形 404（B2b-T5：不暴露存在性）。
       if (p == null || role == null) return jsonError(404, 'NOT_FOUND', '项目不存在')
-      return HttpResponse.json(p)
+      return HttpResponse.json({ ...p, effective_role: role })
     }),
 
     // 编辑项目（契约先行）：PATCH 语义 + create 同规则校验（svn 无分支；

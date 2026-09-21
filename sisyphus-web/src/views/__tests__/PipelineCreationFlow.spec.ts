@@ -252,8 +252,14 @@ describe('新建流水线真实页面闭环（#120）', () => {
     expect(wrapper.get('[data-testid="pipeline-create-unavailable"]').text()).toContain('请联系项目管理员')
   })
 
-  it('项目内入口使用管理清单，成员接口失败不剥夺创建权限', async () => {
-    server.use(http.get('/api/v1/projects/web-app/members', () => HttpResponse.json({ code: 'INTERNAL' }, { status: 500 })))
+  it('项目内入口使用详情有效角色，成员接口失败不剥夺创建权限', async () => {
+    server.use(
+      http.get('/api/v1/projects/web-app', () => HttpResponse.json({
+        id: 1, name: 'web-app', scm_type: 'git', scm_url: '', default_branch: 'main',
+        created_at: 1, updated_at: 1, pipeline_count: 5, effective_role: 'admin',
+      })),
+      http.get('/api/v1/projects/web-app/members', () => HttpResponse.json({ code: 'INTERNAL' }, { status: 500 })),
+    )
     await mountAt('/projects/web-app', false)
     await vi.waitFor(() => expect(wrapper.find('[data-testid="project-title"]').exists()).toBe(true))
     await vi.waitFor(() => expect(wrapper.find('[data-testid="new-pipeline-btn"]').exists()).toBe(true))
@@ -261,7 +267,7 @@ describe('新建流水线真实页面闭环（#120）', () => {
     expect(router.currentRoute.value.params.name).toBe('web-app')
   })
 
-  it.each(['/pipelines', '/projects/web-app'])('%s 创建权限加载失败不误报无权限，原地重试恢复入口', async source => {
+  it('/pipelines 创建权限加载失败不误报无权限，原地重试恢复入口', async () => {
     let recover = false
     const queries: string[] = []
     server.use(http.get('/api/v1/projects', ({ request }) => {
@@ -270,10 +276,10 @@ describe('新建流水线真实页面闭环（#120）', () => {
         ? HttpResponse.json([{ id: 1, name: 'web-app', scm_type: 'git', scm_url: '', default_branch: 'main', created_at: 1, updated_at: 1, pipeline_count: 5 }])
         : HttpResponse.json({ code: 'INTERNAL', message: '暂不可用' }, { status: 500 })
     }))
-    await mountAt(source, false)
+    await mountAt('/pipelines', false)
     await vi.waitFor(() => expect(wrapper.find('[data-testid="pipeline-create-permission-error"]').exists()).toBe(true))
     expect(wrapper.find('[data-testid="pipeline-create-unavailable"]').exists()).toBe(false)
-    const selector = source === '/pipelines' ? '[data-testid="topbar-cta"]' : '[data-testid="new-pipeline-btn"]'
+    const selector = '[data-testid="topbar-cta"]'
     expect(wrapper.find(selector).exists()).toBe(false)
     recover = true
     await wrapper.get('[data-testid="pipeline-create-permission-retry"]').trigger('click')
@@ -281,11 +287,34 @@ describe('新建流水线真实页面闭环（#120）', () => {
     expect(queries).toEqual(['admin', 'admin'])
   })
 
-  it('项目未出现在管理清单时，两个项目内入口都不可见', async () => {
+  it('/projects/web-app 有效角色读取失败时隐藏写入口，重试详情后恢复', async () => {
+    let recover = false
+    let detailRequests = 0
+    server.use(http.get('/api/v1/projects/web-app', () => {
+      detailRequests += 1
+      return recover
+        ? HttpResponse.json({
+          id: 1, name: 'web-app', scm_type: 'git', scm_url: '', default_branch: 'main',
+          created_at: 1, updated_at: 1, pipeline_count: 5, effective_role: 'admin',
+        })
+        : HttpResponse.json({ code: 'INTERNAL', message: '暂不可用' }, { status: 500 })
+    }))
+    await mountAt('/projects/web-app', false)
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="project-detail-retry"]').exists()).toBe(true))
+    expect(wrapper.find('[data-testid="new-pipeline-btn"]').exists()).toBe(false)
+    recover = true
+    await wrapper.get('[data-testid="project-detail-retry"]').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="new-pipeline-btn"]').exists()).toBe(true))
+    expect(detailRequests).toBe(2)
+  })
+
+  it('详情有效角色为 viewer 时，两个项目内入口都不可见', async () => {
     server.use(
-      http.get('/api/v1/projects', () => HttpResponse.json([])),
+      http.get('/api/v1/projects/web-app', () => HttpResponse.json({
+        id: 1, name: 'web-app', scm_type: 'git', scm_url: '', default_branch: 'main',
+        created_at: 1, updated_at: 1, pipeline_count: 0, effective_role: 'viewer',
+      })),
       http.get('/api/v1/pipelines', () => HttpResponse.json({ items: [], total: 0 })),
-      http.get('/api/v1/projects/web-app/members', () => HttpResponse.json({ code: 'FORBIDDEN' }, { status: 403 })),
     )
     await mountAt('/projects/web-app', false)
     await vi.waitFor(() => expect(wrapper.find('[data-testid="pipelines-empty"]').exists()).toBe(true))
