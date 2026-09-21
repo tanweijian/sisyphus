@@ -11,7 +11,8 @@
   },
   "common": {
     "confirm": "确认",
-    "cancel": "取消"
+    "cancel": "取消",
+    "retry": "重试"
   },
   "auth": {
     "login": "登录",

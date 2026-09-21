@@ -85,7 +85,15 @@ const sectionTitle = computed(() => {
 })
 
 onMounted(() => void loadProject())
-watch(projectName, () => void loadProject())
+watch(projectName, (name, previousName) => {
+  if (previousName && name !== previousName && route.name === 'project-pipelines') {
+    const query = { ...route.query }
+    delete query.search
+    delete query.status
+    void router.replace({ name: 'project-pipelines', params: { name }, query })
+  }
+  void loadProject()
+})
 </script>
 
 <template>
