@@ -91,6 +91,11 @@ describe('ProjectsView 项目清理状态 demo（票 #139）', () => {
     expect(wrapper.get('[data-testid="project-cleanup-card-901"]').text()).toContain('删除中')
     expect(wrapper.get('[data-testid="project-cleanup-card-902"]').text()).toContain('失败')
     expect(wrapper.get('[data-testid="project-cleanup-card-902"]').text()).toContain('对象存储删除失败')
+    for (const id of [900, 901, 902]) {
+      const card = wrapper.get(`[data-testid="project-cleanup-card-${id}"]`)
+      expect(card.attributes('aria-disabled')).toBe('true')
+      expect(card.find('[data-testid="project-cleanup-frozen"]').text()).toContain('项目已冻结')
+    }
     expect(wrapper.find('[data-testid="project-cleanup-card-903"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="project-deletions"]').exists()).toBe(false)
 

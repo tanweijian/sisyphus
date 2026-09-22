@@ -33,7 +33,7 @@ import {
   type FormInst,
   type FormRules,
 } from 'naive-ui'
-import { GitBranch, CreateOutline } from '@vicons/ionicons5'
+import { GitBranch, CreateOutline, LockClosedOutline } from '@vicons/ionicons5'
 
 import { projectDeletionsApi, projectsApi } from '@/api/client'
 import { describeSubmitError } from '@/api/errors'
@@ -464,12 +464,17 @@ function onScmTypeChange(v: ScmTypeDto): void {
           v-for="job in visibleProjectDeletions"
           :key="`deletion-${job.id}`"
           class="project-card project-cleanup-card"
+          :class="`project-cleanup-card--${job.state}`"
           size="medium"
           :bordered="true"
+          aria-disabled="true"
           :data-testid="`project-cleanup-card-${job.id}`"
         >
           <template #header>
-            <span class="project-card-name">{{ job.project_name }}</span>
+            <span class="project-cleanup-title">
+              <n-icon :component="LockClosedOutline" aria-hidden="true" />
+              <span class="project-card-name">{{ job.project_name }}</span>
+            </span>
           </template>
           <template #header-extra>
             <n-tag
@@ -481,6 +486,10 @@ function onScmTypeChange(v: ScmTypeDto): void {
               {{ t(`artifacts.deletionState.${job.state}`) }}
             </n-tag>
           </template>
+          <div class="project-cleanup-frozen" data-testid="project-cleanup-frozen">
+            <n-icon :component="LockClosedOutline" aria-hidden="true" />
+            <span>{{ t('projects.frozen') }}</span>
+          </div>
           <p class="project-card-meta">
             {{ job.state === 'failed' ? t('projects.cleanupFailed') : t('projects.cleanupInProgress') }}
           </p>
@@ -583,13 +592,61 @@ function onScmTypeChange(v: ScmTypeDto): void {
 }
 
 .project-cleanup-card {
-  cursor: default;
-  border-color: color-mix(in srgb, var(--sisy-color-primary) 32%, transparent);
+  position: relative;
+  overflow: hidden;
+  cursor: not-allowed;
+  border-color: color-mix(in srgb, var(--n-border-color, #e0e0e6) 72%, var(--n-text-color-3, #999));
+  background: color-mix(in srgb, var(--n-color, #fff) 94%, var(--n-text-color-3, #999));
 }
 
 .project-cleanup-card:hover {
-  border-color: color-mix(in srgb, var(--sisy-color-primary) 32%, transparent);
+  border-color: color-mix(in srgb, var(--n-border-color, #e0e0e6) 72%, var(--n-text-color-3, #999));
   box-shadow: none;
+}
+
+.project-cleanup-card::before {
+  position: absolute;
+  inset: 0;
+  border: 1px dashed color-mix(in srgb, var(--n-text-color-3, #999) 28%, transparent);
+  border-radius: inherit;
+  content: '';
+  pointer-events: none;
+}
+
+.project-cleanup-card--failed {
+  border-color: color-mix(in srgb, var(--n-color-error, #d03050) 38%, var(--n-border-color, #e0e0e6));
+  background: color-mix(in srgb, var(--n-color, #fff) 95%, var(--n-color-error, #d03050));
+}
+
+.project-cleanup-card--failed:hover {
+  border-color: color-mix(in srgb, var(--n-color-error, #d03050) 38%, var(--n-border-color, #e0e0e6));
+}
+
+.project-cleanup-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.project-cleanup-title > .n-icon {
+  color: var(--n-text-color-3, #999);
+  font-size: 15px;
+}
+
+.project-cleanup-frozen {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: -2px 0 8px;
+  color: var(--n-text-color-3, #999);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.project-cleanup-frozen > .n-icon {
+  font-size: 13px;
 }
 
 .project-cleanup-error {

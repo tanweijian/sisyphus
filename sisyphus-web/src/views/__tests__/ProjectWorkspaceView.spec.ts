@@ -81,15 +81,25 @@ describe('ProjectWorkspaceView 项目交付工作台（#149/#150）', () => {
 
   afterEach(() => { wrapper.unmount(); server.resetHandlers(); document.body.innerHTML = '' })
 
-  it('旧 URL 是概览；摘要按最新构建计数并导航到查询筛选，最近构建只显示五条', async () => {
-    await vi.waitFor(() => expect(wrapper.find('[data-testid="project-summary"]').exists()).toBe(true))
-    expect(wrapper.get('[data-testid="summary-running"]').text()).toContain('1')
-    expect(wrapper.get('[data-testid="summary-queued"]').text()).toContain('1')
-    expect(wrapper.get('[data-testid="summary-attention"]').text()).toContain('2')
-    expect(wrapper.get('[data-testid="summary-pipelines"]').text()).toContain('7')
+  it('旧 URL 是概览；只预览最近五条构建，流水线详情留在专属分区', async () => {
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="workspace-scm-badge"]').text()).toContain('GIT'))
+    expect(wrapper.get('[data-testid="workspace-repository"]').text()).toContain('github.com/acme/demo')
+    expect(wrapper.get('[data-testid="workspace-repo-link"]').text()).toContain('https://github.com/acme/demo.git')
+    expect(wrapper.findAll('.workspace-tabs .n-icon')).toHaveLength(4)
+    expect(wrapper.find('[data-testid="pipeline-health"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="project-summary"]').exists()).toBe(false)
+    const context = wrapper.get('[data-testid="overview-project-context"]')
+    expect(context.text()).toContain('项目建立时间')
+    expect(context.text()).toContain('总流水线数量7')
+    expect(context.text()).toContain('最新一次执行')
+    expect(context.text()).not.toContain('默认分支')
+    expect(context.text()).not.toContain('我的权限')
     await vi.waitFor(() => expect(wrapper.findAll('[data-testid^="recent-build-"]')).toHaveLength(5))
-    await wrapper.get('[data-testid="summary-attention"]').trigger('click')
-    await vi.waitFor(() => expect(router.currentRoute.value).toMatchObject({ name: 'project-pipelines', query: { status: 'attention' } }))
+    expect(wrapper.get('[data-testid="overview-latest-execution"]').text()).toContain('1970-01-01')
+    expect(wrapper.get('[data-testid="recent-build-p6-6"]').text()).not.toContain('Attempt')
+    expect(wrapper.get('.recent-head').text()).toContain('触发源')
+    await wrapper.get('.workspace-tabs a[href="/projects/demo/pipelines"]').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="project-pipelines"]').exists()).toBe(true))
   })
 
   it('四个项目子路由均可深链并共享项目标题区', async () => {
@@ -97,6 +107,8 @@ describe('ProjectWorkspaceView 项目交付工作台（#149/#150）', () => {
       await router.push(path)
       await vi.waitFor(() => expect(wrapper.find(`[data-testid="${testId}"]`).exists()).toBe(true))
       expect(wrapper.get('[data-testid="workspace-project-title"]').text()).toBe('demo')
+      expect(wrapper.find('.workspace-section-heading').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="workspace-refresh"]').exists()).toBe(testId !== 'project-overview')
     }
   })
 
@@ -367,7 +379,7 @@ describe('ProjectWorkspaceView 项目交付工作台（#149/#150）', () => {
     expect(router.currentRoute.value.name).toBe('project-pipelines')
   })
 
-  it('无 Pipeline 显示零值摘要和合并空态，只有 admin 显示新建入口', async () => {
+  it('无构建显示最近构建空态，只有 admin 显示新建入口', async () => {
     server.use(
       http.get('/api/v1/projects/demo', () => HttpResponse.json({ ...project, pipeline_count: 0 })),
       http.get('/api/v1/pipelines', () => HttpResponse.json({ items: [], total: 0 })),
@@ -375,8 +387,11 @@ describe('ProjectWorkspaceView 项目交付工作台（#149/#150）', () => {
     )
     wrapper.unmount()
     wrapper = mount(WorkspaceWrapper, { attachTo: document.body, global: { plugins: [createPinia(), router, i18n] } })
-    await vi.waitFor(() => expect(wrapper.find('[data-testid="overview-empty-project"]').exists()).toBe(true))
-    expect(wrapper.findAll('.summary-card strong').map((node) => node.text())).toEqual(['0', '0', '0', '0'])
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="overview-no-builds"]').exists()).toBe(true))
+    expect(wrapper.get('[data-testid="overview-no-builds"]').text()).toContain('还没有构建记录')
+    expect(wrapper.get('[data-testid="overview-project-context"]').text()).toContain('总流水线数量0')
+    expect(wrapper.get('[data-testid="overview-latest-execution"]').text()).toContain('暂无执行')
+    expect(wrapper.find('[data-testid="project-summary"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="workspace-new-pipeline"]').exists()).toBe(true)
   })
 

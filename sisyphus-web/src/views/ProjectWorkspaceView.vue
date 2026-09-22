@@ -3,7 +3,15 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { NAlert, NButton, NIcon, NSkeleton } from 'naive-ui'
-import { OpenOutline, RefreshOutline } from '@vicons/ionicons5'
+import {
+  BuildOutline,
+  GitBranch,
+  GitNetworkOutline,
+  HomeOutline,
+  OpenOutline,
+  RefreshOutline,
+  SettingsOutline,
+} from '@vicons/ionicons5'
 
 import { projectsApi } from '@/api/client'
 import { describeSubmitError } from '@/api/errors'
@@ -26,6 +34,12 @@ const error = ref('')
 const notFound = ref(false)
 const refreshToken = ref(0)
 const showCreate = computed(() => route.query.create === '1')
+
+const scmLabel = computed(() => {
+  const type = project.value?.scm_type
+  if (type === 'none') return t('projects.scmNone')
+  return type?.toUpperCase() ?? ''
+})
 
 async function loadProject(): Promise<void> {
   loading.value = true
@@ -79,11 +93,6 @@ const sectionComponent = computed(() => {
   }
 })
 
-const sectionTitle = computed(() => {
-  const key = section.value === 'overview' ? 'workspace.overview' : `workspace.${section.value}`
-  return t(key)
-})
-
 onMounted(() => void loadProject())
 watch(projectName, (name, previousName) => {
   if (previousName && name !== previousName && route.name === 'project-pipelines') {
@@ -129,20 +138,28 @@ watch(projectName, (name, previousName) => {
         <div>
           <div class="workspace-title-row">
             <h1 class="page-title" data-testid="workspace-project-title">{{ project.name }}</h1>
-            <span class="badge neutral">{{ project.scm_type === 'none' ? t('projects.scmNone') : project.scm_type }}</span>
+            <span class="scm-badge" data-testid="workspace-scm-badge">
+              <n-icon :component="GitBranch" aria-hidden="true" />
+              <span>{{ scmLabel }}</span>
+            </span>
           </div>
-          <a
-            v-if="project.scm_url"
-            class="workspace-repo-link"
-            :href="project.scm_url"
-            target="_blank"
-            rel="noreferrer"
-            data-testid="workspace-repo-link"
-          >
-            {{ project.scm_url }}
-            <n-icon :component="OpenOutline" />
-          </a>
-          <span v-else class="workspace-repo-link workspace-repo-link--empty">{{ t('projects.scmNone') }}</span>
+          <div class="workspace-repository" data-testid="workspace-repository">
+            <span class="workspace-repository-label">{{ t('workspace.repository') }}</span>
+            <a
+              v-if="project.scm_url"
+              class="workspace-repo-link"
+              :href="project.scm_url"
+              :title="project.scm_url"
+              :aria-label="project.scm_url"
+              target="_blank"
+              rel="noreferrer"
+              data-testid="workspace-repo-link"
+            >
+              <span class="workspace-repo-url">{{ project.scm_url }}</span>
+              <n-icon :component="OpenOutline" aria-hidden="true" />
+            </a>
+            <span v-else class="workspace-repo-link workspace-repo-link--empty">{{ t('projects.scmNone') }}</span>
+          </div>
         </div>
         <n-button
           v-if="project.effective_role === 'admin'"
@@ -154,16 +171,26 @@ watch(projectName, (name, previousName) => {
         </n-button>
       </header>
 
-      <nav class="workspace-tabs" :aria-label="t('workspace.sections')" data-testid="workspace-tabs">
-        <router-link :class="{ active: section === 'overview' }" :to="{ name: 'project-detail', params: { name: project.name } }">{{ t('workspace.overview') }}</router-link>
-        <router-link :class="{ active: section === 'pipelines' }" :to="{ name: 'project-pipelines', params: { name: project.name } }">{{ t('workspace.pipelines') }}</router-link>
-        <router-link :class="{ active: section === 'builds' }" :to="{ name: 'project-builds', params: { name: project.name } }">{{ t('workspace.builds') }}</router-link>
-        <router-link :class="{ active: section === 'settings' }" :to="{ name: 'project-settings', params: { name: project.name } }">{{ t('workspace.settings') }}</router-link>
-      </nav>
-
-      <div class="workspace-section-heading">
-        <h2>{{ sectionTitle }}</h2>
-        <button type="button" class="btn-outline" data-testid="workspace-refresh" @click="refreshProject">
+      <div class="workspace-navigation">
+        <nav class="workspace-tabs" :aria-label="t('workspace.sections')" data-testid="workspace-tabs">
+          <router-link :class="{ active: section === 'overview' }" :to="{ name: 'project-detail', params: { name: project.name } }">
+            <n-icon :component="HomeOutline" aria-hidden="true" />
+            <span>{{ t('workspace.overview') }}</span>
+          </router-link>
+          <router-link :class="{ active: section === 'pipelines' }" :to="{ name: 'project-pipelines', params: { name: project.name } }">
+            <n-icon :component="GitNetworkOutline" aria-hidden="true" />
+            <span>{{ t('workspace.pipelines') }}</span>
+          </router-link>
+          <router-link :class="{ active: section === 'builds' }" :to="{ name: 'project-builds', params: { name: project.name } }">
+            <n-icon :component="BuildOutline" aria-hidden="true" />
+            <span>{{ t('workspace.builds') }}</span>
+          </router-link>
+          <router-link :class="{ active: section === 'settings' }" :to="{ name: 'project-settings', params: { name: project.name } }">
+            <n-icon :component="SettingsOutline" aria-hidden="true" />
+            <span>{{ t('workspace.settings') }}</span>
+          </router-link>
+        </nav>
+        <button v-if="section !== 'overview'" type="button" class="btn-outline workspace-refresh" data-testid="workspace-refresh" @click="refreshProject">
           <n-icon :component="RefreshOutline" /> {{ t('workspace.refresh') }}
         </button>
       </div>
@@ -187,17 +214,34 @@ watch(projectName, (name, previousName) => {
 
 <style scoped>
 .project-workspace-page { width: 100%; }
-.workspace-shell { width: min(100%, 1440px); margin: 0 auto; }
-.workspace-state { width: min(100%, 900px); margin: 24px auto; display: grid; gap: 18px; }
+/* 工作区跟随主内容区铺开；固定 1440px 居中会在宽屏两侧制造大片空白，
+   也让项目详情看起来像一张悬浮的窄页面。主壳已经提供统一内边距，
+   这里不再额外限宽或居中。 */
+.workspace-shell,
+.workspace-state { width: 100%; max-width: none; margin-left: 0; margin-right: 0; }
+.workspace-state { margin-top: 24px; margin-bottom: 24px; display: grid; gap: 18px; }
 .workspace-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; padding: 4px 0 16px; }
-.workspace-title-row { display: flex; align-items: center; gap: 10px; }
-.workspace-repo-link { display: inline-flex; align-items: center; gap: 5px; margin-top: 8px; color: var(--sisy-color-primary); font-size: 13px; word-break: break-all; }
-.workspace-repo-link--empty { color: var(--sisy-color-text-3); }
-.workspace-tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--sisy-color-border); margin-bottom: 20px; overflow-x: auto; }
-.workspace-tabs a { padding: 10px 2px 12px; color: var(--sisy-color-text-2); text-decoration: none; white-space: nowrap; border-bottom: 2px solid transparent; }
+.workspace-title-row { display: flex; align-items: center; gap: 10px; min-height: 30px; }
+.workspace-title-row .page-title { display: flex; align-items: center; margin: 0; line-height: 30px; }
+.scm-badge { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 24px; padding: 0 8px; border: 1px solid var(--sisy-color-border); border-radius: 999px; color: var(--sisy-color-text-secondary); background: var(--sisy-color-surface); font-size: 12px; font-weight: 600; line-height: 1; }
+.scm-badge .n-icon { color: var(--sisy-color-primary); font-size: 15px; }
+.workspace-repository { display: flex; align-items: center; gap: 10px; margin-top: 10px; min-width: 0; }
+.workspace-repository-label { flex-shrink: 0; color: var(--sisy-color-text-secondary); font-size: 12px; }
+.workspace-repo-link { display: inline-flex; align-items: center; gap: 5px; min-width: 0; color: var(--sisy-color-primary); font-size: 13px; text-decoration: none; }
+.workspace-repo-link:hover { text-decoration: underline; }
+.workspace-repo-link > .n-icon { flex-shrink: 0; font-size: 14px; }
+.workspace-repo-url { overflow-wrap: anywhere; }
+.workspace-repo-link--empty { color: var(--sisy-color-text-tertiary); }
+.workspace-navigation { display: flex; align-items: stretch; gap: 12px; border-bottom: 1px solid var(--sisy-color-border); margin-bottom: 20px; }
+.workspace-tabs { display: flex; flex: 1; min-width: 0; gap: 24px; overflow-x: auto; }
+.workspace-tabs a { display: inline-flex; align-items: center; gap: 6px; padding: 10px 2px 12px; color: var(--sisy-color-text-2); text-decoration: none; white-space: nowrap; border-bottom: 2px solid transparent; }
+.workspace-tabs a .n-icon { font-size: 15px; }
 .workspace-tabs a.active { color: var(--sisy-color-primary); border-bottom-color: var(--sisy-color-primary); font-weight: 600; }
-.workspace-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-.workspace-section-heading h2 { margin: 0; font-size: 20px; }
-.workspace-section-heading .btn-outline { display: inline-flex; align-items: center; gap: 5px; }
-@media (max-width: 767px) { .workspace-header { flex-direction: column; } .workspace-shell { padding: 0 4px; } }
+.workspace-refresh { flex-shrink: 0; align-self: center; display: inline-flex; align-items: center; gap: 5px; }
+@media (max-width: 767px) {
+  .workspace-header { flex-direction: column; }
+  .workspace-shell { padding: 0 4px; }
+  .workspace-repository { align-items: flex-start; flex-wrap: wrap; gap: 4px 8px; }
+  .workspace-repo-link { max-width: 100%; }
+}
 </style>
