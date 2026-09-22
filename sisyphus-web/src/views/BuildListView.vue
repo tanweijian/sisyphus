@@ -1,13 +1,12 @@
 <script setup lang="ts">
-// 构建列表页（票 B4-T4，ADR-0006）：`GET .../builds` 分页 + 状态过滤，
+// 构建列表页（票 B4-T4，ADR-0006）：`GET .../builds` 分页，
 // 作为构建详情页（#66 本票）的入口——从列表行点击进入构建详情。
 //
-// - 分页：page/limit（默认 20，1..=100），倒序；状态过滤下拉（全部 +
-//   queued/running/succeeded/failed/cancelled/timeout）。
-// - 行展示：构建号、状态、触发源、触发人、attempt、开始/终态、耗时。
+// - 分页：page/limit（默认 20，1..=100），倒序；固定展示全部构建。
+// - 行展示：构建号、状态、触发源、触发人、开始时间、结束时间。
 // - 加载失败（404 = 项目/pipeline 不可见）与空列表都有明确文案。
-// #93: 使用 Naive UI 组件重写——NDataTable（状态列 NTag 颜色编码、
-// 行点击进详情）、NSelect 状态筛选、NPagination 分页、NEmpty 空态、
+// #93: 使用 Naive UI 组件重写——NDataTable（状态列共享 badge 胶囊、
+// 行点击进详情）、NPagination 分页、NEmpty 空态、
 // NAlert 错误态、NSkeleton 首载骨架屏；视觉与 #84/#86 主题一致。
 
 import { computed, h, onMounted, ref, watch } from 'vue'
@@ -18,9 +17,7 @@ import {
   NDataTable,
   NEmpty,
   NPagination,
-  NSelect,
   NSkeleton,
-  NTag,
   type DataTableColumns,
 } from 'naive-ui'
 
@@ -28,7 +25,7 @@ import { buildsApi } from '@/api/client'
 import { describeActionError } from '@/api/errors'
 import { formatDateTime } from '@/utils/format'
 import type { BuildListResponse, BuildStatusDto, BuildSummaryResponse } from '@/api/types'
-import { returnSourceQuery } from '@/utils/returnSource'
+import StatusBadge from '@/components/StatusBadge.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -43,19 +40,10 @@ const list = ref<BuildListResponse | null>(null)
 const loading = ref(true)
 const errorMessage = ref('')
 const currentPage = ref(1)
-const statusFilter = ref<BuildStatusDto | ''>('')
 
 const totalPages = computed(() =>
   list.value ? Math.max(1, Math.ceil(list.value.total / list.value.limit)) : 1,
 )
-
-function openEditor(): void {
-  void router.push({
-    name: 'pipeline-edit',
-    params: { name: project.value, pipeline: pipeline.value },
-    query: returnSourceQuery(route, router),
-  })
-}
 
 async function loadList(): Promise<void> {
   loading.value = true
@@ -64,7 +52,6 @@ async function loadList(): Promise<void> {
     list.value = await buildsApi.list(project.value, pipeline.value, {
       page: currentPage.value,
       limit: PAGE_SIZE,
-      status: statusFilter.value,
     })
   } catch (err) {
     // 统一错误描述（网络失败/泛化与详情页动作共用同一分支，errors.ts）。
@@ -78,11 +65,6 @@ async function loadList(): Promise<void> {
 function goPage(page: number): void {
   if (page < 1 || page > totalPages.value) return
   currentPage.value = page
-  void loadList()
-}
-
-function changeStatus(): void {
-  currentPage.value = 1
   void loadList()
 }
 
@@ -101,34 +83,7 @@ function triggerKey(trigger: string): string {
   return `triggerSource.${trigger}`
 }
 
-/** 构建状态 → NTag 状态色（成功=绿 / 失败=红 / 运行=蓝 / 取消=灰等，
- *  与 Overview 最近构建列同色系，主题 Token 驱动）。 */
-function buildStatusType(status: BuildStatusDto): 'success' | 'error' | 'info' | 'warning' | 'default' {
-  switch (status) {
-    case 'succeeded':
-      return 'success'
-    case 'failed':
-      return 'error'
-    case 'running':
-      return 'info'
-    case 'queued':
-    case 'timeout':
-      return 'warning'
-    default:
-      return 'default'
-  }
-}
-
-/** 状态筛选下拉选项（全部 + 各状态；NSelect value 为空串 = 全部）。 */
-const statusOptions = computed(() => [
-  { label: t('buildList.allStatuses'), value: '' },
-  ...(['queued', 'running', 'succeeded', 'failed', 'cancelled', 'timeout'] as const).map((s) => ({
-    label: t(buildStatusKey(s)),
-    value: s,
-  })),
-])
-
-/** NDataTable 列（行点击进详情经 row-props 挂载；状态列 NTag 色标）。 */
+/** NDataTable 列（行点击进详情经 row-props 挂载；状态列共享 badge 胶囊）。 */
 const columns = computed<DataTableColumns<BuildSummaryResponse>>(() => [
   {
     title: t('buildList.number'),
@@ -141,9 +96,7 @@ const columns = computed<DataTableColumns<BuildSummaryResponse>>(() => [
     key: 'status',
     sorter: (a, b) => a.status.localeCompare(b.status),
     render: (row) =>
-      h(NTag, { size: 'small', type: buildStatusType(row.status), bordered: false }, {
-        default: () => t(buildStatusKey(row.status)),
-      }),
+      h(StatusBadge, { status: row.status, label: t(buildStatusKey(row.status)) }),
   },
   {
     title: t('buildList.trigger'),
@@ -153,10 +106,6 @@ const columns = computed<DataTableColumns<BuildSummaryResponse>>(() => [
   {
     title: t('buildList.triggerBy'),
     key: 'trigger_by',
-  },
-  {
-    title: t('buildList.attempt'),
-    key: 'attempt',
   },
   {
     title: t('buildList.startedAt'),
@@ -186,7 +135,6 @@ watch(
   () => [project.value, pipeline.value],
   () => {
     currentPage.value = 1
-    statusFilter.value = ''
     void loadList()
   },
 )
@@ -203,29 +151,6 @@ watch(
       <span class="breadcrumb-sep">/</span>
       <span class="breadcrumb-current">{{ pipeline }}</span>
     </nav>
-
-    <header class="build-list-header">
-      <h1>{{ pipeline }}</h1>
-      <button
-        type="button"
-        class="build-list-edit"
-        @click="openEditor"
-      >
-        {{ t('buildList.editPipeline') }}
-      </button>
-    </header>
-
-    <div class="build-list-toolbar">
-      <n-select
-        v-model:value="statusFilter"
-        :options="statusOptions"
-        name="status-filter"
-        class="build-status-filter"
-        :placeholder="t('buildList.filterByStatus')"
-        :virtual-scroll="false"
-        @update:value="changeStatus"
-      />
-    </div>
 
     <n-alert
       v-if="errorMessage"
@@ -253,7 +178,7 @@ watch(
       :bordered="false"
       :single-line="true"
       size="small"
-      :scroll-x="840"
+      :scroll-x="760"
       class="build-list-table"
     />
 
@@ -273,41 +198,6 @@ watch(
   display: flex;
   flex-direction: column;
   gap: 16px;
-}
-
-.build-list-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.build-list-header h1 {
-  margin: 0;
-  font-size: 22px;
-}
-
-.build-list-edit {
-  border: 0;
-  padding: 0;
-  background: none;
-  font: inherit;
-  font-size: 13px;
-  color: var(--n-text-color-link, #4f46e5);
-  text-decoration: none;
-  cursor: pointer;
-}
-
-.build-list-edit:hover {
-  text-decoration: underline;
-}
-
-.build-list-toolbar {
-  display: flex;
-  justify-content: flex-end;
-}
-
-.build-status-filter {
-  width: 200px;
 }
 
 .build-list-alert {

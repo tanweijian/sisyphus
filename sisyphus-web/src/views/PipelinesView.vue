@@ -18,7 +18,7 @@
 // - 轻轮询（5s）：仅对最近构建为排队/运行中的行重取统计与进度，mock 动态
 //   构建生命周期在页面上「活」起来（触发后无需手动刷新）。
 //
-// 行内动作按最近构建状态映射：运行中/排队 → 终止（红）；失败 → 重试
+// 行内动作按最近构建状态映射：运行中 → 终止、排队 → 取消（红）；失败 → 重试
 // （橙）；其余 → 运行（蓝），走既有 cancel / rerun / trigger API。
 // 顶栏搜索（`?q=`）按流水线/项目名过滤。
 
@@ -418,6 +418,10 @@ function statusLabel(status: string | undefined): string {
   return status === undefined ? t('plines.noRun') : t(`buildStatus.${status}`)
 }
 
+function isLiveStatus(status: string | undefined): boolean {
+  return status === 'running' || status === 'queued'
+}
+
 function triggerLabel(row: PipelineRow): string {
   return row.latest ? t(`triggerSource.${row.latest.trigger}`) : '—'
 }
@@ -464,7 +468,7 @@ interface RowAction {
   run: (row: PipelineRow) => Promise<void>
 }
 
-/** 最近构建状态 → 行内动作（终止/重试/运行，原型红/橙/蓝；映射与执行走
+/** 最近构建状态 → 行内动作（终止/取消/重试/运行，原型红/橙/蓝；映射与执行走
  *  utils/pipelineAction 单一缝，与项目详情共用）。 */
 function actionFor(row: PipelineRow): RowAction {
   const action = pipelineRowActionFor(row.latest?.status)
@@ -730,14 +734,35 @@ function syncPipelineScrollbar(event: Event): void {
                 <span class="r">{{ row.project }} · {{ t('plines.latestRun') }} {{ latestRunText(row) }}</span>
               </button>
               <div class="pc-status">
-                <span class="badge" :class="statusBadgeClass(row.latest?.status ?? '')">
+                <span
+                  class="badge"
+                  :class="[
+                    statusBadgeClass(row.latest?.status ?? ''),
+                    {
+                      'badge-live': isLiveStatus(row.latest?.status),
+                      'badge-live-running': row.latest?.status === 'running',
+                      'badge-live-queued': row.latest?.status === 'queued',
+                    },
+                  ]"
+                >
+                  <span v-if="row.latest?.status === 'running'" class="status-live-indicator" aria-hidden="true" />
+                  <svg v-else-if="row.latest?.status === 'queued'" class="status-live-hourglass" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6 3h12M6 21h12M7 3c0 4 2 6 5 9-3 3-5 5-5 9M17 3c0 4-2 6-5 9 3 3 5 5 5 9" />
+                  </svg>
                   {{ statusLabel(row.latest?.status) }}
                 </span>
               </div>
               <div class="pc-progress">
                 <div v-if="row.progress != null" class="usage-row">
                   <div class="track">
-                    <div class="fill" :style="{ width: `${row.progress}%` }" />
+                    <div
+                      class="fill"
+                      :class="{
+                        'progress-fill-live': row.latest?.status === 'running',
+                        'progress-fill-failed': row.latest?.status === 'failed',
+                      }"
+                      :style="{ width: `${row.progress}%` }"
+                    />
                   </div>
                   <span class="pct">{{ row.progress }}%</span>
                 </div>
@@ -792,7 +817,21 @@ function syncPipelineScrollbar(event: Event): void {
                   <button type="button" class="p-card-name" @click.stop="openPipeline(row)">{{ row.pipeline }}</button>
                 </div>
               </div>
-              <span class="badge" :class="statusBadgeClass(row.latest?.status ?? '')">
+              <span
+                class="badge"
+                :class="[
+                  statusBadgeClass(row.latest?.status ?? ''),
+                  {
+                    'badge-live': isLiveStatus(row.latest?.status),
+                    'badge-live-running': row.latest?.status === 'running',
+                    'badge-live-queued': row.latest?.status === 'queued',
+                  },
+                ]"
+              >
+                <span v-if="row.latest?.status === 'running'" class="status-live-indicator" aria-hidden="true" />
+                <svg v-else-if="row.latest?.status === 'queued'" class="status-live-hourglass" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M6 3h12M6 21h12M7 3c0 4 2 6 5 9-3 3-5 5-5 9M17 3c0 4-2 6-5 9 3 3 5 5 5 9" />
+                </svg>
                 {{ statusLabel(row.latest?.status) }}
               </span>
             </div>
@@ -802,13 +841,24 @@ function syncPipelineScrollbar(event: Event): void {
             <div
               v-if="row.latest?.status === 'running' || row.latest?.status === 'failed'"
               class="p-card-progress p-card-live"
-              :class="{ 'p-card-live-failed': row.latest?.status === 'failed' }"
+              :class="{
+                'p-card-live-failed': row.latest?.status === 'failed',
+                'p-card-live-running': row.latest?.status === 'running',
+              }"
               data-testid="p-card-live"
             >
               <div class="p-card-live-progress">
                 <div class="usage-row">
                   <div class="track">
-                    <div v-if="row.progress != null" class="fill" :style="{ width: `${row.progress}%` }" />
+                    <div
+                      v-if="row.progress != null"
+                      class="fill"
+                      :class="{
+                        'progress-fill-live': row.latest?.status === 'running',
+                        'progress-fill-failed': row.latest?.status === 'failed',
+                      }"
+                      :style="{ width: `${row.progress}%` }"
+                    />
                   </div>
                   <span class="pct">{{ row.progress != null ? `${row.progress}%` : '—' }}</span>
                 </div>
@@ -1180,7 +1230,8 @@ function syncPipelineScrollbar(event: Event): void {
 .pipe-thead {
   display: flex;
   align-items: center;
-  padding: 0 20px;
+  column-gap: 32px;
+  padding: 0 28px;
   height: 44px;
   border-bottom: 1px solid var(--sisy-color-border);
   flex-shrink: 0;
@@ -1200,7 +1251,8 @@ function syncPipelineScrollbar(event: Event): void {
 .pipe-row {
   display: flex;
   align-items: center;
-  padding: 0 20px;
+  column-gap: 32px;
+  padding: 0 28px;
   min-height: 64px;
   border-bottom: 1px solid var(--sisy-color-border-light);
   transition: background 0.15s, box-shadow 0.15s;
@@ -1219,7 +1271,7 @@ function syncPipelineScrollbar(event: Event): void {
 }
 
 .pc-fav {
-  width: 32px;
+  width: 48px;
   flex-shrink: 0;
   display: flex;
 }
@@ -1229,18 +1281,19 @@ function syncPipelineScrollbar(event: Event): void {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 8px;
   border: none;
   background: none;
   padding: 0;
   cursor: pointer;
   text-align: left;
   font-family: inherit;
+  padding-inline: 4px;
 }
 
 .pc-name .n {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 15px;
+  font-weight: 700;
   color: var(--sisy-color-text);
 }
 
@@ -1259,9 +1312,25 @@ function syncPipelineScrollbar(event: Event): void {
 }
 
 .pc-progress {
-  width: 120px;
+  width: 270px;
   display: flex;
   align-items: center;
+}
+
+.pc-progress .usage-row {
+  width: 100%;
+  gap: 12px;
+}
+
+.pc-progress .usage-row .track {
+  width: 210px;
+  height: 11px;
+}
+
+.pc-progress .usage-row .pct {
+  min-width: 38px;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .pc-progress .pct-none {
@@ -1409,6 +1478,109 @@ function syncPipelineScrollbar(event: Event): void {
   gap: 12px;
 }
 
+.status-live-indicator {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: pipeline-status-spin 0.72s linear infinite;
+  will-change: transform;
+}
+
+.status-live-hourglass {
+  display: block;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  animation: pipeline-hourglass-turn 1.6s ease-in-out infinite;
+  transform-origin: center;
+  will-change: transform, opacity;
+}
+
+.badge-live {
+  gap: 6px;
+}
+
+.badge-live::before {
+  animation: pipeline-status-dot 0.9s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.badge-live-running {
+  animation: pipeline-badge-running 1.4s ease-in-out infinite;
+  will-change: box-shadow;
+}
+
+.badge-live-queued {
+  animation: pipeline-badge-queued 1.8s ease-in-out infinite;
+  will-change: box-shadow;
+}
+
+@keyframes pipeline-status-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes pipeline-status-pulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.85) rotate(0deg); }
+  50% { opacity: 1; transform: scale(1) rotate(180deg); }
+}
+
+@keyframes pipeline-status-dot {
+  0%, 100% { opacity: 0.45; transform: scale(0.75); }
+  50% { opacity: 1; transform: scale(1.35); }
+}
+
+@keyframes pipeline-hourglass-turn {
+  0%, 20% { opacity: 0.65; transform: rotate(0deg); }
+  50% { opacity: 1; transform: rotate(180deg); }
+  80%, 100% { opacity: 0.65; transform: rotate(180deg); }
+}
+
+@keyframes pipeline-badge-running {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(24, 119, 242, 0); }
+  50% { box-shadow: 0 0 0 4px rgba(24, 119, 242, 0.16); }
+}
+
+@keyframes pipeline-badge-queued {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(24, 119, 242, 0); }
+  50% { box-shadow: 0 0 0 3px rgba(24, 119, 242, 0.12); }
+}
+
+@keyframes pipeline-progress-advance {
+  from { transform: translateX(0); }
+  to { transform: translateX(322%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-live-indicator {
+    animation-duration: 2.4s;
+  }
+
+  .status-live-hourglass {
+    animation-duration: 3.2s;
+  }
+
+  .badge-live::before {
+    animation-duration: 2.8s;
+  }
+
+  .badge-live-running,
+  .badge-live-queued {
+    animation-duration: 3s;
+  }
+
+  .progress-fill-live {
+    transition-duration: 1.2s;
+  }
+
+  .progress-fill-live::after {
+    animation-duration: 2.4s;
+  }
+}
+
 .p-card-title {
   display: flex;
   align-items: flex-start;
@@ -1501,6 +1673,26 @@ function syncPipelineScrollbar(event: Event): void {
 
 .p-card-live .usage-row .fill {
   border-radius: 6px;
+}
+
+.progress-fill-live {
+  position: relative;
+  overflow: hidden;
+  transition: width 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.progress-fill-live::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 -45%;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.72), transparent);
+  animation: pipeline-progress-advance 1.15s linear infinite;
+  will-change: transform;
+}
+
+.progress-fill-failed {
+  background: var(--sisy-color-danger);
 }
 
 .p-card-live-failed .usage-row .fill {
@@ -1618,6 +1810,12 @@ function syncPipelineScrollbar(event: Event): void {
 
   .pc-trigger {
     display: none;
+  }
+
+  .pipe-thead,
+  .pipe-row {
+    column-gap: 18px;
+    padding-inline: 20px;
   }
 }
 

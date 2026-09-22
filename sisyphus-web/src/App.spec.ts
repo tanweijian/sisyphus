@@ -48,6 +48,7 @@ describe('App 壳（五项导航 + 登出闭环）', () => {
           path: '/projects/:name/pipelines/:pipeline/builds',
           name: 'build-list',
           component: { template: '<div />' },
+          meta: { title: 'routes.buildList' },
         },
         {
           path: '/projects/:name/pipelines/:pipeline/builds/:number',
@@ -172,6 +173,26 @@ describe('App 壳（五项导航 + 登出闭环）', () => {
     await wrapper.vm.$nextTick()
     expect(wrapper.get('.app-topbar-title').text()).toBe('Projects')
     expect(wrapper.get('[data-testid="nav-projects"]').text()).toBe('Projects')
+  })
+
+  it('构建历史的编辑入口位于顶栏并保留返回来源', async () => {
+    const auth = useAuthStore()
+    auth.setAuthed({ username: 'alice', isAdmin: true })
+    await router.push('/projects/demo/pipelines/release/builds?status=failed')
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.get('.app-topbar-title').text()).toBe('构建历史')
+    expect(wrapper.find('[data-testid="topbar-build-edit"]').exists()).toBe(true)
+    expect(wrapper.find('.app-main [data-testid="topbar-build-edit"]').exists()).toBe(false)
+
+    vi.spyOn(window, 'scrollY', 'get').mockReturnValue(96)
+    await wrapper.get('[data-testid="topbar-build-edit"]').trigger('click')
+    await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('pipeline-edit'))
+    expect(router.currentRoute.value.params).toMatchObject({ name: 'demo', pipeline: 'release' })
+    expect(router.currentRoute.value.query).toEqual({
+      from: '/projects/demo/pipelines/release/builds?status=failed',
+      fromScroll: '96',
+    })
   })
 
   it('侧栏宽度可拖拽调整并持久化；双击复位', async () => {

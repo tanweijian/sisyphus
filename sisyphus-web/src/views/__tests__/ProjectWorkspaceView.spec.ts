@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
-import { NDropdown, NMessageProvider, NSelect } from 'naive-ui'
+import { NMessageProvider, NSelect } from 'naive-ui'
 import { defineComponent, h } from 'vue'
 import { http, HttpResponse } from 'msw'
 
@@ -47,6 +47,9 @@ describe('ProjectWorkspaceView 项目交付工作台（#149/#150）', () => {
 
   beforeEach(async () => {
     setLocale('zh-CN')
+    const topbarActions = document.createElement('div')
+    topbarActions.className = 'app-topbar-right'
+    document.body.appendChild(topbarActions)
     const pinia = createPinia()
     setActivePinia(pinia)
     router = createRouter({
@@ -91,6 +94,7 @@ describe('ProjectWorkspaceView 项目交付工作台（#149/#150）', () => {
     const context = wrapper.get('[data-testid="overview-project-context"]')
     expect(context.text()).toContain('项目建立时间')
     expect(context.text()).toContain('总流水线数量7')
+    expect(context.text()).toContain('总构建次数6')
     expect(context.text()).toContain('最新一次执行')
     expect(context.text()).not.toContain('默认分支')
     expect(context.text()).not.toContain('我的权限')
@@ -98,6 +102,11 @@ describe('ProjectWorkspaceView 项目交付工作台（#149/#150）', () => {
     expect(wrapper.get('[data-testid="overview-latest-execution"]').text()).toContain('1970-01-01')
     expect(wrapper.get('[data-testid="recent-build-p6-6"]').text()).not.toContain('Attempt')
     expect(wrapper.get('.recent-head').text()).toContain('触发源')
+    expect(wrapper.get('.recent-head').text()).toContain('构建号')
+    expect(wrapper.get('.recent-head').text()).toContain('触发人')
+    expect(wrapper.get('[data-testid="recent-build-p6-6"] .recent-pipeline').text()).toBe('p6')
+    expect(wrapper.get('[data-testid="recent-build-p6-6"] .recent-number').text()).toBe('#6')
+    expect(wrapper.get('[data-testid="recent-build-p6-6"]').text()).not.toContain('demo')
     await wrapper.get('.workspace-tabs a[href="/projects/demo/pipelines"]').trigger('click')
     await vi.waitFor(() => expect(wrapper.find('[data-testid="project-pipelines"]').exists()).toBe(true))
   })
@@ -163,158 +172,17 @@ describe('ProjectWorkspaceView 项目交付工作台（#149/#150）', () => {
     expect(router.currentRoute.value.params).toMatchObject({ name: 'demo', pipeline: 'success' })
   })
 
-  it('参数化运行按类型展示控件，失败保留输入且提交期间防止重复请求', async () => {
-    let triggerCalls = 0
-    let triggerBody: unknown = null
-    server.use(
-      http.get('/api/v1/projects/demo/pipelines/success', () => HttpResponse.json({
-        definition: {
-          name: 'success',
-          parameters: [
-            { name: 'VERSION', type: 'string', required: true, default: '1.0' },
-            { name: 'RETRIES', type: 'number', default: 2 },
-            { name: 'DRY_RUN', type: 'bool', default: false },
-            { name: 'CHANNEL', type: 'enum', choices: ['stable', 'beta'], default: 'stable' },
-          ],
-          stages: [],
-        },
-        revision: 1,
-        operator: 'admin',
-        updated_at: 1,
-      })),
-      http.post('/api/v1/projects/demo/pipelines/success/builds', async ({ request }) => {
-        triggerCalls += 1
-        triggerBody = await request.json()
-        await new Promise((resolve) => setTimeout(resolve, 40))
-        return HttpResponse.json({ code: 'INTERNAL', message: 'trigger failed' }, { status: 500 })
-      }),
-    )
+  it('流水线分区是只读概况，不展示运行、停止、重跑或编辑操作', async () => {
     await router.push('/projects/demo/pipelines')
-    await vi.waitFor(() => expect(wrapper.find('[data-testid="workspace-pipeline-success"]').exists()).toBe(true))
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="workspace-pipeline-run"]').exists()).toBe(true))
 
-    const row = wrapper.get('[data-testid="workspace-pipeline-success"]')
-    const run = row.findAll('button').find((button) => button.text().trim() === '运行')
-    expect(run).toBeDefined()
-    await run!.trigger('click')
-    await vi.waitFor(() => expect(document.querySelector('.n-modal')).toBeTruthy())
-
-    const item = (name: string) => [...document.querySelectorAll('.n-form-item')]
-      .find((node) => node.textContent?.includes(name))
-    expect(item('VERSION')?.querySelector('.n-input')).toBeTruthy()
-    expect(item('RETRIES')?.querySelector('.n-input-number')).toBeTruthy()
-    expect(item('DRY_RUN')?.querySelector('.n-switch')).toBeTruthy()
-    expect(item('CHANNEL')?.querySelector('.n-select')).toBeTruthy()
-
-    const version = item('VERSION')?.querySelector('input') as HTMLInputElement
-    version.value = '2.0'
-    version.dispatchEvent(new Event('input', { bubbles: true }))
-    const submit = [...document.querySelectorAll('.n-modal button')]
-      .find((button) => button.textContent?.trim() === '运行') as HTMLButtonElement
-    submit.click()
-    submit.click()
-
-    await vi.waitFor(() => expect(document.querySelector('.n-modal [role="alert"]')).toBeTruthy())
-    expect(triggerCalls).toBe(1)
-    expect(triggerBody).toEqual({
-      params: { VERSION: '2.0', RETRIES: '2', DRY_RUN: 'false', CHANNEL: 'stable' },
-      branch: 'main',
-    })
-    expect((item('VERSION')?.querySelector('input') as HTMLInputElement).value).toBe('2.0')
-  })
-
-  it('参数运行弹窗关闭后恢复到触发按钮焦点', async () => {
-    server.use(
-      http.get('/api/v1/projects/demo/pipelines/success', () => HttpResponse.json({
-        definition: { name: 'success', parameters: [{ name: 'VERSION', type: 'string', default: '1.0' }], stages: [] },
-        revision: 1,
-        operator: 'admin',
-        updated_at: 1,
-      })),
-    )
-    await router.push('/projects/demo/pipelines')
-    await vi.waitFor(() => expect(wrapper.find('[data-testid="workspace-pipeline-success"]').exists()).toBe(true))
-
-    const run = wrapper.get('[data-testid="workspace-pipeline-success"]')
-      .findAll('button').find((button) => button.text().trim() === '运行')!
-    run.element.focus()
-    await run.trigger('click')
-    await vi.waitFor(() => expect(document.querySelector('.n-modal')).toBeTruthy())
-
-    const cancel = [...document.querySelectorAll('.n-modal button')]
-      .find((button) => button.textContent?.trim() === '取消') as HTMLButtonElement
-    cancel.click()
-    await vi.waitFor(() => expect((document.querySelector('.n-modal') as HTMLElement).style.display).toBe('none'))
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(document.activeElement).toBe(run.element)
-  })
-
-  it('无参数流水线直接使用项目默认分支与参数默认值运行', async () => {
-    let definitionCalls = 0
-    let triggerCalls = 0
-    let triggerBody: unknown = null
-    server.use(
-      http.get('/api/v1/projects/demo/pipelines/success', async () => {
-        definitionCalls += 1
-        await new Promise((resolve) => setTimeout(resolve, 40))
-        return HttpResponse.json({
-          definition: { name: 'success', parameters: [], stages: [] },
-          revision: 1,
-          operator: 'admin',
-          updated_at: 1,
-        })
-      }),
-      http.post('/api/v1/projects/demo/pipelines/success/builds', async ({ request }) => {
-        triggerCalls += 1
-        triggerBody = await request.json()
-        return HttpResponse.json({ number: 8, build_id: 8, attempt: 1, status: 'queued' }, { status: 202 })
-      }),
-    )
-    await router.push('/projects/demo/pipelines')
-    await vi.waitFor(() => expect(wrapper.find('[data-testid="workspace-pipeline-success"]').exists()).toBe(true))
-
-    const run = wrapper.get('[data-testid="workspace-pipeline-success"]')
-      .findAll('button').find((button) => button.text().trim() === '运行')
-    run!.element.click()
-    run!.element.click()
-
-    await vi.waitFor(() => expect(triggerBody).toEqual({ params: {}, branch: 'main' }))
-    expect(definitionCalls).toBe(1)
-    expect(triggerCalls).toBe(1)
-    expect(document.querySelector('.n-modal')).toBeNull()
-  })
-
-  it('失败流水线的行内主动作是运行，从失败任务重跑只在可点击的更多菜单中', async () => {
-    let rerunCalls = 0
-    let rerunBody: unknown = null
-    server.use(
-      http.post('/api/v1/projects/demo/pipelines/fail/builds/3/rerun', async ({ request }) => {
-        rerunCalls += 1
-        rerunBody = await request.json()
-        await new Promise((resolve) => setTimeout(resolve, 40))
-        return HttpResponse.json({ number: 3, build_id: 3, attempt: 2, status: 'queued' }, { status: 202 })
-      }),
-    )
-    await router.push('/projects/demo/pipelines')
-    await vi.waitFor(() => expect(wrapper.find('[data-testid="workspace-pipeline-fail"]').exists()).toBe(true))
-
-    const row = wrapper.get('[data-testid="workspace-pipeline-fail"]')
-    const labels = row.findAll('button').map((button) => button.text().trim())
-    expect(labels).toContain('运行')
-    expect(labels).not.toContain('从失败任务重跑')
-
-    const more = row.findAll('button').find((button) => button.text().trim() === '更多')
-    expect(more).toBeDefined()
-    await more!.trigger('click')
-    await vi.waitFor(() => expect(document.querySelector('.n-dropdown-menu')).toBeTruthy())
-    expect(document.querySelector('.n-dropdown-menu')?.textContent).toContain('从失败任务重跑')
-    expect(document.querySelector('.n-dropdown-menu')?.textContent).toContain('编辑流水线')
-    expect(router.currentRoute.value.name).toBe('project-pipelines')
-
-    const dropdown = row.findComponent(NDropdown)
-    dropdown.vm.$emit('select', 'rerun')
-    dropdown.vm.$emit('select', 'rerun')
-    await vi.waitFor(() => expect(rerunCalls).toBe(1))
-    expect(rerunBody).toEqual({ mode: 'from_failed' })
+    const section = wrapper.get('.pipeline-table')
+    expect(section.get('h3').text()).toBe('流水线概况')
+    expect(section.findAll('button')).toHaveLength(0)
+    expect(section.text()).not.toContain('停止 #')
+    expect(section.text()).not.toContain('更多')
+    expect(section.text()).not.toContain('从失败任务重跑')
+    expect(section.text()).not.toContain('编辑流水线')
   })
 
   it('默认按需关注、运行中、排队中、其余排序，同组按名称排序', async () => {
@@ -324,59 +192,6 @@ describe('ProjectWorkspaceView 项目交付工作台（#149/#150）', () => {
     expect(wrapper.findAll('[data-testid^="workspace-pipeline-"]').map((row) =>
       row.attributes('data-testid')?.replace('workspace-pipeline-', '') ?? '',
     )).toEqual(['fail', 'timeout', 'run', 'queue', 'cancel', 'never', 'success'])
-  })
-
-  it('viewer 看不到执行动作，runner 可运行和停止但看不到 admin 新建入口', async () => {
-    const mountWithRole = async (effective_role: 'viewer' | 'runner') => {
-      server.use(http.get('/api/v1/projects/demo', () => HttpResponse.json({ ...project, effective_role })))
-      wrapper.unmount()
-      wrapper = mount(WorkspaceWrapper, { attachTo: document.body, global: { plugins: [createPinia(), router, i18n] } })
-      await vi.waitFor(() => expect(wrapper.find('[data-testid="workspace-pipeline-run"]').exists()).toBe(true))
-    }
-
-    await router.push('/projects/demo/pipelines')
-    await mountWithRole('viewer')
-    expect(wrapper.find('[data-testid="workspace-new-pipeline"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="workspace-pipeline-run"] .pipeline-actions').text()).toBe('')
-    expect(wrapper.get('[data-testid="workspace-pipeline-success"] .pipeline-actions').text()).toBe('')
-
-    await mountWithRole('runner')
-    expect(wrapper.find('[data-testid="workspace-new-pipeline"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="workspace-pipeline-run"] .pipeline-actions').text()).toContain('停止 #1')
-    expect(wrapper.get('[data-testid="workspace-pipeline-success"] .pipeline-actions').text()).toContain('运行')
-    const runnerMore = wrapper.get('[data-testid="workspace-pipeline-fail"]')
-      .findAll('button').find((button) => button.text().trim() === '更多')
-    await runnerMore!.trigger('click')
-    await vi.waitFor(() => expect(document.querySelector('.n-dropdown-menu')).toBeTruthy())
-    expect(document.querySelector('.n-dropdown-menu')?.textContent).toContain('从失败任务重跑')
-    expect(document.querySelector('.n-dropdown-menu')?.textContent).not.toContain('编辑流水线')
-  })
-
-  it('停止动作明确构建号并确认后才提交，且不会触发行导航', async () => {
-    let cancelCalls = 0
-    server.use(
-      http.post('/api/v1/projects/demo/pipelines/run/builds/1/cancel', () => {
-        cancelCalls += 1
-        return new Promise((resolve) => setTimeout(() => resolve(HttpResponse.json({ number: 1, build_id: 1, attempt: 1, status: 'cancelled' }, { status: 202 })), 40))
-      }),
-    )
-    await router.push('/projects/demo/pipelines')
-    await vi.waitFor(() => expect(wrapper.find('[data-testid="workspace-pipeline-run"]').exists()).toBe(true))
-
-    const row = wrapper.get('[data-testid="workspace-pipeline-run"]')
-    const stop = row.findAll('button').find((button) => button.text().trim() === '停止 #1')
-    expect(stop).toBeDefined()
-    await stop!.trigger('click')
-    await vi.waitFor(() => expect(document.querySelector('.n-popconfirm')).toBeTruthy())
-    expect(document.querySelector('.n-popconfirm')?.textContent).toContain('确认停止构建 #1')
-    expect(cancelCalls).toBe(0)
-
-    const confirm = [...document.querySelectorAll('.n-popconfirm button')]
-      .find((button) => button.textContent?.trim() === '停止') as HTMLButtonElement
-    confirm.click()
-    confirm.click()
-    await vi.waitFor(() => expect(cancelCalls).toBe(1))
-    expect(router.currentRoute.value.name).toBe('project-pipelines')
   })
 
   it('无构建显示最近构建空态，只有 admin 显示新建入口', async () => {
@@ -390,9 +205,10 @@ describe('ProjectWorkspaceView 项目交付工作台（#149/#150）', () => {
     await vi.waitFor(() => expect(wrapper.find('[data-testid="overview-no-builds"]').exists()).toBe(true))
     expect(wrapper.get('[data-testid="overview-no-builds"]').text()).toContain('还没有构建记录')
     expect(wrapper.get('[data-testid="overview-project-context"]').text()).toContain('总流水线数量0')
+    expect(wrapper.get('[data-testid="overview-build-total"]').text()).toContain('总构建次数0')
     expect(wrapper.get('[data-testid="overview-latest-execution"]').text()).toContain('暂无执行')
     expect(wrapper.find('[data-testid="project-summary"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="workspace-new-pipeline"]').exists()).toBe(true)
+    expect(document.querySelector('[data-testid="workspace-new-pipeline"]')).not.toBeNull()
   })
 
   it('项目权限读取失败时不展示写操作，重试成功后恢复项目上下文', async () => {
@@ -409,11 +225,11 @@ describe('ProjectWorkspaceView 项目交付工作台（#149/#150）', () => {
     wrapper = mount(WorkspaceWrapper, { attachTo: document.body, global: { plugins: [createPinia(), router, i18n] } })
 
     await vi.waitFor(() => expect(wrapper.find('[data-testid="project-workspace-error"]').exists()).toBe(true))
-    expect(wrapper.find('[data-testid="workspace-new-pipeline"]').exists()).toBe(false)
+    expect(document.querySelector('[data-testid="workspace-new-pipeline"]')).toBeNull()
     expect(wrapper.find('[data-testid="project-settings"]').exists()).toBe(false)
 
     await wrapper.get('[data-testid="project-workspace-retry"]').trigger('click')
     await vi.waitFor(() => expect(wrapper.find('[data-testid="workspace-project-title"]').text()).toBe('demo'))
-    expect(wrapper.find('[data-testid="workspace-new-pipeline"]').exists()).toBe(true)
+    expect(document.querySelector('[data-testid="workspace-new-pipeline"]')).not.toBeNull()
   })
 })

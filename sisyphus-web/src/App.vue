@@ -37,6 +37,7 @@ import {
   FolderOpenOutline,
   HardwareChipOutline,
   CubeOutline,
+  CreateOutline,
 } from '@vicons/ionicons5'
 
 import { currentLocale, setLocale } from '@/i18n'
@@ -45,6 +46,7 @@ import { useDarkMode } from '@/composables/useDarkMode'
 import { useBreakpoint } from '@/composables/useBreakpoint'
 import { useManageableProjects } from '@/composables/useManageableProjects'
 import { applyUserMenuKey, buildUserMenuOptions } from '@/utils/userMenu'
+import { returnSourceQuery } from '@/utils/returnSource'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -315,6 +317,7 @@ const titleText = computed(() => {
 const showSearch = computed(() =>
   route.name === 'projects' || route.name === 'pipelines' || route.name === 'machines',
 )
+const showBuildListEdit = computed(() => route.name === 'build-list')
 
 const searchQuery = ref(typeof route.query.q === 'string' ? route.query.q : '')
 let searchTimer: ReturnType<typeof setTimeout> | undefined
@@ -359,6 +362,18 @@ function onCta(): void {
   if (route.name === 'machines') {
     void router.push({ query: { ...route.query, create: '1' } })
   }
+}
+
+function openBuildListEditor(): void {
+  if (!showBuildListEdit.value) return
+  void router.push({
+    name: 'pipeline-edit',
+    params: {
+      name: String(route.params.name ?? ''),
+      pipeline: String(route.params.pipeline ?? ''),
+    },
+    query: returnSourceQuery(route, router),
+  })
 }
 </script>
 
@@ -457,6 +472,18 @@ function onCta(): void {
                 <span class="app-topbar-title">{{ titleText }}</span>
               </div>
               <div class="app-topbar-right">
+                <n-button
+                  v-if="showBuildListEdit"
+                  type="primary"
+                  size="small"
+                  data-testid="topbar-build-edit"
+                  @click="openBuildListEditor"
+                >
+                  <template #icon>
+                    <n-icon :component="CreateOutline" />
+                  </template>
+                  {{ t('buildList.editPipeline') }}
+                </n-button>
                 <div v-if="showSearch" class="topbar-search">
                   <svg width="14" height="14" viewBox="0 0 14 14" xmlns="http://www.w3.org/2000/svg"><circle cx="6" cy="6" r="4.5" fill="none" stroke="#86868B" stroke-width="1.5"/><rect x="9.5" y="10.5" width="3.5" height="1.5" rx="0.75" fill="#86868B"/></svg>
                   <input

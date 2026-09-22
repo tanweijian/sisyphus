@@ -161,6 +161,9 @@ watch(projectName, (name, previousName) => {
             <span v-else class="workspace-repo-link workspace-repo-link--empty">{{ t('projects.scmNone') }}</span>
           </div>
         </div>
+      </header>
+
+      <Teleport to=".app-topbar-right">
         <n-button
           v-if="project.effective_role === 'admin'"
           type="primary"
@@ -169,7 +172,7 @@ watch(projectName, (name, previousName) => {
         >
           {{ t('workspace.newPipeline') }}
         </n-button>
-      </header>
+      </Teleport>
 
       <div class="workspace-navigation">
         <nav class="workspace-tabs" :aria-label="t('workspace.sections')" data-testid="workspace-tabs">

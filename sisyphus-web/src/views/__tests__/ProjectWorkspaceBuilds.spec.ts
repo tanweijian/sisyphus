@@ -126,6 +126,9 @@ describe('ProjectWorkspaceBuilds 项目构建任务空间（#151）', () => {
       'project-build-row-nightly-2',
     ])
     expect(wrapper.text()).toContain('排队中')
+    expect(wrapper.get('.build-head').text()).toContain('构建号')
+    expect(wrapper.get('.build-head').text()).not.toContain('Attempt')
+    expect(wrapper.get('[data-testid="project-build-row-verify-7"] .build-number').text()).toBe('#7')
     expect(wrapper.get('[data-testid="project-build-row-release-7"]').text()).toContain('2')
 
     await wrapper.get('[data-testid="project-build-row-verify-7"]').trigger('click')

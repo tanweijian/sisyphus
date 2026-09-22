@@ -471,6 +471,7 @@ onMounted(() => {
           </div>
           <div class="runs-head">
             <span class="col-name">{{ t('overview.colName') }}</span>
+            <span class="col-build-number">{{ t('overview.colBuildNumber') }}</span>
             <span class="col-status">{{ t('overview.colStatus') }}</span>
             <span class="col-trigger">{{ t('overview.colTrigger') }}</span>
             <span class="col-trigger-by">{{ t('overview.colTriggerBy') }}</span>
@@ -486,9 +487,13 @@ onMounted(() => {
               @click="openBuild(row)"
             >
               <span class="col-name">
-                <span class="run-name">{{ row.pipeline }}<span class="build-no">#{{ row.number }}</span></span>
-                <span class="run-meta">{{ row.project }}</span>
+                <span class="run-name">
+                  <span class="run-project">{{ row.project }}</span>
+                  <span class="run-separator">/</span>
+                  <span class="run-pipeline">{{ row.pipeline }}</span>
+                </span>
               </span>
+              <span class="col-build-number">#{{ row.number }}</span>
               <span class="col-status">
                 <span class="badge" :class="statusBadgeClass(row.status)">{{ t(buildStatusKey(row.status)) }}</span>
               </span>
@@ -857,26 +862,45 @@ onMounted(() => {
 }
 
 .run-name {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--sisy-color-text);
   display: flex;
   align-items: baseline;
   gap: 6px;
-}
-
-.run-name .build-no {
-  font-size: 11px;
-  font-weight: 400;
-  color: var(--sisy-color-text-secondary);
-}
-
-.run-meta {
-  font-size: 11px;
-  color: var(--sisy-color-text-secondary);
-  white-space: nowrap;
+  min-width: 0;
   overflow: hidden;
+  white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.run-project {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--sisy-color-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+}
+
+.run-separator {
+  flex-shrink: 0;
+  color: var(--sisy-color-text-tertiary);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.run-pipeline {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--sisy-color-text);
+  font-size: 15px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+}
+
+.col-build-number {
+  width: 64px;
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--sisy-color-text-secondary);
 }
 
 .col-status {

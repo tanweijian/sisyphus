@@ -7,13 +7,15 @@ import { NAlert, NEmpty, NSkeleton } from 'naive-ui'
 import { buildsApi } from '@/api/client'
 import { describeSubmitError } from '@/api/errors'
 import type { BuildSummaryResponse, ProjectDetailResponse } from '@/api/types'
-import { formatDateTime, formatDuration, relativeAge, relativeAgeKey, statusBadgeClass } from '@/utils/format'
+import { formatDateTime, formatDuration, relativeAge, relativeAgeKey } from '@/utils/format'
+import StatusBadge from '@/components/StatusBadge.vue'
 
 const props = defineProps<{ project: ProjectDetailResponse; refreshToken?: number }>()
 const { t } = useI18n()
 const router = useRouter()
 
 const recent = ref<BuildSummaryResponse[]>([])
+const buildTotal = ref(0)
 const buildsLoading = ref(true)
 const buildsError = ref('')
 const lastUpdated = ref<number | null>(null)
@@ -44,7 +46,9 @@ async function loadBuilds(): Promise<void> {
   buildsLoading.value = true
   buildsError.value = ''
   try {
-    recent.value = (await buildsApi.listProject(props.project.name, { page: 1, limit: 5 })).items
+    const result = await buildsApi.listProject(props.project.name, { page: 1, limit: 5 })
+    recent.value = result.items
+    buildTotal.value = result.total
     lastUpdated.value = Date.now()
   } catch (err) {
     buildsError.value = describeSubmitError(err)
@@ -78,6 +82,10 @@ onBeforeUnmount(() => { if (timer != null) clearInterval(timer) })
           <dt>{{ t('workspace.pipelineTotal') }}</dt>
           <dd>{{ project.pipeline_count }}</dd>
         </div>
+        <div class="project-context-item" data-testid="overview-build-total">
+          <dt>{{ t('workspace.buildTotal') }}</dt>
+          <dd>{{ buildTotal }}</dd>
+        </div>
         <div class="project-context-item" data-testid="overview-latest-execution">
           <dt>{{ t('workspace.latestExecution') }}</dt>
           <dd>{{ latestExecutionAt != null ? formatDateTime(latestExecutionAt) : t('workspace.noExecutionsYet') }}</dd>
@@ -98,18 +106,22 @@ onBeforeUnmount(() => { if (timer != null) clearInterval(timer) })
       <n-empty v-else-if="recent.length === 0 && !buildsError" :description="t('workspace.noBuildsYet')" data-testid="overview-no-builds" />
       <div v-else-if="recent.length > 0" class="recent-list">
         <div class="recent-head">
-          <span>{{ t('workspace.pipelineName') }}</span>
-          <span>{{ t('workspace.status') }}</span>
-          <span>{{ t('workspace.trigger') }}</span>
-          <span>{{ t('workspace.duration') }}</span>
-          <span>{{ t('workspace.updated') }}</span>
+          <span class="recent-pipeline">{{ t('workspace.pipelineName') }}</span>
+          <span class="recent-number">{{ t('workspace.buildNumber') }}</span>
+          <span class="recent-status">{{ t('workspace.status') }}</span>
+          <span class="recent-trigger">{{ t('workspace.trigger') }}</span>
+          <span class="recent-trigger-by">{{ t('workspace.triggerBy') }}</span>
+          <span class="recent-duration">{{ t('workspace.duration') }}</span>
+          <span class="recent-updated">{{ t('workspace.updated') }}</span>
         </div>
         <button v-for="row in recent" :key="`${row.pipeline_name}-${row.number}-${row.attempt}`" type="button" class="recent-row" :data-testid="`recent-build-${row.pipeline_name}-${row.number}`" @click="openBuild(row)">
-          <span class="recent-main"><strong>{{ row.pipeline_name }} #{{ row.number }}</strong><small>{{ row.trigger_by || '—' }}</small></span>
-          <span class="badge" :class="statusBadgeClass(row.status)">{{ statusLabel(row.status) }}</span>
+          <span class="recent-pipeline">{{ row.pipeline_name }}</span>
+          <span class="recent-number">#{{ row.number }}</span>
+          <span class="recent-status"><StatusBadge :status="row.status" :label="statusLabel(row.status)" /></span>
           <span class="recent-meta recent-trigger">{{ t(`triggerSource.${row.trigger}`) }}</span>
-          <span class="recent-meta">{{ formatDuration(row.started_at == null ? null : (row.finished_at ?? Date.now()) - row.started_at) }}</span>
-          <span class="recent-meta">{{ relativeTime(row.updated_at) }}</span>
+          <span class="recent-meta recent-trigger-by">{{ row.trigger_by || '—' }}</span>
+          <span class="recent-meta recent-duration">{{ formatDuration(row.started_at == null ? null : (row.finished_at ?? Date.now()) - row.started_at) }}</span>
+          <span class="recent-meta recent-updated">{{ relativeTime(row.updated_at) }}</span>
         </button>
       </div>
       <p v-if="lastUpdated" class="updated-note" role="status">{{ t('workspace.updatedAt', { time: relativeTime(lastUpdated) }) }}</p>
@@ -121,7 +133,7 @@ onBeforeUnmount(() => { if (timer != null) clearInterval(timer) })
 .workspace-overview { display: grid; gap: 16px; }
 .project-context { display: grid; gap: 16px; width: 100%; padding: 18px 20px; border: 1px solid var(--sisy-color-border); border-radius: 10px; background: var(--sisy-color-surface); }
 .project-context h3 { margin: 0; font-size: 15px; }
-.project-context-details { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; margin: 0; }
+.project-context-details { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin: 0; }
 .project-context-item { display: grid; gap: 6px; min-width: 0; padding: 0 20px; border-left: 1px solid var(--sisy-color-border); }
 .project-context-item:first-child { padding-left: 0; border-left: 0; }
 .project-context-item dt { color: var(--sisy-color-text-secondary); font-size: 11px; }
@@ -131,22 +143,23 @@ onBeforeUnmount(() => { if (timer != null) clearInterval(timer) })
 .workspace-card h3 { margin: 0; font-size: 16px; }
 .workspace-card-subtitle { margin: 4px 0 0; color: var(--sisy-color-text-secondary); font-size: 12px; }
 .recent-list { display: grid; }
-.recent-head, .recent-row { display: grid; align-items: center; gap: 16px; }
-.recent-head { padding: 0 12px 8px; color: var(--sisy-color-text-secondary); font-size: 11px; }
-.recent-row { width: 100%; padding: 12px; border: 0; border-bottom: 1px solid var(--sisy-color-border); background: none; color: inherit; text-align: left; cursor: pointer; }
+.recent-list { overflow-x: auto; }
+.recent-head, .recent-row { min-width: 760px; display: grid; grid-template-columns: minmax(180px, 1fr) 72px 100px 90px 110px 90px 100px; align-items: center; gap: 12px; }
+.recent-head { min-height: 40px; padding: 0 12px; border-top: 1px solid var(--sisy-color-border); border-bottom: 1px solid var(--sisy-color-border); color: var(--sisy-color-text-secondary); font-size: 12px; font-weight: 500; }
+.recent-row { width: 100%; min-height: 58px; padding: 0 12px; border: 0; border-bottom: 1px solid var(--sisy-color-border); background: none; color: inherit; text-align: left; cursor: pointer; }
 .recent-row:last-child { border-bottom: 0; }
-.recent-row:hover { background: var(--sisy-color-bg); }
-.recent-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.recent-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.recent-head, .recent-row { grid-template-columns: minmax(220px, 1.6fr) 100px 100px 110px 100px; }
-.recent-row { min-height: 58px; }
+.recent-row:hover, .recent-row:focus-visible { position: relative; z-index: 1; background: var(--sisy-color-surface); box-shadow: inset 0 0 0 1px var(--sisy-color-primary); }
+.recent-pipeline { min-width: 0; overflow: hidden; color: var(--sisy-color-text); font-size: 15px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.recent-head .recent-pipeline { color: var(--sisy-color-text-secondary); font-size: 12px; font-weight: 500; }
+.recent-number { color: var(--sisy-color-text-secondary); font-size: 13px; font-variant-numeric: tabular-nums; }
+.recent-status { display: flex; }
 .recent-trigger { color: var(--sisy-color-text-secondary); }
-small, .recent-meta, .updated-note { color: var(--sisy-color-text-secondary); font-size: 12px; }
+.recent-meta, .updated-note { color: var(--sisy-color-text-secondary); font-size: 12px; }
 .updated-note { margin: 12px 0 0; }
 .card-skeleton { display: grid; gap: 8px; }
 @media (max-width: 900px) {
-  .recent-head, .recent-row { grid-template-columns: minmax(180px, 1fr) 90px 90px 100px; }
-  .recent-head span:last-child, .recent-row .recent-meta:last-child { display: none; }
+  .recent-head, .recent-row { min-width: 680px; grid-template-columns: minmax(160px, 1fr) 68px 96px 84px 100px 86px; }
+  .recent-head .recent-updated, .recent-row .recent-updated { display: none; }
 }
 @media (max-width: 767px) {
   .project-context { padding: 14px; }
@@ -155,7 +168,9 @@ small, .recent-meta, .updated-note { color: var(--sisy-color-text-secondary); fo
   .project-context-item:nth-child(odd) { padding-left: 0; border-left: 0; }
   .workspace-card { padding: 14px; }
   .workspace-card-header { align-items: flex-start; }
-  .recent-head, .recent-row { grid-template-columns: minmax(160px, 1fr) 86px; gap: 8px; }
-  .recent-head span:nth-child(n + 3), .recent-row .recent-meta { display: none; }
+  .recent-head, .recent-row { min-width: 520px; grid-template-columns: minmax(150px, 1fr) 64px 92px 80px; gap: 8px; }
+  .recent-head .recent-trigger-by, .recent-row .recent-trigger-by,
+  .recent-head .recent-duration, .recent-row .recent-duration,
+  .recent-head .recent-updated, .recent-row .recent-updated { display: none; }
 }
 </style>

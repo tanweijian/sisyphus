@@ -2,11 +2,11 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { NAlert, NButton, NDropdown, NFormItem, NInput, NInputNumber, NModal, NSelect, NSkeleton, NSwitch } from 'naive-ui'
+import { NAlert, NInput, NSelect, NSkeleton } from 'naive-ui'
 
-import { buildsApi, pipelinesApi } from '@/api/client'
-import { describeActionError, describeSubmitError } from '@/api/errors'
-import type { LatestBuildRef, ModelParameterDecl, ModelPipeline, PipelineStatsResponse, ProjectDetailResponse } from '@/api/types'
+import { pipelinesApi } from '@/api/client'
+import { describeSubmitError } from '@/api/errors'
+import type { LatestBuildRef, PipelineStatsResponse, ProjectDetailResponse } from '@/api/types'
 import { relativeAge, relativeAgeKey, statusBadgeClass } from '@/utils/format'
 
 const props = defineProps<{ project: ProjectDetailResponse; refreshToken?: number }>()
@@ -18,16 +18,9 @@ interface Row { name: string; stats: PipelineStatsResponse | null; error?: strin
 const rows = ref<Row[]>([])
 const loading = ref(true)
 const error = ref('')
-const acting = ref('')
 const search = ref(String(route.query.search ?? ''))
 const status = ref(String(route.query.status ?? ''))
-const paramsRow = ref<Row | null>(null)
-const params = ref<ModelParameterDecl[]>([])
-const paramValues = ref<Record<string, string | number | boolean>>({})
-const paramError = ref('')
-const definitionError = ref('')
 let timer: ReturnType<typeof setInterval> | null = null
-const canOperate = computed(() => props.project.effective_role === 'runner' || props.project.effective_role === 'admin')
 
 const statusOptions = computed(() => [
   { label: t('workspace.filterAll'), value: '' },
@@ -92,91 +85,6 @@ async function refreshLive(): Promise<void> {
   if (document.visibilityState === 'visible' && rows.value.some((row) => ['queued', 'running'].includes(latest(row)?.status ?? ''))) await load()
 }
 
-async function execute(row: Row, overrides: Record<string, string | number | boolean> = {}): Promise<boolean> {
-  const current = latest(row)
-  try {
-    if (current?.status === 'queued' || current?.status === 'running') {
-      await buildsApi.cancel(props.project.name, row.name, current.number)
-    } else {
-      await buildsApi.trigger(props.project.name, row.name, { params: Object.fromEntries(Object.entries(overrides).map(([key, value]) => [key, String(value)])), branch: props.project.default_branch })
-    }
-    await load()
-    return true
-  } catch (err) { error.value = describeActionError(err); return false }
-}
-
-async function submit(row: Row, overrides: Record<string, string | number | boolean> = {}): Promise<boolean> {
-  if (acting.value !== '') return false
-  acting.value = row.name
-  try { return await execute(row, overrides) }
-  finally { acting.value = '' }
-}
-
-const parameterTrigger = ref<HTMLElement | null>(null)
-
-function restoreParameterFocus(): void {
-  const trigger = parameterTrigger.value
-  if (trigger == null) return
-  // Naive UI releases its focus guards just after `after-leave`; defer one task
-  // so the guard cannot immediately steal focus back from the trigger.
-  window.setTimeout(() => trigger.focus(), 0)
-}
-
-async function chooseRun(row: Row, event?: Event): Promise<void> {
-  if (acting.value !== '') return
-  // Event.currentTarget is cleared by the browser once the async handler yields;
-  // capture the trigger before loading the definition so the parameter dialog
-  // can restore focus when it closes.
-  const candidate = event?.currentTarget ?? event?.target ?? document.activeElement
-  const trigger = candidate instanceof HTMLElement
-    ? (candidate.closest('button') ?? candidate)
-    : null
-  if (latest(row)?.status === 'queued' || latest(row)?.status === 'running') { await submit(row); return }
-  acting.value = row.name
-  definitionError.value = ''
-  try {
-    const definition = await pipelinesApi.getDefinition(props.project.name, row.name)
-    const pipeline = (definition.definition ?? {}) as ModelPipeline
-    const declarations = pipeline.parameters ?? []
-    if (declarations.length === 0) { await execute(row); return }
-    params.value = declarations
-    paramValues.value = Object.fromEntries(declarations.map((item) => [item.name, item.default ?? (item.type === 'bool' ? false : '')]))
-    paramError.value = ''
-    parameterTrigger.value = trigger
-    paramsRow.value = row
-  } catch (err) { definitionError.value = describeSubmitError(err) }
-  finally { acting.value = '' }
-}
-
-async function submitParameters(): Promise<void> {
-  if (!paramsRow.value || acting.value !== '') return
-  paramError.value = ''
-  for (const item of params.value) if (item.required && (paramValues.value[item.name] == null || paramValues.value[item.name] === '')) { paramError.value = t('workspace.parameterRequired', { name: item.name }); return }
-  const row = paramsRow.value
-  if (await submit(row, paramValues.value)) paramsRow.value = null
-  else paramError.value = error.value
-}
-
-async function rerun(row: Row): Promise<void> {
-  const current = latest(row)
-  if (current?.status !== 'failed' || acting.value !== '') return
-  acting.value = row.name
-  try { await buildsApi.rerun(props.project.name, row.name, current.number, { mode: 'from_failed' }); await load() }
-  catch (err) { error.value = describeActionError(err) }
-  finally { acting.value = '' }
-}
-
-function moreOptions(row: Row) {
-  const options = [] as { label: string; key: string }[]
-  if (props.project.effective_role === 'admin') options.push({ label: t('workspace.editPipeline'), key: 'edit' })
-  if (latest(row)?.status === 'failed' && (props.project.effective_role === 'runner' || props.project.effective_role === 'admin')) options.push({ label: t('workspace.rerunFailed'), key: 'rerun' })
-  return options
-}
-function selectMore(key: string, row: Row): void {
-  if (key === 'edit') void router.push({ name: 'pipeline-edit', params: { name: props.project.name, pipeline: row.name } })
-  if (key === 'rerun') void rerun(row)
-}
-
 onMounted(() => { void load(); timer = setInterval(() => void refreshLive(), 5000) })
 onBeforeUnmount(() => { if (timer != null) clearInterval(timer) })
 </script>
@@ -192,8 +100,9 @@ onBeforeUnmount(() => { if (timer != null) clearInterval(timer) })
     <div v-if="loading && rows.length === 0" class="workspace-card"><n-skeleton text :repeat="5" height="42px" /></div>
     <div v-else-if="!error && rows.length === 0" class="workspace-card"><n-empty :description="t('workspace.noPipelinesYet')" /></div>
     <div v-else-if="!error && visibleRows.length === 0" class="workspace-card"><n-empty :description="t('workspace.noMatchingPipelines')" /></div>
-    <section v-else-if="rows.length > 0" class="workspace-card pipeline-table" :aria-label="t('workspace.pipelines')">
-      <div class="pipeline-head"><span>{{ t('workspace.pipelineName') }}</span><span>{{ t('workspace.status') }}</span><span>{{ t('workspace.latestRun') }}</span><span /></div>
+    <section v-else-if="rows.length > 0" class="workspace-card pipeline-table" :aria-label="t('workspace.pipelineOverview')">
+      <h3>{{ t('workspace.pipelineOverview') }}</h3>
+      <div class="pipeline-head"><span>{{ t('workspace.pipelineName') }}</span><span>{{ t('workspace.status') }}</span><span>{{ t('workspace.latestRun') }}</span></div>
       <div
         v-for="row in visibleRows"
         :key="row.name"
@@ -206,40 +115,11 @@ onBeforeUnmount(() => { if (timer != null) clearInterval(timer) })
         @keydown.enter="openBuilds(row)"
         @keydown.space.prevent="openBuilds(row)"
       >
-        <button type="button" class="pipeline-name" @click.stop="openBuilds(row)"><strong>{{ row.name }}</strong><small v-if="row.error" class="row-error">{{ t('workspace.partialUpdate') }}</small></button>
+        <span class="pipeline-name"><strong>{{ row.name }}</strong><small v-if="row.error" class="row-error">{{ t('workspace.partialUpdate') }}</small></span>
         <span class="pipeline-status"><span class="badge" :class="statusBadgeClass(latest(row)?.status ?? '')">{{ label(row) }}</span></span>
         <span class="pipeline-latest">{{ latest(row) ? `#${latest(row)!.number} · ${relative(latest(row)!.finished_at ?? latest(row)!.started_at)}` : '—' }}</span>
-        <div class="pipeline-actions" @click.stop @keydown.stop>
-          <template v-if="canOperate">
-            <n-popconfirm v-if="latest(row)?.status === 'queued' || latest(row)?.status === 'running'" :positive-text="t('workspace.stop')" :negative-text="t('common.cancel')" @positive-click="submit(row)">
-              <template #trigger><n-button type="error" size="small" :loading="acting === row.name" :disabled="acting !== ''">{{ t('workspace.stop') }} #{{ latest(row)?.number }}
-              </n-button></template>
-              {{ t('workspace.stopConfirm', { number: latest(row)?.number }) }}
-            </n-popconfirm>
-            <n-button v-else type="primary" size="small" :loading="acting === row.name" :disabled="acting !== ''" @click="chooseRun(row, $event)">{{ t('workspace.run') }}</n-button>
-          </template>
-          <n-dropdown v-if="moreOptions(row).length" trigger="click" :options="moreOptions(row)" @select="(key: string) => selectMore(key, row)">
-            <n-button quaternary size="small" data-testid="pipeline-more">{{ t('workspace.more') }}</n-button>
-          </n-dropdown>
-        </div>
       </div>
     </section>
-
-    <n-modal :show="paramsRow != null" preset="card" :title="t('workspace.runParameters')" style="width: min(520px, calc(100vw - 32px))" @update:show="(show: boolean) => { if (!show) paramsRow = null }" @after-leave="restoreParameterFocus">
-      <div class="parameter-form">
-        <n-alert v-if="paramError" type="error" role="alert">{{ paramError }}
-        </n-alert>
-        <n-form-item v-for="item in params" :key="item.name" :label="item.name">
-          <n-select v-if="item.type === 'enum'" :value="String(paramValues[item.name] ?? '')" :options="(item.choices ?? []).map((value) => ({ label: value, value }))" @update:value="(value: string | number | null) => { paramValues[item.name] = value ?? '' }" />
-          <n-switch v-else-if="item.type === 'bool'" :value="Boolean(paramValues[item.name])" @update:value="(value: boolean) => { paramValues[item.name] = value }" />
-          <n-input-number v-else-if="item.type === 'number'" :value="typeof paramValues[item.name] === 'number' ? paramValues[item.name] as number : null" @update:value="(value: number | null) => { paramValues[item.name] = value ?? '' }" />
-          <n-input v-else :value="String(paramValues[item.name] ?? '')" @update:value="(value: string) => { paramValues[item.name] = value }" />
-        </n-form-item>
-        <div class="modal-actions"><n-button @click="paramsRow = null">{{ t('common.cancel') }}</n-button><n-button type="primary" :loading="acting !== ''" @click="submitParameters">{{ t('workspace.run') }}</n-button></div>
-      </div>
-    </n-modal>
-    <n-alert v-if="definitionError" type="error" role="alert" class="definition-error">{{ definitionError }}
-    </n-alert>
   </div>
 </template>
 
@@ -247,15 +127,13 @@ onBeforeUnmount(() => { if (timer != null) clearInterval(timer) })
 .workspace-pipelines { display: grid; gap: 14px; }
 .pipeline-toolbar { display: grid; grid-template-columns: minmax(220px, 1fr) 180px; gap: 10px; }
 .workspace-card { border: 1px solid var(--sisy-color-border); border-radius: 10px; background: var(--sisy-color-card); padding: 16px; }
-.pipeline-head, .pipeline-row { display: grid; grid-template-columns: minmax(180px, 1.4fr) 130px minmax(140px, 1fr) auto; align-items: center; gap: 12px; }
+.pipeline-table h3 { margin: 0 6px 14px; font-size: 16px; }
+.pipeline-head, .pipeline-row { display: grid; grid-template-columns: minmax(180px, 1.4fr) 130px minmax(140px, 1fr); align-items: center; gap: 12px; }
 .pipeline-head { color: var(--sisy-color-text-3); font-size: 12px; padding: 0 6px 8px; }
 .pipeline-row { padding: 12px 6px; border-top: 1px solid var(--sisy-color-border); cursor: pointer; }
 .pipeline-row:focus-visible { outline: 2px solid var(--sisy-color-primary); outline-offset: 2px; }
-.pipeline-name { border: 0; background: none; color: var(--sisy-color-primary); text-align: left; cursor: pointer; }
+.pipeline-name { color: var(--sisy-color-primary); text-align: left; }
 .pipeline-name small { display: block; color: var(--sisy-color-danger); margin-top: 3px; }
-.pipeline-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
 .pipeline-latest, small { color: var(--sisy-color-text-3); font-size: 12px; }
-.parameter-form { display: grid; gap: 10px; }
-.modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
-@media (max-width: 767px) { .pipeline-toolbar { grid-template-columns: 1fr; } .pipeline-head { display: none; } .pipeline-row { grid-template-columns: 1fr auto; } .pipeline-status, .pipeline-latest { grid-column: 1; } .pipeline-actions { grid-column: 2; grid-row: 1 / span 2; } }
+@media (max-width: 767px) { .pipeline-toolbar { grid-template-columns: 1fr; } .pipeline-head { display: none; } .pipeline-row { grid-template-columns: 1fr auto; } .pipeline-latest { grid-column: 1 / -1; } }
 </style>

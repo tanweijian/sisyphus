@@ -29,5 +29,6 @@ declare module 'vue' {
     PipelineTrack: typeof import('./src/components/editor/PipelineTrack.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
+    StatusBadge: typeof import('./src/components/StatusBadge.vue')['default']
   }
 }

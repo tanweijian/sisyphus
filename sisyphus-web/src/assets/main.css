@@ -792,9 +792,10 @@ body.sidebar-resizing {
 .breadcrumb {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   margin-bottom: 16px;
-  font-size: 13px;
+  font-size: 15px;
+  line-height: 22px;
   color: var(--sisy-color-text-secondary);
 }
 

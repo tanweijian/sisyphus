@@ -254,8 +254,11 @@ describe('OverviewView 工作台（指标卡 + 最近构建 + 右栏）', () => 
 
     const w = mountView()
     await vi.waitFor(() => expect(w.find('.run-row').exists()).toBe(true))
-    expect(w.find('.run-row').text()).toContain('release')
-    expect(w.find('.run-row').text()).toContain('#12')
+    expect(w.find('.run-row .run-project').text()).toBe('demo')
+    expect(w.find('.run-row .run-separator').text()).toBe('/')
+    expect(w.find('.run-row .run-pipeline').text()).toBe('release')
+    expect(w.find('.runs-head .col-build-number').text()).toBe('构建号')
+    expect(w.find('.run-row .col-build-number').text()).toBe('#12')
     expect(w.find('.run-row').text()).toContain('demo')
     expect(w.find('.run-row .badge').text()).toBe('成功')
     expect(w.find('.run-row').text()).toContain('手动')

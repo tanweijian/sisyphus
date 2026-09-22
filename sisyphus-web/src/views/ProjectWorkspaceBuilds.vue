@@ -7,7 +7,8 @@ import { NAlert, NEmpty, NPagination, NSelect, NSkeleton } from 'naive-ui'
 import { buildsApi, pipelinesApi } from '@/api/client'
 import { describeSubmitError } from '@/api/errors'
 import type { BuildStatusDto, BuildSummaryResponse, ProjectDetailResponse } from '@/api/types'
-import { formatDuration, relativeAge, relativeAgeKey, statusBadgeClass } from '@/utils/format'
+import { formatDuration, relativeAge, relativeAgeKey } from '@/utils/format'
+import StatusBadge from '@/components/StatusBadge.vue'
 
 const props = defineProps<{ project: ProjectDetailResponse; refreshToken?: number }>()
 const { t } = useI18n()
@@ -137,13 +138,13 @@ onMounted(() => { void load(); void loadPipelines() })
       </div>
       <n-empty v-else-if="items.length === 0 && !error" :description="t('workspace.noBuildsYet')" data-testid="project-builds-empty" />
       <template v-else>
-        <div v-if="items.length" class="build-head"><span>{{ t('workspace.pipelineName') }}</span><span>{{ t('workspace.status') }}</span><span>{{ t('workspace.trigger') }}</span><span>{{ t('workspace.triggerBy') }}</span><span>{{ t('workspace.attempt') }}</span><span>{{ t('workspace.updated') }}</span><span>{{ t('workspace.duration') }}</span></div>
+        <div v-if="items.length" class="build-head"><span>{{ t('workspace.pipelineName') }}</span><span>{{ t('workspace.buildNumber') }}</span><span>{{ t('workspace.status') }}</span><span>{{ t('workspace.trigger') }}</span><span>{{ t('workspace.triggerBy') }}</span><span>{{ t('workspace.updated') }}</span><span>{{ t('workspace.duration') }}</span></div>
         <button v-for="row in items" :key="`${row.pipeline_name}-${row.number}-${row.attempt}`" type="button" class="build-row" :data-testid="`project-build-row-${row.pipeline_name}-${row.number}`" @click="openBuild(row)">
-          <span><strong>{{ row.pipeline_name }} #{{ row.number }}</strong></span>
-          <span><span class="badge" :class="statusBadgeClass(row.status)">{{ t(`buildStatus.${row.status}`) }}</span></span>
+          <span><strong>{{ row.pipeline_name }}</strong></span>
+          <span class="build-number">#{{ row.number }}</span>
+          <span><StatusBadge :status="row.status" :label="t(`buildStatus.${row.status}`)" /></span>
           <span>{{ t(`triggerSource.${row.trigger}`) }}</span>
           <span>{{ row.trigger_by || '—' }}</span>
-          <span>{{ row.attempt }}</span>
           <span>{{ relative(row.updated_at) }}</span>
           <span>{{ formatDuration(row.started_at == null ? null : (row.finished_at ?? Date.now()) - row.started_at) }}</span>
         </button>
@@ -158,10 +159,11 @@ onMounted(() => { void load(); void loadPipelines() })
 .build-toolbar { display: grid; grid-template-columns: 1fr 220px; gap: 10px; }
 .stale-error { margin: 0 0 4px; }
 .workspace-card { border: 1px solid var(--sisy-color-border); border-radius: 10px; background: var(--sisy-color-card); padding: 16px; overflow-x: auto; }
-.build-head, .build-row { min-width: 850px; display: grid; grid-template-columns: 1.5fr 110px 90px 1fr 70px 100px 90px; align-items: center; gap: 10px; }
-.build-head { color: var(--sisy-color-text-3); font-size: 12px; padding: 0 6px 9px; }
-.build-row { width: 100%; padding: 12px 6px; border: 0; border-top: 1px solid var(--sisy-color-border); background: none; color: inherit; text-align: left; cursor: pointer; }
+.build-head, .build-row { min-width: 850px; display: grid; grid-template-columns: 34fr 7fr 12fr 9fr 12fr 15fr 11fr; align-items: center; column-gap: 8px; }
+.build-head { color: var(--sisy-color-text-3); font-size: 12px; padding: 0 10px 9px; }
+.build-row { width: 100%; padding: 12px 10px; border: 0; border-top: 1px solid var(--sisy-color-border); background: none; color: inherit; text-align: left; cursor: pointer; }
 .build-row:hover { background: var(--sisy-color-hover); }
+.build-number { color: var(--sisy-color-text-secondary); font-variant-numeric: tabular-nums; }
 .build-footer { min-width: 850px; display: flex; justify-content: space-between; align-items: center; padding-top: 14px; color: var(--sisy-color-text-3); font-size: 12px; }
 @media (max-width: 767px) { .build-toolbar { grid-template-columns: 1fr; } }
 </style>

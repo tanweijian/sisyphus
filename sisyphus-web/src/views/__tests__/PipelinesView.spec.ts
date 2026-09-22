@@ -365,11 +365,14 @@ describe('PipelinesView 流水线页（#105 定稿）', () => {
     expect(mainCard!.find('.p-card-progress .usage-row').exists()).toBe(true)
     expect(mainCard!.find('.p-card-progress .pct').text()).toBe('33%')
     expect(mainCard!.find('.p-card-progress .fill').attributes('style')).toContain('width: 33%')
+    expect(mainCard!.find('.p-card-progress .progress-fill-live').exists()).toBe(true)
     expect(mainCard!.find('[data-testid="p-card-live"]').exists()).toBe(true)
     expect(mainCard!.find('[data-testid="p-card-current-duration"]').text()).toContain('5s')
     expect(mainCard!.find('[data-testid="p-card-current-step"]').text()).toContain('unit-test')
     expect(mainCard!.find('.p-card-sub').exists()).toBe(false)
     expect(mainCard!.find('.p-card-stats').exists()).toBe(false)
+    expect(mainCard!.find('.badge-live .status-live-indicator').exists()).toBe(true)
+    expect(mainCard!.find('.badge-live-running').exists()).toBe(true)
 
     // 列表视图：进度列运行中显示进度条，其余行显示「—」。
     await w.find('[data-testid="view-list-btn"]').trigger('click')
@@ -378,6 +381,7 @@ describe('PipelinesView 流水线页（#105 定稿）', () => {
     expect(rows).toHaveLength(2)
     const mainRow = rows.find((r) => r.text().includes('main'))
     expect(mainRow!.find('.pc-progress .usage-row .fill').exists()).toBe(true)
+    expect(mainRow!.find('.pc-progress .progress-fill-live').exists()).toBe(true)
     expect(mainRow!.find('.pc-progress .pct').text()).toBe('33%')
     const other = rows.find((r) => !r.text().includes('main'))
     expect(other!.find('.pc-progress .pct-none').text()).toBe('—')
@@ -399,6 +403,7 @@ describe('PipelinesView 流水线页（#105 定稿）', () => {
     expect(card.find('[data-testid="p-card-current-step"]').text()).toContain('unit-test')
     expect(card.find('.p-card-sub').exists()).toBe(false)
     expect(card.find('.p-card-stats').exists()).toBe(false)
+    expect(card.find('.p-card-live .progress-fill-failed').exists()).toBe(true)
   })
 
   it('成功卡片显示统计窗口平均耗时，不显示构建摘要区', async () => {
@@ -438,15 +443,17 @@ describe('PipelinesView 流水线页（#105 定稿）', () => {
     expect(stats.some((s) => s.includes('平均耗时') && s.includes('—'))).toBe(true)
   })
 
-  it('视图切换（P6）：列表 ⇄ 卡片；行内动作三态映射（运行/终止/重试）走真实端点', async () => {
+  it('视图切换（P6）：列表 ⇄ 卡片；行内动作映射（运行/终止/取消/重试）走真实端点', async () => {
     mockList([
       { project: 'demo', pipeline: 'ci' },
       { project: 'demo', pipeline: 'main' },
+      { project: 'demo', pipeline: 'queue' },
       { project: 'demo', pipeline: 'nightly' },
     ])
     mockStats({
       'demo/ci': statsBody({ number: 12, status: 'succeeded' }),
       'demo/main': statsBody({ number: 13, status: 'running' }),
+      'demo/queue': statsBody({ number: 14, status: 'queued' }),
       'demo/nightly': statsBody({ number: 4, status: 'failed' }),
     })
     // 动作端点覆盖（demo 项目不在 fixture 里，默认 handler 会 404）：
@@ -458,13 +465,16 @@ describe('PipelinesView 流水线页（#105 定稿）', () => {
       http.post('/api/v1/projects/demo/pipelines/main/builds/13/cancel', () =>
         HttpResponse.json({ number: 13, build_id: 1, attempt: 1, status: 'cancelled' }, { status: 202 }),
       ),
+      http.post('/api/v1/projects/demo/pipelines/queue/builds/14/cancel', () =>
+        HttpResponse.json({ number: 14, build_id: 1, attempt: 1, status: 'cancelled' }, { status: 202 }),
+      ),
       http.post('/api/v1/projects/demo/pipelines/nightly/builds/4/rerun', () =>
         HttpResponse.json({ number: 4, build_id: 1, attempt: 2, status: 'queued' }, { status: 202 }),
       ),
     )
 
     const w = mountView()
-    await vi.waitFor(() => expect(w.findAll('.p-card')).toHaveLength(3))
+    await vi.waitFor(() => expect(w.findAll('.p-card')).toHaveLength(4))
 
     await w.find('[data-testid="view-list-btn"]').trigger('click')
     await vi.waitFor(() => expect(router.currentRoute.value.query.view).toBe('list'))
@@ -472,6 +482,11 @@ describe('PipelinesView 流水线页（#105 定稿）', () => {
     const rows = w.findAll('.pipe-row')
     expect(rows.find((r) => r.text().includes('ci'))!.find('.btn-outline.blue').text()).toBe('运行')
     expect(rows.find((r) => r.text().includes('main'))!.find('.btn-outline.red').text()).toBe('终止')
+    expect(rows.find((r) => r.text().includes('main'))!.find('.badge-live .status-live-indicator').exists()).toBe(true)
+    expect(rows.find((r) => r.text().includes('main'))!.find('.badge-live-queued').exists()).toBe(false)
+    expect(rows.find((r) => r.text().includes('queue'))!.find('.btn-outline.red').text()).toBe('取消')
+    expect(rows.find((r) => r.text().includes('queue'))!.find('.badge-live-queued').exists()).toBe(true)
+    expect(rows.find((r) => r.text().includes('queue'))!.find('svg.status-live-hourglass').exists()).toBe(true)
     expect(rows.find((r) => r.text().includes('nightly'))!.find('.btn-outline.orange').text()).toBe('重试')
 
     requests = []
@@ -482,10 +497,16 @@ describe('PipelinesView 流水线页（#105 定稿）', () => {
       expect(requests.filter((r) => r === 'GET /api/v1/projects/demo/pipelines/ci/stats')).toHaveLength(1)
     })
 
-    // 终止：POST cancel。
+    // 运行中终止：POST cancel。
     await rows.find((r) => r.text().includes('main'))!.find('.btn-outline.red').trigger('click')
     await vi.waitFor(() =>
       expect(requests).toContain('POST /api/v1/projects/demo/pipelines/main/builds/13/cancel'),
+    )
+
+    // 排队中取消：POST cancel。
+    await rows.find((r) => r.text().includes('queue'))!.find('.btn-outline.red').trigger('click')
+    await vi.waitFor(() =>
+      expect(requests).toContain('POST /api/v1/projects/demo/pipelines/queue/builds/14/cancel'),
     )
 
     // 重试：POST rerun from_failed。

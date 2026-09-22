@@ -1,8 +1,8 @@
 // 构建列表页行为测试（票 B4-T4，ADR-0006）：只测外部行为——分页渲染、
-// 状态过滤、行点击进入构建详情、空/错误态。API 层以 fetch mock 驱动。
+// 行点击进入构建详情、空/错误态。API 层以 fetch mock 驱动。
 //
 // #93 迁移 Naive UI：列表改 NDataTable（状态列 NTag 色标、行点击进详情）、
-// 状态筛选改 NSelect（下拉选项选择）、分页改 NPagination（末项 = 下一页）。
+// 分页改 NPagination（末项 = 下一页）。
 // 只测外部行为（渲染、交互、API 调用），不测 Naive UI 内部实现。
 //
 // 注意：组件在 onMounted 即触发首次请求（onMounted 与 watch 初始各一次），
@@ -43,7 +43,7 @@ function listBody(items: unknown[], total: number) {
   return { items, total, page: 1, limit: 20 }
 }
 
-describe('BuildListView（分页 + 状态过滤）', () => {
+describe('BuildListView（分页）', () => {
   let pinia: Pinia
   let router: Router
   let wrapper: VueWrapper
@@ -81,7 +81,7 @@ describe('BuildListView（分页 + 状态过滤）', () => {
     vi.restoreAllMocks()
   })
 
-  it('加载列表：请求带分页参数，NDataTable 渲染状态 NTag 与元数据', async () => {
+  it('加载列表：请求带分页参数，NDataTable 渲染共享状态徽标与元数据', async () => {
     fetchMock.mockImplementation(() =>
       Promise.resolve(
         jsonResponse(
@@ -104,45 +104,14 @@ describe('BuildListView（分页 + 状态过滤）', () => {
     expect(wrapper.text()).toContain('alice')
     expect(wrapper.text()).toContain('bob')
 
-    // 状态列 NTag：成功=绿 / 运行=蓝（主题 Token 色通道验证，与 Overview 同纪律）。
-    const successTag = wrapper.findAll('.build-list-row .n-tag').find((x) => x.text() === '成功')
-    expect(successTag?.attributes('style')).toContain('24, 160, 88')
-    const runningTag = wrapper.findAll('.build-list-row .n-tag').find((x) => x.text() === '运行中')
-    expect(runningTag?.attributes('style')).toContain('32, 128, 240')
+    // 状态列与流水线页共享 badge 胶囊：成功=绿 / 运行=蓝。
+    expect(wrapper.find('.build-list-row .badge.success').text()).toBe('成功')
+    expect(wrapper.find('.build-list-row .badge.running').text()).toBe('运行中')
 
     // 平板窄视口：七列表格设最小表宽，容器更窄时横向滚动而非挤压列。
-    expect(wrapper.findComponent(NDataTable).props('scrollX')).toBe(840)
+    expect(wrapper.findComponent(NDataTable).props('scrollX')).toBe(760)
+    expect(wrapper.text()).not.toContain('Attempt')
 
-    vi.spyOn(window, 'scrollY', 'get').mockReturnValue(96)
-    await router.replace('/projects/demo/pipelines/release/builds?status=failed')
-    await wrapper.get('.build-list-edit').trigger('click')
-    await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('pipeline-edit'))
-    expect(router.currentRoute.value.query).toEqual({
-      from: '/projects/demo/pipelines/release/builds?status=failed',
-      fromScroll: '96',
-    })
-  })
-
-  it('状态过滤：NSelect 选择 failed 后重新请求带 status 参数', async () => {
-    fetchMock.mockImplementation(() =>
-      Promise.resolve(
-        jsonResponse(200, listBody([buildItem({ status: 'failed' })], 1)),
-      ),
-    )
-    mountView()
-    await vi.waitFor(() => expect(wrapper.findAll('.build-list-row')).toHaveLength(1))
-
-    // NSelect 下拉：点开菜单再点「失败」选项（jsdom 下需 virtual-scroll 关闭）。
-    await wrapper.get('.build-status-filter .n-base-selection').trigger('click')
-    await vi.waitFor(() => {
-      const option = [...document.querySelectorAll('.n-base-select-option')].find((o) => o.textContent === '失败')
-      expect(option).toBeTruthy()
-      ;(option as HTMLElement).click()
-    })
-    await vi.waitFor(() => {
-      const last = fetchMock.mock.calls[fetchMock.mock.calls.length - 1] as [string, RequestInit]
-      expect(last[0]).toContain('status=failed')
-    })
   })
 
   it('行点击进入构建详情（路由跳转带 number 参数）', async () => {
