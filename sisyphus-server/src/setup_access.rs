@@ -60,10 +60,10 @@ impl SetupAccess {
     /// Exchange the deployment token for a browser-only Setup grant.
     pub fn verify(&self, candidate: &str, peer: IpAddr, now: i64) -> VerifyResult {
         let mut inner = self.0.lock().expect("setup lock");
-        if let Some((_, until)) = inner.failures.get(&peer) {
-            if *until > now {
-                return VerifyResult::Limited(*until - now);
-            }
+        if let Some((_, until)) = inner.failures.get(&peer)
+            && *until > now
+        {
+            return VerifyResult::Limited(*until - now);
         }
         let expected = inner.token_hash.as_deref().unwrap_or("");
         let actual = token_hash(candidate);

@@ -358,7 +358,16 @@ async fn harness_with_limits_and_backend(
     limits: sisyphus_server::api::ArtifactTransferLimits,
     backend: Option<sisyphus_server::config::LogArchiveBackend>,
 ) -> Harness {
-    let dir = tempfile::tempdir().expect("临时数据目录");
+    harness_with_setup_mode(limits, backend, false).await
+}
+
+async fn harness_with_setup_mode(
+    limits: sisyphus_server::api::ArtifactTransferLimits,
+    backend: Option<sisyphus_server::config::LogArchiveBackend>,
+    via_setup: bool,
+) -> Harness {
+    let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
+    let dir = tempfile::tempdir_in(target).expect("临时数据目录");
     let pool = store::bootstrap(dir.path()).await.expect("bootstrap");
     let master_key = sisyphus_server::secrets::ensure_master_key(
         &dir.path()
@@ -367,10 +376,61 @@ async fn harness_with_limits_and_backend(
     .expect("测试主密钥");
     let (addr, mock) = spawn_mock("good-key", "sisy").await;
     let cfg = s3_cfg(addr, "sisy", "good-key", "secret");
-    let client = prepare_s3(&pool, Some(&cfg))
+    if via_setup {
+        let initial_config = sisyphus_server::config::Config::load(
+            dir.path().to_path_buf(),
+            sisyphus_server::config::Overrides::default(),
+            sisyphus_server::config::Overrides::default(),
+        )
+        .unwrap();
+        let initial_state = api::AppState::new(
+            pool.clone(),
+            dir.path().to_path_buf(),
+            false,
+            master_key,
+            initial_config.poll_interval_minutes,
+            initial_config.retention_days,
+            initial_config.metrics_auth,
+        )
         .await
-        .expect("S3 启动校验")
-        .expect("已配置");
+        .unwrap()
+        .with_setup_paths(&initial_config);
+        let initial_app = common::test_app_from_state(initial_state, dir.path());
+        let setup_body = serde_json::json!({
+            "username": "admin", "password": "admin-password-1",
+            "s3": {
+                "endpoint": cfg.endpoint.clone(), "region": cfg.region.clone(), "bucket": cfg.bucket.clone(),
+                "prefix": cfg.prefix.clone(), "access_key_id": cfg.access_key_id.clone(),
+                "secret_access_key": cfg.secret_access_key.clone(),
+            }
+        }).to_string();
+        let result = common::setup_complete(&initial_app, &setup_body).await;
+        assert_eq!(result.status(), 201, "Setup 应保存 S3 配置");
+        assert_eq!(common::body_json(result).await["restart_required"], true);
+        drop(initial_app);
+    }
+    let restarted_config = if via_setup {
+        Some(
+            sisyphus_server::config::Config::load(
+                dir.path().to_path_buf(),
+                sisyphus_server::config::Overrides::default(),
+                sisyphus_server::config::Overrides::default(),
+            )
+            .unwrap(),
+        )
+    } else {
+        None
+    };
+    let client = prepare_s3(
+        &pool,
+        restarted_config
+            .as_ref()
+            .and_then(|config| config.s3.as_ref())
+            .or(Some(&cfg)),
+    )
+    .await
+    .expect("S3 启动校验")
+    .expect("已配置");
     let mut state = api::AppState::new(
         pool.clone(),
         dir.path().to_path_buf(),
@@ -384,6 +444,15 @@ async fn harness_with_limits_and_backend(
     .expect("装配 AppState")
     .with_artifact_transfer_limits(limits)
     .with_s3(Some(client));
+    if let Some(config) = restarted_config.as_ref() {
+        assert_eq!(
+            config.log_archive_backend,
+            sisyphus_server::config::LogArchiveBackend::S3
+        );
+        state = state
+            .with_setup_paths(config)
+            .with_log_archive_backend(config.log_archive_backend);
+    }
     if let Some(backend) = backend {
         state = state.with_log_archive_backend(backend);
     }
@@ -514,7 +583,18 @@ async fn harness_with_limits_and_backend(
         .await
         .expect("建任务 B");
 
-    let cookie = common::setup_and_login(&app).await;
+    let cookie = if via_setup {
+        let login = common::post(
+            &app,
+            "/api/v1/auth/login",
+            r#"{"username":"admin","password":"admin-password-1"}"#,
+        )
+        .await;
+        assert_eq!(login.status(), 200);
+        common::cookie_of(&login).expect("登录会话")
+    } else {
+        common::setup_and_login(&app).await
+    };
     Harness {
         _dir: dir,
         app,
@@ -2830,6 +2910,101 @@ async fn local_artifact_still_readable_when_s3_configured() {
     assert_eq!(resp.status(), 200);
     let got = resp.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(&got[..], bytes);
+}
+
+/// Setup saves the backend, and a restarted application routes only new uploads to S3.
+#[tokio::test]
+async fn setup_restart_keeps_old_local_artifact_and_sends_new_upload_to_s3() {
+    let h = harness_with_setup_mode(
+        sisyphus_server::api::ArtifactTransferLimits::default(),
+        None,
+        true,
+    )
+    .await;
+    let legacy = b"legacy-local";
+    sqlx::query(
+        "INSERT INTO artifacts
+            (build_id, name, path, size, sha256, created_at, retention_until, backend, state)
+         VALUES (?, 'legacy.bin', ?, ?, ?, 0, ?, 'local', 'ready')",
+    )
+    .bind(h.build.id)
+    .bind(format!("{}/legacy.bin", h.build.id))
+    .bind(legacy.len() as i64)
+    .bind(sha256_hex(legacy))
+    .bind(30_i64 * 24 * 60 * 60 * 1000)
+    .execute(&h.app.pool)
+    .await
+    .unwrap();
+    let local_dir = h._dir.path().join("artifacts").join(h.build.id.to_string());
+    tokio::fs::create_dir_all(&local_dir).await.unwrap();
+    tokio::fs::write(local_dir.join("legacy.bin"), legacy)
+        .await
+        .unwrap();
+
+    let fresh = b"fresh-s3-payload";
+    let grant = agent_post_json(
+        &h,
+        &format!("/api/v1/agent/artifacts/{}/dist.bin/upload-url", h.job_a),
+        &serde_json::json!({"size":fresh.len()}).to_string(),
+    )
+    .await;
+    assert_eq!(grant.status(), 200);
+    let url = common::body_json(grant).await["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    http_client()
+        .put(url)
+        .body(fresh.to_vec())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let complete = agent_post_json(
+        &h,
+        &format!("/api/v1/agent/artifacts/{}/dist.bin/complete", h.job_a),
+        &serde_json::json!({"size":fresh.len(), "sha256":sha256_hex(fresh)}).to_string(),
+    )
+    .await;
+    assert_eq!(complete.status(), 201);
+    assert!(!local_dir.join("dist.bin").exists());
+    let until: i64 = sqlx::query_scalar(
+        "SELECT retention_until FROM artifacts WHERE build_id = ? AND name = 'dist.bin'",
+    )
+    .bind(h.build.id)
+    .fetch_one(&h.app.pool)
+    .await
+    .unwrap();
+    assert_eq!(until, i64::MAX, "S3 产物默认永久保留");
+
+    let path = format!(
+        "/api/v1/projects/demo/pipelines/release/builds/{}/artifacts",
+        h.build.number
+    );
+    let list = common::body_json(viewer_get(&h, &path).await).await;
+    assert!(
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["name"] == "legacy.bin" && item["backend"] == "local")
+    );
+    assert!(
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["name"] == "dist.bin" && item["backend"] == "s3")
+    );
+    let old = viewer_get(&h, &format!("{path}/legacy.bin")).await;
+    assert_eq!(old.status(), 200);
+    assert_eq!(
+        &old.into_body().collect().await.unwrap().to_bytes()[..],
+        legacy
+    );
+    let new = viewer_get(&h, &format!("{path}/dist.bin")).await;
+    assert_eq!(new.status(), 302);
 }
 
 /// S3 产物不按本地 30 天保留期清理。

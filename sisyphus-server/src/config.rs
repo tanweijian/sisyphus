@@ -193,10 +193,14 @@ pub struct Config {
     pub log_archive_backend: LogArchiveBackend,
     /// 产物大文件传输限额与分段参数。
     pub artifact_transfer_limits: ArtifactTransferLimits,
+    /// Startup override layers retained for Setup validation without re-reading the environment.
+    pub setup_cli: Overrides,
+    /// Environment settings captured at startup, including secret overrides.
+    pub setup_env: Overrides,
 }
 
 /// 同一形态的覆盖层：CLI flag 与 `SISYPHUS_` 环境变量都归约为它。
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Default, Clone, PartialEq, Eq)]
 pub struct Overrides {
     /// REST 监听地址覆盖。
     pub rest_addr: Option<String>,
@@ -235,6 +239,21 @@ pub struct Overrides {
     pub s3_ca_path: Option<String>,
     /// 日志归档后端覆盖（local/s3）。
     pub log_archive_backend: Option<String>,
+}
+
+impl std::fmt::Debug for Overrides {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Overrides")
+            .field(
+                "s3_access_key_id",
+                &self.s3_access_key_id.as_ref().map(|_| "***"),
+            )
+            .field(
+                "s3_secret_access_key",
+                &self.s3_secret_access_key.as_ref().map(|_| "***"),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 /// 覆盖层与文件层的保留期天数统一合并：CLI > env > 文件 > 默认（票 #78，
@@ -286,7 +305,22 @@ pub fn persist_retention_settings(
     retention_days: Option<i64>,
     log_retention_days: Option<i64>,
 ) -> Result<(), ConfigError> {
-    if retention_days.is_none() && log_retention_days.is_none() {
+    persist_setup_settings(path, retention_days, log_retention_days, None, None)
+}
+
+/// Atomically persist only the storage fields submitted by Setup.
+pub fn persist_setup_settings(
+    path: &Path,
+    retention_days: Option<i64>,
+    log_retention_days: Option<i64>,
+    log_archive_backend: Option<&str>,
+    s3: Option<&S3File>,
+) -> Result<(), ConfigError> {
+    if retention_days.is_none()
+        && log_retention_days.is_none()
+        && log_archive_backend.is_none()
+        && s3.is_none()
+    {
         return Ok(());
     }
     for (name, value) in [
@@ -311,16 +345,63 @@ pub fn persist_retention_settings(
     let root = document
         .as_table_mut()
         .ok_or_else(|| ConfigError::InvalidToml("config.toml 根必须是表".into()))?;
-    let retention = root
-        .entry("retention".to_string())
-        .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
-        .as_table_mut()
-        .ok_or_else(|| ConfigError::InvalidToml("[retention] 必须是表".into()))?;
-    if let Some(days) = retention_days {
-        retention.insert("retention_days".into(), toml::Value::Integer(days));
+    if retention_days.is_some() || log_retention_days.is_some() {
+        let retention = root
+            .entry("retention".to_string())
+            .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
+            .as_table_mut()
+            .ok_or_else(|| ConfigError::InvalidToml("[retention] 必须是表".into()))?;
+        if let Some(days) = retention_days {
+            retention.insert("retention_days".into(), toml::Value::Integer(days));
+        }
+        if let Some(days) = log_retention_days {
+            retention.insert("log_retention_days".into(), toml::Value::Integer(days));
+        }
     }
-    if let Some(days) = log_retention_days {
-        retention.insert("log_retention_days".into(), toml::Value::Integer(days));
+    if log_archive_backend.is_some() || s3.is_some() {
+        let storage = root
+            .entry("storage".to_string())
+            .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
+            .as_table_mut()
+            .ok_or_else(|| ConfigError::InvalidToml("[storage] 必须是表".into()))?;
+        if let Some(backend) = log_archive_backend {
+            storage.insert(
+                "log_archive_backend".into(),
+                toml::Value::String(backend.into()),
+            );
+        }
+        if let Some(s3) = s3 {
+            let target = storage
+                .entry("s3".to_string())
+                .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
+                .as_table_mut()
+                .ok_or_else(|| ConfigError::InvalidToml("[storage.s3] 必须是表".into()))?;
+            for (key, value) in [
+                ("endpoint", s3.endpoint.as_ref()),
+                ("region", s3.region.as_ref()),
+                ("bucket", s3.bucket.as_ref()),
+                ("prefix", s3.prefix.as_ref()),
+                ("access_key_id", s3.access_key_id.as_ref()),
+                ("secret_access_key", s3.secret_access_key.as_ref()),
+            ] {
+                if let Some(value) = value {
+                    target.insert(key.into(), toml::Value::String(value.clone()));
+                }
+            }
+            if let Some(value) = s3.path_style {
+                target.insert("path_style".into(), toml::Value::Boolean(value));
+            }
+            if let Some(value) = s3.ca_path.as_ref() {
+                if value.as_os_str().is_empty() {
+                    target.remove("ca_path");
+                } else {
+                    target.insert(
+                        "ca_path".into(),
+                        toml::Value::String(value.display().to_string()),
+                    );
+                }
+            }
+        }
     }
     let contents =
         toml::to_string_pretty(&document).map_err(|e| ConfigError::InvalidToml(e.to_string()))?;
@@ -344,6 +425,7 @@ pub fn persist_retention_settings(
         match std::fs::OpenOptions::new()
             .create(true)
             .create_new(true)
+            .truncate(false)
             .write(true)
             .open(&candidate)
         {
@@ -902,7 +984,7 @@ pub fn merge(
         Some(value) => parse_bool(&value)?,
         None => file.metrics.auth.unwrap_or(DEFAULT_METRICS_AUTH),
     };
-    let s3 = merge_s3(&data_dir, env, file)?;
+    let s3 = merge_s3(&data_dir, cli, env, file)?;
     let log_archive_backend = match pick(
         &cli.log_archive_backend,
         &env.log_archive_backend,
@@ -946,6 +1028,8 @@ pub fn merge(
         s3,
         log_archive_backend,
         artifact_transfer_limits,
+        setup_cli: cli.clone(),
+        setup_env: env.clone(),
     })
 }
 
@@ -1066,41 +1150,51 @@ fn parse_bool(value: &str) -> Result<bool, ConfigError> {
     }
 }
 
-/// 合并可选 S3 配置：env 逐字段压过文件；全空 = 未配置；部分必填缺失 = 启动失败。
+/// 合并可选 S3 配置：CLI > env > 文件，逐字段覆盖；部分必填缺失则失败。
 fn merge_s3(
     data_dir: &Path,
+    cli: &Overrides,
     env: &Overrides,
     file: &FileConfig,
 ) -> Result<Option<S3Config>, ConfigError> {
     let file_s3 = file.storage.s3.clone().unwrap_or_default();
-    let pick_text = |env_val: &Option<String>, file_val: Option<&str>| -> Option<String> {
-        env_val
+    let pick_text = |cli_val: &Option<String>,
+                     env_val: &Option<String>,
+                     file_val: Option<&str>|
+     -> Option<String> {
+        cli_val
             .as_deref()
+            .into_iter()
+            .chain(env_val.as_deref())
+            .chain(file_val)
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .find(|s| !s.is_empty())
             .map(str::to_string)
-            .or_else(|| {
-                file_val
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-            })
     };
 
-    let endpoint = pick_text(&env.s3_endpoint, file_s3.endpoint.as_deref());
-    let region = pick_text(&env.s3_region, file_s3.region.as_deref());
-    let bucket = pick_text(&env.s3_bucket, file_s3.bucket.as_deref());
-    let prefix_raw = pick_text(&env.s3_prefix, file_s3.prefix.as_deref());
-    let access_key_id = pick_text(&env.s3_access_key_id, file_s3.access_key_id.as_deref());
+    let endpoint = pick_text(
+        &cli.s3_endpoint,
+        &env.s3_endpoint,
+        file_s3.endpoint.as_deref(),
+    );
+    let region = pick_text(&cli.s3_region, &env.s3_region, file_s3.region.as_deref());
+    let bucket = pick_text(&cli.s3_bucket, &env.s3_bucket, file_s3.bucket.as_deref());
+    let prefix_raw = pick_text(&cli.s3_prefix, &env.s3_prefix, file_s3.prefix.as_deref());
+    let access_key_id = pick_text(
+        &cli.s3_access_key_id,
+        &env.s3_access_key_id,
+        file_s3.access_key_id.as_deref(),
+    );
     let secret_access_key = pick_text(
+        &cli.s3_secret_access_key,
         &env.s3_secret_access_key,
         file_s3.secret_access_key.as_deref(),
     );
-    let path_style = match pick_text(&env.s3_path_style, None) {
+    let path_style = match pick_text(&cli.s3_path_style, &env.s3_path_style, None) {
         Some(value) => Some(parse_bool(&value)?),
         None => file_s3.path_style,
     };
-    let ca_path = match pick_text(&env.s3_ca_path, None) {
+    let ca_path = match pick_text(&cli.s3_ca_path, &env.s3_ca_path, None) {
         Some(path) => Some(resolve_master_key_path(data_dir, &path)),
         None => file_s3.ca_path.as_ref().map(|path| {
             if path.is_absolute() {
@@ -2122,6 +2216,16 @@ mod tests {
         assert_eq!(s3.bucket, "from-env");
         assert_eq!(s3.secret_access_key, "env-secret");
         assert!(!format!("{cfg:?}").contains("env-secret"));
+        let cli = Overrides {
+            s3_bucket: Some("from-cli".into()),
+            s3_secret_access_key: Some("cli-secret".into()),
+            ..Overrides::default()
+        };
+        let cfg = merge(PathBuf::from("/tmp/data"), &cli, &env, &file).unwrap();
+        let s3 = cfg.s3.as_ref().unwrap();
+        assert_eq!(s3.bucket, "from-cli");
+        assert_eq!(s3.secret_access_key, "cli-secret");
+        assert!(!format!("{cfg:?}").contains("cli-secret"));
 
         assert!(matches!(
             parse_toml("[storage.s3]\nendpointx = \"https://x\"\n"),

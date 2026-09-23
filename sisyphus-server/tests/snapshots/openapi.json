@@ -2099,7 +2099,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CredentialsRequest"
+                "$ref": "#/components/schemas/SetupCompleteRequest"
               }
             }
           },
@@ -8447,14 +8447,6 @@
           "password"
         ],
         "properties": {
-          "log_retention_days": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "Optional log-archive retention override accepted only by Setup."
-          },
           "password": {
             "type": "string",
             "description": "密码（最小长度 8，无复杂度规则）。"
@@ -8462,14 +8454,6 @@
           "remember_me": {
             "type": "boolean",
             "description": "保持登录（票 #114）：`true` → 会话 cookie 带 30 天 Max-Age（持久，关浏览器\n再开仍登录）+ 服务端 30 天滑动；缺省/`false` → 会话级 cookie（无 Max-Age，\n关浏览器即失效）+ 服务端 7 天滑动。setup 不建会话，本字段对其无意义（忽略）。"
-          },
-          "retention_days": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "Optional local-artifact retention override accepted only by Setup."
           },
           "username": {
             "type": "string",
@@ -9919,6 +9903,81 @@
           }
         }
       },
+      "SetupBoolResponse": {
+        "type": "object",
+        "description": "Effective boolean setting with provenance and editability.",
+        "required": [
+          "value",
+          "source",
+          "editable"
+        ],
+        "properties": {
+          "editable": {
+            "type": "boolean",
+            "description": "Whether Setup may persist a replacement."
+          },
+          "source": {
+            "type": "string",
+            "description": "Configuration source."
+          },
+          "value": {
+            "type": "boolean",
+            "description": "Effective startup value."
+          }
+        }
+      },
+      "SetupCompleteRequest": {
+        "type": "object",
+        "description": "First-run settings are separate from the ordinary login/register contract.",
+        "required": [
+          "username",
+          "password"
+        ],
+        "properties": {
+          "log_archive_backend": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Backend for new log archives, either local or s3."
+          },
+          "log_retention_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Archived log retention in days, when editable."
+          },
+          "password": {
+            "type": "string",
+            "description": "First Super Administrator password."
+          },
+          "retention_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Local artifact retention in days, when editable."
+          },
+          "s3": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SetupS3Request",
+                "description": "Optional S3 field updates."
+              }
+            ]
+          },
+          "username": {
+            "type": "string",
+            "description": "First Super Administrator name."
+          }
+        }
+      },
       "SetupCompleteResponse": {
         "type": "object",
         "description": "Setup completion response makes the restart boundary explicit to API clients.",
@@ -9951,6 +10010,8 @@
           "master_key_path",
           "retention_days",
           "log_retention_days",
+          "log_archive_backend",
+          "s3",
           "restart_required"
         ],
         "properties": {
@@ -9961,6 +10022,10 @@
           "local_artifacts": {
             "$ref": "#/components/schemas/SetupPathResponse",
             "description": "Local artifact directory, including artifacts created before S3 use."
+          },
+          "log_archive_backend": {
+            "$ref": "#/components/schemas/SetupTextResponse",
+            "description": "Effective log archive target for new logs."
           },
           "log_retention_days": {
             "$ref": "#/components/schemas/SetupRetentionResponse",
@@ -9977,6 +10042,10 @@
           "retention_days": {
             "$ref": "#/components/schemas/SetupRetentionResponse",
             "description": "Effective local-artifact retention (S3 artifacts remain permanent)."
+          },
+          "s3": {
+            "$ref": "#/components/schemas/SetupS3Response",
+            "description": "Effective S3 fields; credentials are represented only by presence."
           }
         }
       },
@@ -10032,6 +10101,144 @@
           }
         }
       },
+      "SetupS3Request": {
+        "type": "object",
+        "description": "Only supplied fields are persisted. Clients omit unchanged credentials.",
+        "properties": {
+          "access_key_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Write-only access key ID."
+          },
+          "bucket": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bucket name."
+          },
+          "ca_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional local CA certificate path."
+          },
+          "endpoint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "S3-compatible endpoint."
+          },
+          "path_style": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Path-style addressing switch."
+          },
+          "prefix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional root prefix."
+          },
+          "region": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Signing region."
+          },
+          "secret_access_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Write-only secret key."
+          }
+        }
+      },
+      "SetupS3Response": {
+        "type": "object",
+        "description": "Effective S3 settings available to an authorized deployer.",
+        "required": [
+          "configured",
+          "endpoint",
+          "region",
+          "bucket",
+          "prefix",
+          "path_style",
+          "ca_path",
+          "access_key_id",
+          "secret_access_key"
+        ],
+        "properties": {
+          "access_key_id": {
+            "$ref": "#/components/schemas/SetupSecretResponse",
+            "description": "Access key presence."
+          },
+          "bucket": {
+            "$ref": "#/components/schemas/SetupTextResponse",
+            "description": "Bucket."
+          },
+          "ca_path": {
+            "$ref": "#/components/schemas/SetupTextResponse",
+            "description": "Optional CA certificate path."
+          },
+          "configured": {
+            "type": "boolean",
+            "description": "Whether the startup process has a complete S3 backend."
+          },
+          "endpoint": {
+            "$ref": "#/components/schemas/SetupTextResponse",
+            "description": "Endpoint."
+          },
+          "path_style": {
+            "$ref": "#/components/schemas/SetupBoolResponse",
+            "description": "Path-style switch."
+          },
+          "prefix": {
+            "$ref": "#/components/schemas/SetupTextResponse",
+            "description": "Root prefix."
+          },
+          "region": {
+            "$ref": "#/components/schemas/SetupTextResponse",
+            "description": "Signing region."
+          },
+          "secret_access_key": {
+            "$ref": "#/components/schemas/SetupSecretResponse",
+            "description": "Secret key presence."
+          }
+        }
+      },
+      "SetupSecretResponse": {
+        "type": "object",
+        "description": "Secret presence only; the value is never serialized.",
+        "required": [
+          "configured",
+          "source",
+          "editable"
+        ],
+        "properties": {
+          "configured": {
+            "type": "boolean",
+            "description": "Whether the startup configuration contains this credential."
+          },
+          "editable": {
+            "type": "boolean",
+            "description": "Whether Setup may persist a replacement."
+          },
+          "source": {
+            "type": "string",
+            "description": "Configuration source."
+          }
+        }
+      },
       "SetupStatusResponse": {
         "type": "object",
         "description": "Public, read-only setup state. No user or instance details are exposed.",
@@ -10042,6 +10249,29 @@
           "setup_needed": {
             "type": "boolean",
             "description": "Whether the first administrator still needs to be created."
+          }
+        }
+      },
+      "SetupTextResponse": {
+        "type": "object",
+        "description": "Nonsecret effective text with provenance and editability.",
+        "required": [
+          "value",
+          "source",
+          "editable"
+        ],
+        "properties": {
+          "editable": {
+            "type": "boolean",
+            "description": "Whether Setup may persist a replacement."
+          },
+          "source": {
+            "type": "string",
+            "description": "Configuration source."
+          },
+          "value": {
+            "type": "string",
+            "description": "Effective startup value."
           }
         }
       },

@@ -86,13 +86,48 @@ export interface SetupRetention {
   restart_required: boolean
 }
 
+export interface SetupValue<T> {
+  value: T
+  source: SetupPath['source']
+  editable: boolean
+}
+
+export interface SetupSecret {
+  configured: boolean
+  source: SetupPath['source']
+  editable: boolean
+}
+
+export interface SetupS3 {
+  configured: boolean
+  endpoint: SetupValue<string>
+  region: SetupValue<string>
+  bucket: SetupValue<string>
+  prefix: SetupValue<string>
+  path_style: SetupValue<boolean>
+  ca_path: SetupValue<string>
+  access_key_id: SetupSecret
+  secret_access_key: SetupSecret
+}
+
 export interface SetupConfig {
   data_dir: SetupPath
   local_artifacts: SetupPath
   master_key_path: SetupPath
   retention_days: SetupRetention
   log_retention_days: SetupRetention
+  log_archive_backend: SetupValue<string>
+  s3: SetupS3
   restart_required: boolean
+}
+
+export interface SetupCompleteRequest {
+  username: string
+  password: string
+  retention_days?: number
+  log_retention_days?: number
+  log_archive_backend?: string
+  s3?: Partial<Record<'endpoint' | 'region' | 'bucket' | 'prefix' | 'access_key_id' | 'secret_access_key' | 'ca_path', string>> & { path_style?: boolean }
 }
 
 export interface SetupCompleteResponse {
@@ -105,7 +140,7 @@ export const setupApi = {
   status: () => http.get<{ setup_needed: boolean }>('auth/setup-status'),
   verify: (token: string) => http.post<void>('auth/setup/verify', { json: { token }, bearer: false }),
   config: () => http.get<SetupConfig>('auth/setup/config', { bearer: false }),
-  complete: (req: CredentialsRequest) =>
+  complete: (req: SetupCompleteRequest) =>
     http.post<SetupCompleteResponse>('auth/setup/complete', { json: req, bearer: false }),
 }
 

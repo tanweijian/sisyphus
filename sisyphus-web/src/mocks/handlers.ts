@@ -273,6 +273,18 @@ export function createHandlers(options: MockHandlerOptions) {
       master_key_path: { value: '/data/master.key', source: 'default', editable: false },
       retention_days: { value: 30, source: 'default', editable: true, restart_required: true },
       log_retention_days: { value: 30, source: 'default', editable: true, restart_required: true },
+      log_archive_backend: { value: 'local', source: 'default', editable: true },
+      s3: {
+        configured: false,
+        endpoint: { value: '', source: 'default', editable: true },
+        region: { value: '', source: 'default', editable: true },
+        bucket: { value: '', source: 'default', editable: true },
+        prefix: { value: '', source: 'default', editable: true },
+        ca_path: { value: '', source: 'default', editable: true },
+        path_style: { value: true, source: 'default', editable: true },
+        access_key_id: { configured: false, source: 'default', editable: true },
+        secret_access_key: { configured: false, source: 'default', editable: true },
+      },
       restart_required: true,
     })),
     setupComplete: http.post('/api/v1/auth/setup/complete', async ({ request }) => {

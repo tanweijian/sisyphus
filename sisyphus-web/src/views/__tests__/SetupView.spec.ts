@@ -24,6 +24,18 @@ const setupPaths = {
   master_key_path: { value: '/keys/master.key', source: 'config_file', editable: false },
   retention_days: { value: 30, source: 'default', editable: true, restart_required: true },
   log_retention_days: { value: 30, source: 'default', editable: true, restart_required: true },
+  log_archive_backend: { value: 'local', source: 'default', editable: true },
+  s3: {
+    configured: false,
+    endpoint: { value: '', source: 'default', editable: true },
+    region: { value: '', source: 'default', editable: true },
+    bucket: { value: '', source: 'default', editable: true },
+    prefix: { value: '', source: 'default', editable: true },
+    ca_path: { value: '', source: 'default', editable: true },
+    path_style: { value: true, source: 'default', editable: true },
+    access_key_id: { configured: false, source: 'default', editable: true },
+    secret_access_key: { configured: false, source: 'default', editable: true },
+  },
   restart_required: true,
 }
 
@@ -139,5 +151,57 @@ describe('first-run Setup', () => {
     expect((wrapper.get('input[name="setup-retention-days"]').element as HTMLInputElement).value).toBe('0')
     expect(wrapper.get('[role="alert"]').text()).toContain('保留期必须')
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('submits a new S3 backend and holds the restart instruction after completion', async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(jsonResponse(200, setupPaths))
+      .mockResolvedValueOnce(jsonResponse(201, { username: 'admin', is_admin: true, restart_required: true }))
+    await wrapper.get('input[name="setup-token"]').setValue('token')
+    await button(wrapper, '验证 Token').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('input[name="admin-username"]').exists()).toBe(true))
+    await wrapper.get('input[name="setup-s3-enabled"]').setValue(true)
+    await wrapper.get('input[name="setup-s3-endpoint"]').setValue('https://s3.example.test')
+    await wrapper.get('input[name="setup-s3-region"]').setValue('us-east-1')
+    await wrapper.get('input[name="setup-s3-bucket"]').setValue('artifacts')
+    await wrapper.get('input[name="setup-s3-access-key-id"]').setValue('key')
+    await wrapper.get('input[name="setup-s3-secret-access-key"]').setValue('secret')
+    await wrapper.get('input[name="admin-password"]').setValue('owner-password')
+    await button(wrapper, '创建管理员').trigger('click')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('初始化完成，请重启 Server'))
+    const payload = JSON.parse((fetchMock.mock.calls[2]?.[1] as RequestInit).body as string)
+    expect(payload.s3).toEqual({ endpoint: 'https://s3.example.test', region: 'us-east-1', bucket: 'artifacts', access_key_id: 'key', secret_access_key: 'secret' })
+    expect(payload.log_archive_backend).toBe('s3')
+    expect(router.currentRoute.value.name).toBe('setup')
+    await button(wrapper, '登录').trigger('click')
+    await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('login'))
+  })
+
+  it('redacts environment credentials and submits only editable S3 fields', async () => {
+    const configured = structuredClone(setupPaths)
+    configured.s3.configured = true
+    configured.s3.endpoint = { value: 'https://s3.example.test', source: 'environment', editable: false }
+    configured.s3.bucket = { value: 'artifacts', source: 'environment', editable: false }
+    configured.s3.secret_access_key = { configured: true, source: 'environment', editable: false }
+    configured.s3.region = { value: 'us-east-1', source: 'config_file', editable: true }
+    fetchMock
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(jsonResponse(200, configured))
+      .mockResolvedValueOnce(jsonResponse(422, { code: 'VALIDATION_FAILED', message: '连接失败' }))
+    await wrapper.get('input[name="setup-token"]').setValue('token')
+    await button(wrapper, '验证 Token').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('input[name="setup-s3-region"]').exists()).toBe(true))
+    expect((wrapper.get('input[name="setup-s3-endpoint"]').element as HTMLInputElement).disabled).toBe(true)
+    expect((wrapper.get('input[name="setup-s3-secret-access-key"]').element as HTMLInputElement).disabled).toBe(true)
+    expect(wrapper.text()).toContain('已配置')
+    expect(wrapper.html()).not.toContain('env-secret')
+    await wrapper.get('input[name="setup-s3-region"]').setValue('eu-west-1')
+    await wrapper.get('input[name="admin-password"]').setValue('owner-password')
+    await button(wrapper, '创建管理员').trigger('click')
+    await vi.waitFor(() => expect(wrapper.get('[role="alert"]').text()).toContain('连接失败'))
+    const payload = JSON.parse((fetchMock.mock.calls[2]?.[1] as RequestInit).body as string)
+    expect(payload.s3).toEqual({ region: 'eu-west-1' })
+    expect((wrapper.get('input[name="setup-s3-region"]').element as HTMLInputElement).value).toBe('eu-west-1')
   })
 })

@@ -117,6 +117,8 @@ pub struct AppState {
     pub setup_log_retention_days: i64,
     /// Source of the effective log-archive retention setting.
     pub setup_log_retention_days_source: crate::config::ConfigSource,
+    /// Startup configuration and override layers used to review Setup storage edits.
+    pub setup_config_snapshot: crate::config::Config,
     /// 项目元数据 repo。
     pub projects: ProjectRepo,
     /// pipeline 定义 repo。
@@ -245,6 +247,13 @@ impl AppState {
             setup_retention_days_source: crate::config::ConfigSource::Default,
             setup_log_retention_days: crate::config::DEFAULT_RETENTION_DAYS,
             setup_log_retention_days_source: crate::config::ConfigSource::Default,
+            setup_config_snapshot: crate::config::merge(
+                data_dir.clone(),
+                &crate::config::Overrides::default(),
+                &crate::config::Overrides::default(),
+                &crate::config::FileConfig::default(),
+            )
+            .expect("default startup configuration"),
             projects: ProjectRepo::new(pool.clone()),
             pipelines: PipelineRepo::new(pool.clone()),
             users: UserRepo::new(pool.clone()),
@@ -306,6 +315,7 @@ impl AppState {
 
     /// Keep the Setup read model aligned with the configuration used at startup.
     pub fn with_setup_paths(mut self, config: &crate::config::Config) -> Self {
+        self.setup_config_snapshot = config.clone();
         self.setup_data_dir_source = config.data_dir_source;
         self.setup_master_key_path = config.master_key_path.clone();
         self.setup_master_key_source = config.master_key_source;
