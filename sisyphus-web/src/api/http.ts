@@ -198,4 +198,6 @@ export interface CredentialsRequest {
   username: string
   password: string
   remember_me?: boolean
+  retention_days?: number
+  log_retention_days?: number
 }

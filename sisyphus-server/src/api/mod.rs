@@ -109,6 +109,14 @@ pub struct AppState {
     pub setup_master_key_path: PathBuf,
     /// Source of the configured master-key path.
     pub setup_master_key_source: crate::config::ConfigSource,
+    /// Effective local-artifact retention and its startup provenance.
+    pub setup_retention_days: i64,
+    /// Source of the effective local-artifact retention setting.
+    pub setup_retention_days_source: crate::config::ConfigSource,
+    /// Effective log-archive retention and its startup provenance.
+    pub setup_log_retention_days: i64,
+    /// Source of the effective log-archive retention setting.
+    pub setup_log_retention_days_source: crate::config::ConfigSource,
     /// 项目元数据 repo。
     pub projects: ProjectRepo,
     /// pipeline 定义 repo。
@@ -233,6 +241,10 @@ impl AppState {
             setup_data_dir_source: crate::config::ConfigSource::Default,
             setup_master_key_path: data_dir.join(crate::config::MASTER_KEY_FILE_NAME),
             setup_master_key_source: crate::config::ConfigSource::Default,
+            setup_retention_days: retention_days,
+            setup_retention_days_source: crate::config::ConfigSource::Default,
+            setup_log_retention_days: crate::config::DEFAULT_RETENTION_DAYS,
+            setup_log_retention_days_source: crate::config::ConfigSource::Default,
             projects: ProjectRepo::new(pool.clone()),
             pipelines: PipelineRepo::new(pool.clone()),
             users: UserRepo::new(pool.clone()),
@@ -297,6 +309,10 @@ impl AppState {
         self.setup_data_dir_source = config.data_dir_source;
         self.setup_master_key_path = config.master_key_path.clone();
         self.setup_master_key_source = config.master_key_source;
+        self.setup_retention_days = config.retention_days;
+        self.setup_retention_days_source = config.retention_days_source;
+        self.setup_log_retention_days = config.log_retention_days;
+        self.setup_log_retention_days_source = config.log_retention_days_source;
         self
     }
 

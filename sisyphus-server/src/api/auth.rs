@@ -87,6 +87,12 @@ pub struct CredentialsRequest {
     /// 关浏览器即失效）+ 服务端 7 天滑动。setup 不建会话，本字段对其无意义（忽略）。
     #[serde(default)]
     pub remember_me: bool,
+    /// Optional local-artifact retention override accepted only by Setup.
+    #[serde(default)]
+    pub retention_days: Option<i64>,
+    /// Optional log-archive retention override accepted only by Setup.
+    #[serde(default)]
+    pub log_retention_days: Option<i64>,
 }
 
 /// 当前用户视图（setup / login / me 共用；SPA 引导用）。
@@ -237,6 +243,15 @@ pub async fn setup_config(
             &state.setup_master_key_path,
             state.setup_master_key_source,
         ),
+        retention_days: SetupRetentionResponse::new(
+            state.setup_retention_days,
+            state.setup_retention_days_source,
+        ),
+        log_retention_days: SetupRetentionResponse::new(
+            state.setup_log_retention_days,
+            state.setup_log_retention_days_source,
+        ),
+        restart_required: true,
     }))
 }
 
@@ -249,6 +264,12 @@ pub struct SetupConfigResponse {
     pub local_artifacts: SetupPathResponse,
     /// Path of the active master-key file; never its contents.
     pub master_key_path: SetupPathResponse,
+    /// Effective local-artifact retention (S3 artifacts remain permanent).
+    pub retention_days: SetupRetentionResponse,
+    /// Effective log-archive retention.
+    pub log_retention_days: SetupRetentionResponse,
+    /// Whether a successful change will require a Server restart.
+    pub restart_required: bool,
 }
 
 /// A nonsecret effective startup path with provenance and editability.
@@ -272,6 +293,35 @@ impl SetupPathResponse {
     }
 }
 
+/// A retention setting with provenance and editability. The value is the
+/// setting active for this Server run; a submitted change takes effect after
+/// restart and is never presented as active before then.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SetupRetentionResponse {
+    /// Value active for this Server run.
+    pub value: i64,
+    /// Startup provenance.
+    pub source: String,
+    /// Whether Setup may persist an override.
+    pub editable: bool,
+    /// Whether the persisted value waits for restart.
+    pub restart_required: bool,
+}
+
+impl SetupRetentionResponse {
+    fn new(value: i64, source: crate::config::ConfigSource) -> Self {
+        Self {
+            value,
+            source: source.as_str().to_string(),
+            editable: matches!(
+                source,
+                crate::config::ConfigSource::File | crate::config::ConfigSource::Default
+            ),
+            restart_required: true,
+        }
+    }
+}
+
 /// Create the first Super Administrator and finish Setup atomically.
 #[utoipa::path(
     post,
@@ -279,7 +329,7 @@ impl SetupPathResponse {
     tag = "auth",
     request_body = CredentialsRequest,
     responses(
-        (status = 201, description = "首个超级管理员已创建并完成初始化", body = MeResponse),
+        (status = 201, description = "首个超级管理员已创建并完成初始化", body = SetupCompleteResponse),
         (status = 401, description = "Setup 授权缺失或过期", body = ErrorBody),
         (status = 404, description = "初始化已完成", body = ErrorBody),
         (status = 422, description = "用户名或密码校验失败", body = ErrorBody),
@@ -294,6 +344,17 @@ pub async fn setup_complete(
     require_setup_origin(&headers)?;
     let req: CredentialsRequest = parse_body(&body)?;
     validate_new_account(&req.username, &req.password)?;
+    validate_setup_retention(&state, &req)?;
+
+    let retention_changed = req.retention_days.is_some() || req.log_retention_days.is_some();
+    if retention_changed {
+        crate::config::persist_retention_settings(
+            &state.data_dir.join(crate::config::CONFIG_FILE_NAME),
+            req.retention_days,
+            req.log_retention_days,
+        )
+        .map_err(|error| ApiError::internal("persist setup retention", &error))?;
+    }
 
     let hash = hash_password(&req.password).await;
     let user = state
@@ -306,9 +367,10 @@ pub async fn setup_complete(
     }
     let mut response = (
         StatusCode::CREATED,
-        Json(MeResponse {
+        Json(SetupCompleteResponse {
             username: user.username,
             is_admin: user.is_admin,
+            restart_required: retention_changed,
         }),
     )
         .into_response();
@@ -321,6 +383,56 @@ pub async fn setup_complete(
         .expect("setup cookie clear"),
     );
     Ok(response)
+}
+
+fn validate_setup_retention(state: &AppState, req: &CredentialsRequest) -> Result<(), ApiError> {
+    let mut issues = Vec::new();
+    for (path, value, source) in [
+        (
+            "retention_days",
+            req.retention_days,
+            state.setup_retention_days_source,
+        ),
+        (
+            "log_retention_days",
+            req.log_retention_days,
+            state.setup_log_retention_days_source,
+        ),
+    ] {
+        if let Some(days) = value {
+            if days < 1 {
+                issues.push(ValidationIssue {
+                    path: path.into(),
+                    message: "保留期天数须为大于等于 1 的整数".into(),
+                });
+            }
+            if !matches!(
+                source,
+                crate::config::ConfigSource::File | crate::config::ConfigSource::Default
+            ) {
+                issues.push(ValidationIssue {
+                    path: path.into(),
+                    message: "该值由命令行或环境变量控制，只读且不能由 Setup 覆盖".into(),
+                });
+            }
+        }
+    }
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError::validation("保留期设置校验失败", issues))
+    }
+}
+
+/// Setup completion response makes the restart boundary explicit to API clients.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SetupCompleteResponse {
+    /// Newly created administrator username.
+    pub username: String,
+    /// Whether the new user is a global administrator.
+    pub is_admin: bool,
+    /// Whether the submitted retention settings require restart.
+    pub restart_required: bool,
 }
 
 /// 自注册（票 B2b-T4，ADR-0014）：注册开关（config `[auth]

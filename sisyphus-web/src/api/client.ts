@@ -79,10 +79,26 @@ export interface SetupPath {
   editable: false
 }
 
+export interface SetupRetention {
+  value: number
+  source: 'cli' | 'environment' | 'config_file' | 'default'
+  editable: boolean
+  restart_required: boolean
+}
+
 export interface SetupConfig {
   data_dir: SetupPath
   local_artifacts: SetupPath
   master_key_path: SetupPath
+  retention_days: SetupRetention
+  log_retention_days: SetupRetention
+  restart_required: boolean
+}
+
+export interface SetupCompleteResponse {
+  username: string
+  is_admin: boolean
+  restart_required: boolean
 }
 
 export const setupApi = {
@@ -90,7 +106,7 @@ export const setupApi = {
   verify: (token: string) => http.post<void>('auth/setup/verify', { json: { token }, bearer: false }),
   config: () => http.get<SetupConfig>('auth/setup/config', { bearer: false }),
   complete: (req: CredentialsRequest) =>
-    http.post<MeResponse>('auth/setup/complete', { json: req, bearer: false }),
+    http.post<SetupCompleteResponse>('auth/setup/complete', { json: req, bearer: false }),
 }
 
 /** Agent 端点（后端 `api/agents.rs`，ADR-0010/0008；管理面全局 admin）。 */

@@ -152,6 +152,8 @@ async fn setup_describes_effective_environment_paths_without_persisting_them() {
         Overrides::default(),
         Overrides {
             master_key_path: Some("keys/from-env.key".into()),
+            retention_days: Some("45".into()),
+            log_retention_days: Some("55".into()),
             ..Overrides::default()
         },
     )
@@ -191,8 +193,79 @@ async fn setup_describes_effective_environment_paths_without_persisting_them() {
     );
     assert_eq!(paths["master_key_path"]["source"], "environment");
     assert_eq!(paths["master_key_path"]["editable"], false);
+    assert_eq!(paths["retention_days"]["value"], 45);
+    assert_eq!(paths["retention_days"]["source"], "environment");
+    assert_eq!(paths["retention_days"]["editable"], false);
+    assert_eq!(paths["log_retention_days"]["value"], 55);
+    assert_eq!(paths["log_retention_days"]["editable"], false);
+    let readonly = setup_complete(
+        &app,
+        r#"{ "username": "admin", "password": "admin-password-1", "retention_days": 14 }"#,
+    )
+    .await;
+    assert_eq!(readonly.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(app.state.users.setup_needed().await.unwrap());
     let persisted = std::fs::read_to_string(data_dir.join("config.toml")).expect("config file");
     assert!(!persisted.contains("from-env.key"));
+    assert!(!persisted.contains("retention_days = 45"));
+}
+
+#[tokio::test]
+async fn setup_retention_is_validated_persisted_and_loaded_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_app_at(dir.path()).await;
+    let cookie = setup_cookie(&app).await;
+    let config = req_with_cookie(
+        &app,
+        "GET",
+        "/api/v1/auth/setup/config",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    let config_body = body_json(config).await;
+    assert_eq!(config_body["retention_days"]["value"], 30);
+    assert_eq!(config_body["retention_days"]["source"], "default");
+    assert_eq!(config_body["retention_days"]["editable"], true);
+    assert_eq!(config_body["log_retention_days"]["editable"], true);
+    assert_eq!(config_body["restart_required"], true);
+
+    let invalid = req_with_cookie(
+        &app,
+        "POST",
+        "/api/v1/auth/setup/complete",
+        Some(r#"{"username":"admin","password":"admin-password-1","retention_days":0}"#.into()),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body_json(invalid).await["code"], "VALIDATION_FAILED");
+    assert!(app.state.users.setup_needed().await.unwrap());
+
+    let complete = req_with_cookie(
+        &app,
+        "POST",
+        "/api/v1/auth/setup/complete",
+        Some(
+            r#"{"username":"admin","password":"admin-password-1","retention_days":14,"log_retention_days":21}"#.into(),
+        ),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(complete.status(), StatusCode::CREATED);
+    assert_eq!(body_json(complete).await["restart_required"], true);
+    let persisted = sisyphus_server::config::parse_toml(
+        &std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(persisted.retention.retention_days, Some(14));
+    assert_eq!(persisted.retention.log_retention_days, Some(21));
+
+    drop(app);
+    let restarted = test_app_at(dir.path()).await;
+    assert_eq!(restarted.state.setup_retention_days, 14);
+    assert_eq!(restarted.state.setup_log_retention_days, 21);
+    assert!(!restarted.state.users.setup_needed().await.unwrap());
 }
 
 #[tokio::test]

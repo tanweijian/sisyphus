@@ -2774,6 +2774,7 @@ dependencies = [
  "tracing-subscriber",
  "utoipa",
  "utoipa-swagger-ui",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -8,4 +8,8 @@
 
 新日志归档的 `[retention] log_retention_days`、`--log-retention-days` 或 `SISYPHUS_LOG_RETENTION_DAYS` 默认 30 天，独立于既有 `retention_days`。从 Agent 执行结束时刻起算，归档上传、重试、查看和同构建的新 attempt 不延长旧日志寿命。旧 SQLite 日志仍按原 per-build 规则清理，不在启动时迁移。
 
+首次 Setup 会显示两个保留期的有效值、来源和可编辑性。CLI 或环境变量来源必须在
+Server 启动前调整；默认值和 config.toml 值可随首位管理员创建一起写入 config.toml。
+写入成功后页面会明确提示重启，重启前运行中的 Server 仍使用原值。
+
 日常清理低频扫描到期归档，手动清理终态构建立即撤销该构建日志并删除正文和索引。S3 删除失败保留登记，下一轮重试。清理后保留状态墓碑，迟到上传不可重新发布日志；日志页面显示清理或丢失原因。备份须同时覆盖 Server SQLite/归档后端和仍持有未确认正文的 Agent 数据目录。

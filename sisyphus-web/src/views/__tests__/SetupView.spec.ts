@@ -22,6 +22,9 @@ const setupPaths = {
   data_dir: { value: '/data', source: 'environment', editable: false },
   local_artifacts: { value: '/data/artifacts', source: 'environment', editable: false },
   master_key_path: { value: '/keys/master.key', source: 'config_file', editable: false },
+  retention_days: { value: 30, source: 'default', editable: true, restart_required: true },
+  log_retention_days: { value: 30, source: 'default', editable: true, restart_required: true },
+  restart_required: true,
 }
 
 describe('first-run Setup', () => {
@@ -69,6 +72,8 @@ describe('first-run Setup', () => {
     expect(wrapper.text()).toContain('环境变量')
     expect(wrapper.text()).toContain('只读')
     expect(wrapper.text()).toContain('重启 Server')
+    expect((wrapper.get('input[name="setup-retention-days"]').element as HTMLInputElement).value).toBe('30')
+    expect((wrapper.get('input[name="setup-log-retention-days"]').element as HTMLInputElement).value).toBe('30')
     expect(wrapper.text()).not.toContain('注册 Agent')
     expect(wrapper.text()).not.toContain('创建项目')
     const [verifyUrl, verifyInit] = fetchMock.mock.calls[0] as [string, RequestInit]
@@ -79,11 +84,18 @@ describe('first-run Setup', () => {
 
     await wrapper.get('input[name="admin-username"]').setValue('owner')
     await wrapper.get('input[name="admin-password"]').setValue('owner-password')
+    await wrapper.get('input[name="setup-retention-days"]').setValue('14')
+    await wrapper.get('input[name="setup-log-retention-days"]').setValue('21')
     await button(wrapper, '创建管理员').trigger('click')
     await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('login'))
     const [completeUrl, completeInit] = fetchMock.mock.calls[2] as [string, RequestInit]
     expect(completeUrl).toBe('/api/v1/auth/setup/complete')
-    expect(JSON.parse(completeInit.body as string)).toEqual({ username: 'owner', password: 'owner-password' })
+    expect(JSON.parse(completeInit.body as string)).toEqual({
+      username: 'owner',
+      password: 'owner-password',
+      retention_days: 14,
+      log_retention_days: 21,
+    })
     expect(fetchMock.mock.calls.some(([url]) => url === '/api/v1/auth/login')).toBe(false)
   })
 
@@ -112,5 +124,20 @@ describe('first-run Setup', () => {
     await button(wrapper, '创建管理员').trigger('click')
     await vi.waitFor(() => expect(wrapper.text()).toContain('验证部署者身份'))
     expect(wrapper.get('[role="alert"]').text()).toContain('授权已过期')
+  })
+
+  it('keeps an invalid retention draft and does not complete setup', async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(jsonResponse(200, setupPaths))
+    await wrapper.get('input[name="setup-token"]').setValue('token')
+    await button(wrapper, '验证 Token').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('input[name="admin-username"]').exists()).toBe(true))
+    await wrapper.get('input[name="setup-retention-days"]').setValue('0')
+    await wrapper.get('input[name="admin-password"]').setValue('long-password')
+    await button(wrapper, '创建管理员').trigger('click')
+    expect((wrapper.get('input[name="setup-retention-days"]').element as HTMLInputElement).value).toBe('0')
+    expect(wrapper.get('[role="alert"]').text()).toContain('保留期必须')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 })

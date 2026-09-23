@@ -2111,7 +2111,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MeResponse"
+                  "$ref": "#/components/schemas/SetupCompleteResponse"
                 }
               }
             }
@@ -8447,6 +8447,14 @@
           "password"
         ],
         "properties": {
+          "log_retention_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional log-archive retention override accepted only by Setup."
+          },
           "password": {
             "type": "string",
             "description": "密码（最小长度 8，无复杂度规则）。"
@@ -8454,6 +8462,14 @@
           "remember_me": {
             "type": "boolean",
             "description": "保持登录（票 #114）：`true` → 会话 cookie 带 30 天 Max-Age（持久，关浏览器\n再开仍登录）+ 服务端 30 天滑动；缺省/`false` → 会话级 cookie（无 Max-Age，\n关浏览器即失效）+ 服务端 7 天滑动。setup 不建会话，本字段对其无意义（忽略）。"
+          },
+          "retention_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional local-artifact retention override accepted only by Setup."
           },
           "username": {
             "type": "string",
@@ -9903,13 +9919,39 @@
           }
         }
       },
+      "SetupCompleteResponse": {
+        "type": "object",
+        "description": "Setup completion response makes the restart boundary explicit to API clients.",
+        "required": [
+          "username",
+          "is_admin",
+          "restart_required"
+        ],
+        "properties": {
+          "is_admin": {
+            "type": "boolean",
+            "description": "Whether the new user is a global administrator."
+          },
+          "restart_required": {
+            "type": "boolean",
+            "description": "Whether the submitted retention settings require restart."
+          },
+          "username": {
+            "type": "string",
+            "description": "Newly created administrator username."
+          }
+        }
+      },
       "SetupConfigResponse": {
         "type": "object",
         "description": "Active startup paths; all are display-only until Server restart.",
         "required": [
           "data_dir",
           "local_artifacts",
-          "master_key_path"
+          "master_key_path",
+          "retention_days",
+          "log_retention_days",
+          "restart_required"
         ],
         "properties": {
           "data_dir": {
@@ -9920,9 +9962,21 @@
             "$ref": "#/components/schemas/SetupPathResponse",
             "description": "Local artifact directory, including artifacts created before S3 use."
           },
+          "log_retention_days": {
+            "$ref": "#/components/schemas/SetupRetentionResponse",
+            "description": "Effective log-archive retention."
+          },
           "master_key_path": {
             "$ref": "#/components/schemas/SetupPathResponse",
             "description": "Path of the active master-key file; never its contents."
+          },
+          "restart_required": {
+            "type": "boolean",
+            "description": "Whether a successful change will require a Server restart."
+          },
+          "retention_days": {
+            "$ref": "#/components/schemas/SetupRetentionResponse",
+            "description": "Effective local-artifact retention (S3 artifacts remain permanent)."
           }
         }
       },
@@ -9946,6 +10000,35 @@
           "value": {
             "type": "string",
             "description": "Path used by this Server run."
+          }
+        }
+      },
+      "SetupRetentionResponse": {
+        "type": "object",
+        "description": "A retention setting with provenance and editability. The value is the\nsetting active for this Server run; a submitted change takes effect after\nrestart and is never presented as active before then.",
+        "required": [
+          "value",
+          "source",
+          "editable",
+          "restart_required"
+        ],
+        "properties": {
+          "editable": {
+            "type": "boolean",
+            "description": "Whether Setup may persist an override."
+          },
+          "restart_required": {
+            "type": "boolean",
+            "description": "Whether the persisted value waits for restart."
+          },
+          "source": {
+            "type": "string",
+            "description": "Startup provenance."
+          },
+          "value": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Value active for this Server run."
           }
         }
       },

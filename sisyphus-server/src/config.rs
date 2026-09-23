@@ -178,8 +178,12 @@ pub struct Config {
     /// 日志与产物共享的 per-build 保留期天数（ADR-0013/0004：默认 30 天，
     /// 每日低频扫描清理过期构建的日志 chunk 与产物，构建记录永久保留）。
     pub retention_days: i64,
+    /// Source of the effective local-artifact retention setting.
+    pub retention_days_source: ConfigSource,
     /// 独立日志归档保留期，默认从 attempt 执行结束起 30 天。
     pub log_retention_days: i64,
+    /// Source of the effective log-archive retention setting.
+    pub log_retention_days_source: ConfigSource,
     /// `/metrics` 端点鉴权开关（ADR-0019：默认开；config `[metrics] auth =
     /// false` 可关——仅限可信内网，文档注明）。
     pub metrics_auth: bool,
@@ -257,6 +261,152 @@ fn merge_retention_days(
     {
         Some(days) => Ok(days),
         None => Ok(file.unwrap_or(DEFAULT_RETENTION_DAYS)),
+    }
+}
+
+fn retention_source(cli: &Option<String>, env: &Option<String>, file: Option<i64>) -> ConfigSource {
+    if cli.is_some() {
+        ConfigSource::Cli
+    } else if env.is_some() {
+        ConfigSource::Environment
+    } else if file.is_some() {
+        ConfigSource::File
+    } else {
+        ConfigSource::Default
+    }
+}
+
+/// Persist Setup-owned retention settings without copying CLI/environment values.
+///
+/// The document is parsed as a generic TOML value so unrelated sections and keys
+/// survive the update. A same-directory temporary file is flushed before the
+/// rename, which gives readers either the old or the new complete document.
+pub fn persist_retention_settings(
+    path: &Path,
+    retention_days: Option<i64>,
+    log_retention_days: Option<i64>,
+) -> Result<(), ConfigError> {
+    if retention_days.is_none() && log_retention_days.is_none() {
+        return Ok(());
+    }
+    for (name, value) in [
+        ("retention_days", retention_days),
+        ("log_retention_days", log_retention_days),
+    ] {
+        if let Some(days) = value
+            && days < 1
+        {
+            return Err(ConfigError::InvalidLogValue(format!(
+                "{name} 保留期天数须 >= 1，得到：{days}"
+            )));
+        }
+    }
+
+    let mut document = if path.is_file() {
+        let text = std::fs::read_to_string(path)?;
+        toml::from_str::<toml::Value>(&text).map_err(|e| ConfigError::InvalidToml(e.to_string()))?
+    } else {
+        toml::Value::Table(toml::map::Map::new())
+    };
+    let root = document
+        .as_table_mut()
+        .ok_or_else(|| ConfigError::InvalidToml("config.toml 根必须是表".into()))?;
+    let retention = root
+        .entry("retention".to_string())
+        .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
+        .as_table_mut()
+        .ok_or_else(|| ConfigError::InvalidToml("[retention] 必须是表".into()))?;
+    if let Some(days) = retention_days {
+        retention.insert("retention_days".into(), toml::Value::Integer(days));
+    }
+    if let Some(days) = log_retention_days {
+        retention.insert("log_retention_days".into(), toml::Value::Integer(days));
+    }
+    let contents =
+        toml::to_string_pretty(&document).map_err(|e| ConfigError::InvalidToml(e.to_string()))?;
+
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    let mut temp = None;
+    let mut file = None;
+    for attempt in 0..8u8 {
+        let candidate = parent.join(format!(
+            ".{}.tmp-{}-{}-{}",
+            CONFIG_FILE_NAME,
+            std::process::id(),
+            nonce,
+            attempt
+        ));
+        match std::fs::OpenOptions::new()
+            .create(true)
+            .create_new(true)
+            .write(true)
+            .open(&candidate)
+        {
+            Ok(handle) => {
+                temp = Some(candidate);
+                file = Some(handle);
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(ConfigError::Io(error)),
+        }
+    }
+    let temp = temp.ok_or_else(|| {
+        ConfigError::Io(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "无法分配 config.toml 临时文件",
+        ))
+    })?;
+    let mut file = file.expect("temporary file handle follows path");
+    use std::io::Write;
+    file.write_all(contents.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+
+    let replace_result = atomic_replace_config(&temp, path);
+    if replace_result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    replace_result.map_err(ConfigError::Io)
+}
+
+#[cfg(not(windows))]
+fn atomic_replace_config(temp: &Path, destination: &Path) -> std::io::Result<()> {
+    std::fs::rename(temp, destination)
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn atomic_replace_config(temp: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+
+    let temp: Vec<u16> = temp.as_os_str().encode_wide().chain(Some(0)).collect();
+    let destination: Vec<u16> = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    // MoveFileExW with REPLACE_EXISTING is the Windows atomic replacement
+    // primitive; WRITE_THROUGH closes the durability gap after the rename.
+    let result = unsafe {
+        MoveFileExW(
+            temp.as_ptr(),
+            destination.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if result == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
     }
 }
 
@@ -734,6 +884,16 @@ pub fn merge(
         &env.log_retention_days,
         file.retention.log_retention_days,
     )?;
+    let retention_days_source = retention_source(
+        &cli.retention_days,
+        &env.retention_days,
+        file.retention.retention_days,
+    );
+    let log_retention_days_source = retention_source(
+        &cli.log_retention_days,
+        &env.log_retention_days,
+        file.retention.log_retention_days,
+    );
 
     // /metrics 鉴权开关：CLI > env > 文件 > 默认（ADR-0019 默认开）。
     // CLI/env 层是文本（布尔语义在 merge 收口——复用 parse_bool，开关类
@@ -779,7 +939,9 @@ pub fn merge(
         orphan_grace_minutes,
         poll_interval_minutes,
         retention_days,
+        retention_days_source,
         log_retention_days,
+        log_retention_days_source,
         metrics_auth,
         s3,
         log_archive_backend,
@@ -1316,6 +1478,46 @@ mod tests {
             parse_toml("[retention]\nretention_days_x = 5\n"),
             Err(ConfigError::InvalidToml(_))
         ));
+    }
+
+    #[test]
+    fn setup_retention_persistence_is_atomic_in_scope_and_keeps_unrelated_config() {
+        let dir = tempfile::tempdir().expect("data dir");
+        let path = dir.path().join(CONFIG_FILE_NAME);
+        std::fs::write(
+            &path,
+            "[server]\nrest_addr = '127.0.0.1:9000'\n\n[retention]\nretention_days = 7\n\n[auth]\nregistration_enabled = true\n",
+        )
+        .expect("config");
+
+        persist_retention_settings(&path, Some(14), Some(21)).expect("persist");
+        let file = parse_toml(&std::fs::read_to_string(&path).expect("read")).expect("parse");
+        assert_eq!(file.server.rest_addr.as_deref(), Some("127.0.0.1:9000"));
+        assert_eq!(file.auth.registration_enabled, Some(true));
+        assert_eq!(file.retention.retention_days, Some(14));
+        assert_eq!(file.retention.log_retention_days, Some(21));
+        assert!(
+            !std::fs::read_dir(dir.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .any(|entry| entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".config.toml.tmp-"))
+        );
+    }
+
+    #[test]
+    fn setup_retention_persistence_rejects_non_positive_values_without_writing() {
+        let dir = tempfile::tempdir().expect("data dir");
+        let path = dir.path().join(CONFIG_FILE_NAME);
+        std::fs::write(&path, "[retention]\nretention_days = 7\n").expect("config");
+        let before = std::fs::read_to_string(&path).expect("read");
+        assert!(matches!(
+            persist_retention_settings(&path, Some(0), None),
+            Err(ConfigError::InvalidLogValue(_))
+        ));
+        assert_eq!(std::fs::read_to_string(path).expect("read"), before);
     }
 
     #[test]

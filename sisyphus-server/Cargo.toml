@@ -58,6 +58,9 @@ metrics-exporter-prometheus.workspace = true
 # 例外，不引入 native-tls/openssl。SigV4 HMAC-SHA256 用已有 sha2，不另引 hmac。
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "stream"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
 [dev-dependencies]
 tempfile = "3"
 tower.workspace = true

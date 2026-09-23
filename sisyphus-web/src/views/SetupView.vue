@@ -5,7 +5,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { NAlert, NButton, NForm, NFormItem, NInput } from 'naive-ui'
 import AuthCard from '@/components/base/AuthCard.vue'
-import { setupApi, type SetupConfig, type SetupPath } from '@/api/client'
+import { setupApi, type SetupConfig, type SetupPath, type SetupRetention } from '@/api/client'
 import { ApiError } from '@/api/http'
 import { describeSubmitError } from '@/api/errors'
 import { useAuthStore } from '@/stores/auth'
@@ -18,6 +18,8 @@ const username = ref('admin')
 const password = ref('')
 const verified = ref(false)
 const setupConfig = ref<SetupConfig | null>(null)
+const retentionDays = ref('')
+const logRetentionDays = ref('')
 const pathKeys = ['data_dir', 'local_artifacts', 'master_key_path'] as const
 const submitting = ref(false)
 const errorMessage = ref('')
@@ -29,6 +31,8 @@ async function verifyToken(): Promise<void> {
     await setupApi.verify(token.value.trim())
     token.value = ''
     setupConfig.value = await setupApi.config()
+    retentionDays.value = String(setupConfig.value.retention_days.value)
+    logRetentionDays.value = String(setupConfig.value.log_retention_days.value)
     verified.value = true
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) {
@@ -42,15 +46,31 @@ async function verifyToken(): Promise<void> {
   }
 }
 
-function sourceLabel(path: SetupPath): string {
+function sourceLabel(path: SetupPath | SetupRetention): string {
   return t(`setup.sources.${path.source}`)
 }
 
 async function completeSetup(): Promise<void> {
   errorMessage.value = ''
+  const retentionValue = setupConfig.value?.retention_days.editable ? Number(retentionDays.value) : undefined
+  const logRetentionValue = setupConfig.value?.log_retention_days.editable ? Number(logRetentionDays.value) : undefined
+  const invalidRetention =
+    (retentionValue != null && (!Number.isInteger(retentionValue) || retentionValue < 1)) ||
+    (logRetentionValue != null && (!Number.isInteger(logRetentionValue) || logRetentionValue < 1))
+  if (invalidRetention) {
+    errorMessage.value = t('setup.retentionInvalid')
+    return
+  }
+  const retention = retentionValue != null && retentionValue !== setupConfig.value?.retention_days.value ? retentionValue : undefined
+  const logRetention = logRetentionValue != null && logRetentionValue !== setupConfig.value?.log_retention_days.value ? logRetentionValue : undefined
   submitting.value = true
   try {
-    await setupApi.complete({ username: username.value.trim(), password: password.value })
+    await setupApi.complete({
+      username: username.value.trim(),
+      password: password.value,
+      ...(retention != null ? { retention_days: retention } : {}),
+      ...(logRetention != null ? { log_retention_days: logRetention } : {}),
+    })
     password.value = ''
     auth.dismissSetupFlow()
     await router.replace({ name: 'login' })
@@ -110,6 +130,41 @@ async function completeSetup(): Promise<void> {
             </div>
           </dl>
           <p class="setup-desc">{{ t('setup.changePaths') }}</p>
+          <div class="setup-retention">
+            <h3 class="setup-subtitle">{{ t('setup.retentionTitle') }}</h3>
+            <p class="setup-desc">{{ t('setup.retentionDesc') }}</p>
+            <n-form label-placement="top" class="setup-form">
+              <n-form-item :label="t('setup.retentionDays')">
+                <n-input
+                  v-model:value="retentionDays"
+                  type="text"
+                  :disabled="!setupConfig.retention_days.editable"
+                  :input-props="{ name: 'setup-retention-days', min: 1, inputmode: 'numeric' }"
+                />
+                <span class="setup-field-hint">
+                  {{ setupConfig.retention_days.value }} {{ t('setup.activeValue') }} ·
+                  {{ sourceLabel(setupConfig.retention_days) }} ·
+                  {{ setupConfig.retention_days.editable ? t('setup.editable') : t('setup.readOnly') }}
+                </span>
+              </n-form-item>
+              <n-form-item :label="t('setup.logRetentionDays')">
+                <n-input
+                  v-model:value="logRetentionDays"
+                  type="text"
+                  :disabled="!setupConfig.log_retention_days.editable"
+                  :input-props="{ name: 'setup-log-retention-days', min: 1, inputmode: 'numeric' }"
+                />
+                <span class="setup-field-hint">
+                  {{ setupConfig.log_retention_days.value }} {{ t('setup.activeValue') }} ·
+                  {{ sourceLabel(setupConfig.log_retention_days) }} ·
+                  {{ setupConfig.log_retention_days.editable ? t('setup.editable') : t('setup.readOnly') }}
+                </span>
+              </n-form-item>
+            </n-form>
+            <p v-if="setupConfig.restart_required" class="setup-desc">
+              {{ t('setup.retentionRestart') }}
+            </p>
+          </div>
         </div>
         <h2 class="setup-step-title">{{ t('setup.step1Title') }}</h2>
         <p class="setup-desc">{{ t('setup.step1Desc') }}</p>
@@ -162,6 +217,23 @@ async function completeSetup(): Promise<void> {
 .setup-storage {
   display: grid;
   gap: 8px;
+}
+.setup-retention {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--sisy-color-border);
+}
+.setup-subtitle {
+  margin: 0;
+  font-size: 14px;
+}
+.setup-field-hint {
+  display: block;
+  margin-top: 4px;
+  color: var(--sisy-color-text-secondary);
+  font-size: 12px;
 }
 .setup-paths {
   display: grid;

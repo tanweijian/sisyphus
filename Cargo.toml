@@ -29,6 +29,7 @@ repository = "https://github.com/Godreach/sisyphus"
 # serde family — shared by model / server / agent
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+windows-sys = "0.61"
 # tokio runtime
 tokio = { version = "1", features = ["full"] }
 # proto (Agent/Server 唯一共享契约)

@@ -271,6 +271,9 @@ export function createHandlers(options: MockHandlerOptions) {
       data_dir: { value: '/data', source: 'environment', editable: false },
       local_artifacts: { value: '/data/artifacts', source: 'environment', editable: false },
       master_key_path: { value: '/data/master.key', source: 'default', editable: false },
+      retention_days: { value: 30, source: 'default', editable: true, restart_required: true },
+      log_retention_days: { value: 30, source: 'default', editable: true, restart_required: true },
+      restart_required: true,
     })),
     setupComplete: http.post('/api/v1/auth/setup/complete', async ({ request }) => {
       await delay(250)

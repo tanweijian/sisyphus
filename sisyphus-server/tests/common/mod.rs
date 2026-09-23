@@ -23,7 +23,7 @@ use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use sisyphus_server::api::{AppState, router};
-use sisyphus_server::config::WEB_DIR;
+use sisyphus_server::config::{Config, Overrides, WEB_DIR};
 use sisyphus_server::store;
 use sqlx::SqlitePool;
 use tower::ServiceExt;
@@ -72,24 +72,29 @@ pub async fn test_app_at(data_dir: &Path) -> TestApp {
 
 /// [`test_app_at`] 的开关参数形态（与 [`test_app_with`] 对应）。
 pub async fn test_app_at_with(data_dir: &Path, registration_enabled: bool) -> TestApp {
+    let config = Config::load(
+        data_dir.to_path_buf(),
+        Overrides::default(),
+        Overrides::default(),
+    )
+    .expect("test config");
     let pool = store::bootstrap(data_dir).await.expect("bootstrap");
     let web = data_dir.join(WEB_DIR);
     // 主密钥按生产首启语义生成/读回（与二进制 main 同装配，票 B2b-T6）。
-    let master_key = sisyphus_server::secrets::ensure_master_key(
-        &data_dir.join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
-    )
-    .expect("测试主密钥");
+    let master_key =
+        sisyphus_server::secrets::ensure_master_key(&config.master_key_path).expect("测试主密钥");
     let state = AppState::new(
         pool.clone(),
         data_dir.to_path_buf(),
         registration_enabled,
         master_key,
         sisyphus_server::config::DEFAULT_POLL_INTERVAL_MINUTES,
-        sisyphus_server::config::DEFAULT_RETENTION_DAYS,
+        config.retention_days,
         sisyphus_server::config::DEFAULT_METRICS_AUTH,
     )
     .await
-    .expect("装配 AppState");
+    .expect("装配 AppState")
+    .with_setup_paths(&config);
     TestApp {
         setup_token: state
             .setup_access
