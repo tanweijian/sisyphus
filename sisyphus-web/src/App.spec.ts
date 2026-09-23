@@ -11,11 +11,21 @@ import { mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { NConfigProvider, dateEnUS, dateZhCN, enUS, zhCN } from 'naive-ui'
+import { defineComponent, h, onMounted } from 'vue'
 
 import App from '@/AppShell.vue'
 import { i18n, setLocale } from '@/i18n'
 import { useAuthStore } from '@/stores/auth'
 import { useDarkMode } from '@/composables/useDarkMode'
+
+const PipelinesPageStub = defineComponent({
+  name: 'PipelinesPageStub',
+  emits: ['pipeline-create-availability'],
+  setup(_, { emit }) {
+    onMounted(() => emit('pipeline-create-availability', true))
+    return () => h('div')
+  },
+})
 
 describe('App 壳（五项导航 + 登出闭环）', () => {
   let pinia: Pinia
@@ -35,7 +45,7 @@ describe('App 壳（五项导航 + 登出闭环）', () => {
       routes: [
         { path: '/login', name: 'login', component: { template: '<div />' } },
         { path: '/', name: 'overview', component: { template: '<div />' } },
-        { path: '/pipelines', name: 'pipelines', component: { template: '<div />' } },
+        { path: '/pipelines', name: 'pipelines', component: PipelinesPageStub },
         { path: '/machines', name: 'machines', component: { template: '<div />' } },
         { path: '/artifacts', name: 'artifacts', component: { template: '<div />' }, meta: { title: 'nav.artifacts' } },
         { path: '/projects', name: 'projects', component: { template: '<div />' }, meta: { title: 'routes.projects' } },
@@ -95,7 +105,6 @@ describe('App 壳（五项导航 + 登出闭环）', () => {
   })
 
   it('流水线页顶栏新建按钮在当前页打开创建选择器并保留查询参数', async () => {
-    fetchMock.mockResolvedValue(new Response(JSON.stringify([{ name: 'demo' }]), { status: 200 }))
     const auth = useAuthStore()
     auth.setAuthed({ username: 'alice', isAdmin: false })
     await router.push('/pipelines?q=deploy&group=flat')

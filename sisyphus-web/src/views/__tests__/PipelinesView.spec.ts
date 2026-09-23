@@ -600,6 +600,37 @@ describe('PipelinesView 流水线页（#105 定稿）', () => {
     expect(w.find('[role="alert"]').exists()).toBe(false)
   })
 
+  it('创建权限由流水线页加载，失败可重试且无可管理项目时保持禁用提示', async () => {
+    mockList([])
+    useAuthStore().setAuthed({ username: 'viewer', isAdmin: false })
+    let recover = false
+    const projectQueries: string[] = []
+    server.use(
+      http.get('/api/v1/projects', ({ request }) => {
+        projectQueries.push(new URL(request.url).searchParams.get('permission') ?? '')
+        return recover
+          ? HttpResponse.json([])
+          : HttpResponse.json(
+              { code: 'INTERNAL', message: '项目清单暂不可用', detail: null },
+              { status: 500 },
+            )
+      }),
+    )
+
+    const w = mountView()
+    await vi.waitFor(() =>
+      expect(w.find('[data-testid="pipeline-create-permission-error"]').exists()).toBe(true),
+    )
+    expect(w.find('[data-testid="pipeline-create-unavailable"]').exists()).toBe(false)
+
+    recover = true
+    await w.get('[data-testid="pipeline-create-permission-retry"]').trigger('click')
+    await vi.waitFor(() =>
+      expect(w.find('[data-testid="pipeline-create-unavailable"]').exists()).toBe(true),
+    )
+    expect(projectQueries).toEqual(['admin', 'admin'])
+  })
+
   it('全局新建选择器：仅加载可管理项目、不隐式预选，并直接进入带安全来源的新建编辑器态', async () => {
     mockList([])
     const projectUrls: string[] = []
@@ -685,32 +716,13 @@ describe('PipelinesView 流水线页（#105 定稿）', () => {
     })
   })
 
-  it('选择器加载失败显示重试而非空态；恢复为空时按全局管理员给出新建项目动作', async () => {
+  it('可管理项目为空时按全局管理员给出新建项目动作', async () => {
     mockList([])
     useAuthStore().setAuthed({ username: 'admin', isAdmin: true })
-    let calls = 0
-    server.use(
-      http.get('/api/v1/projects', () => {
-        calls += 1
-        return calls === 1
-          ? HttpResponse.json(
-              { code: 'INTERNAL', message: '项目清单暂不可用', detail: null },
-              { status: 500 },
-            )
-          : HttpResponse.json([])
-      }),
-    )
+    server.use(http.get('/api/v1/projects', () => HttpResponse.json([])))
     await router.push('/pipelines?create=1')
     mountView()
 
-    await vi.waitFor(() =>
-      expect(document.querySelector('[data-testid="create-projects-error"]')).toBeTruthy(),
-    )
-    expect(document.querySelector('[data-testid="create-projects-empty"]')).toBeNull()
-
-    ;(
-      document.querySelector('[data-testid="create-projects-retry"]') as HTMLButtonElement
-    ).click()
     await vi.waitFor(() =>
       expect(document.querySelector('[data-testid="create-projects-empty"]')).toBeTruthy(),
     )
@@ -725,17 +737,16 @@ describe('PipelinesView 流水线页（#105 定稿）', () => {
     )
   })
 
-  it('可管理项目请求未完成时明确显示加载态', async () => {
+  it('创建权限请求未完成时不提前打开选择器', async () => {
     mockList([])
     server.use(http.get('/api/v1/projects', () => new Promise<Response>(() => {})))
     await router.push('/pipelines?create=1')
     mountView()
 
-    await vi.waitFor(() =>
-      expect(document.querySelector('[data-testid="create-projects-loading"]')).toBeTruthy(),
-    )
-    expect(document.querySelector('[data-testid="create-projects-empty"]')).toBeNull()
-    expect(document.querySelector('[data-testid="create-projects-error"]')).toBeNull()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(document.querySelector('[data-testid="new-pipeline-dialog"]')).toBeNull()
+    expect(document.querySelector('[data-testid="pipeline-create-unavailable"]')).toBeNull()
+    expect(document.querySelector('[data-testid="pipeline-create-permission-error"]')).toBeNull()
   })
 
   it('流水线名必填且拒绝非法路径名；失败时保留项目与输入', async () => {

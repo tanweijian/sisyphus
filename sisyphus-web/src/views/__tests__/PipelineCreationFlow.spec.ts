@@ -47,6 +47,12 @@ describe('新建流水线真实页面闭环（#120）', () => {
         { path: '/login', name: 'login', component: { template: '<div />' } },
         { path: '/projects', name: 'projects', component: { template: '<div />' } },
         { path: '/pipelines', name: 'pipelines', component: PipelinesView },
+        { path: '/machines', name: 'machines', component: { template: '<div />' } },
+        { path: '/artifacts', name: 'artifacts', component: { template: '<div />' } },
+        { path: '/admin/secrets', name: 'admin-secrets', component: { template: '<div />' } },
+        { path: '/admin/audit', name: 'admin-audit', component: { template: '<div />' } },
+        { path: '/admin/upgrade', name: 'admin-upgrade', component: { template: '<div />' } },
+        { path: '/admin/users', name: 'admin-users', component: { template: '<div />' } },
         { path: '/projects/:name', name: 'project-detail', component: ProjectDetailView },
         { path: '/projects/:name/pipelines/:pipeline', name: 'pipeline-edit', component: PipelineEditorView },
         { path: '/projects/:name/pipelines/:pipeline/builds', name: 'build-list', component: { template: '<div />' } },
@@ -252,6 +258,34 @@ describe('新建流水线真实页面闭环（#120）', () => {
     expect(wrapper.get('[data-testid="pipeline-create-unavailable"]').text()).toContain('请联系项目管理员')
   })
 
+  it('仅进入流水线列表页时加载全局创建权限', async () => {
+    const permissionRequests: string[] = []
+    server.events.on('request:start', ({ request }) => {
+      const url = new URL(request.url)
+      if (url.pathname === '/api/v1/projects' && url.searchParams.get('permission') === 'admin') {
+        permissionRequests.push(url.pathname)
+      }
+    })
+
+    await mountAt('/')
+    for (const path of [
+      '/projects',
+      '/machines',
+      '/artifacts',
+      '/admin/secrets',
+      '/admin/audit',
+      '/admin/upgrade',
+      '/admin/users',
+    ]) {
+      await router.push(path)
+      await wrapper.vm.$nextTick()
+    }
+    expect(permissionRequests).toEqual([])
+
+    await router.push('/pipelines')
+    await vi.waitFor(() => expect(permissionRequests).toEqual(['/api/v1/projects']))
+  })
+
   it('项目内入口使用详情有效角色，成员接口失败不剥夺创建权限', async () => {
     server.use(
       http.get('/api/v1/projects/web-app', () => HttpResponse.json({
@@ -285,6 +319,16 @@ describe('新建流水线真实页面闭环（#120）', () => {
     await wrapper.get('[data-testid="pipeline-create-permission-retry"]').trigger('click')
     await vi.waitFor(() => expect(wrapper.find(selector).exists()).toBe(true))
     expect(queries).toEqual(['admin', 'admin'])
+  })
+
+  it('/pipelines 创建权限加载中不提前显示入口、错误或无项目提示', async () => {
+    server.use(http.get('/api/v1/projects', () => new Promise<Response>(() => {})))
+    await mountAt('/pipelines', false)
+
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="pipelines-skeleton"]').exists()).toBe(true))
+    expect(wrapper.find('[data-testid="topbar-cta"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="pipeline-create-permission-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="pipeline-create-unavailable"]').exists()).toBe(false)
   })
 
   it('/projects/web-app 有效角色读取失败时隐藏写入口，重试详情后恢复', async () => {

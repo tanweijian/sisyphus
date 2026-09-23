@@ -22,7 +22,7 @@
 // （橙）；其余 → 运行（蓝），走既有 cancel / rerun / trigger API。
 // 顶栏搜索（`?q=`）按流水线/项目名过滤。
 
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
@@ -32,17 +32,61 @@ import {
   useMessage,
 } from 'naive-ui'
 
-import { buildsApi, favoritesApi, pipelinesApi } from '@/api/client'
+import { buildsApi, favoritesApi, pipelinesApi, projectsApi } from '@/api/client'
 import { describeActionError, describeSubmitError } from '@/api/errors'
 import PipelineCreateDialog from '@/components/PipelineCreateDialog.vue'
+import { useAuthStore } from '@/stores/auth'
 import { formatDuration, relativeAge, relativeAgeKey, settledPercent, statusBadgeClass } from '@/utils/format'
 import { pipelineRowActionFor, runPipelineRowAction } from '@/utils/pipelineAction'
-import type { BuildDetailResponse, LatestBuildRef } from '@/api/types'
+import type { BuildDetailResponse, LatestBuildRef, ProjectResponse } from '@/api/types'
 
+const emit = defineEmits<{
+  'pipeline-create-availability': [available: boolean]
+}>()
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const message = useMessage()
+const auth = useAuthStore()
+const manageableProjects = ref<ProjectResponse[]>([])
+const creationPermissionStatus = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
+const creationPermissionError = ref('')
+let creationPermissionRequestSequence = 0
+
+async function reloadCreationPermission(): Promise<void> {
+  const sequence = ++creationPermissionRequestSequence
+  manageableProjects.value = []
+  creationPermissionError.value = ''
+  if (route.name !== 'pipelines') {
+    creationPermissionStatus.value = 'idle'
+    return
+  }
+  creationPermissionStatus.value = 'loading'
+  try {
+    const result = await projectsApi.list({ permission: 'admin' })
+    if (sequence !== creationPermissionRequestSequence) return
+    manageableProjects.value = result
+    creationPermissionStatus.value = 'ready'
+  } catch (err) {
+    if (sequence !== creationPermissionRequestSequence) return
+    creationPermissionError.value = describeSubmitError(err)
+    creationPermissionStatus.value = 'error'
+  }
+}
+
+watch(
+  [() => route.name, () => auth.user?.username, () => auth.user?.isAdmin],
+  reloadCreationPermission,
+  { immediate: true },
+)
+const canCreatePipeline = computed(() =>
+  creationPermissionStatus.value === 'ready'
+  && (auth.user?.isAdmin === true || manageableProjects.value.length > 0),
+)
+
+watch(canCreatePipeline, available => emit('pipeline-create-availability', available), {
+  immediate: true,
+})
 
 /** 统计窗口（服务端聚合口径，契约票 #102）。 */
 const WINDOW = 20
@@ -130,6 +174,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (pollTimer != null) clearInterval(pollTimer)
   pollTimer = null
+  ++creationPermissionRequestSequence
+  emit('pipeline-create-availability', false)
 })
 
 async function load(): Promise<void> {
@@ -533,6 +579,32 @@ function syncPipelineScrollbar(event: Event): void {
 <template>
   <div class="plines-page">
     <n-alert
+      v-if="creationPermissionStatus === 'error'"
+      type="error"
+      role="alert"
+      data-testid="pipeline-create-permission-error"
+      :title="creationPermissionError"
+    >
+      <button
+        type="button"
+        class="btn-outline"
+        data-testid="pipeline-create-permission-retry"
+        @click="reloadCreationPermission"
+      >
+        {{ t('plines.retry') }}
+      </button>
+    </n-alert>
+
+    <n-alert
+      v-else-if="creationPermissionStatus === 'ready' && !canCreatePipeline"
+      type="info"
+      data-testid="pipeline-create-unavailable"
+      :title="t('plines.createProjectsEmpty')"
+    >
+      {{ t('plines.createProjectsEmptyHint') }}
+    </n-alert>
+
+    <n-alert
       v-if="loadError"
       type="error"
       :title="loadError"
@@ -920,7 +992,11 @@ function syncPipelineScrollbar(event: Event): void {
       </template>
     </template>
 
-    <PipelineCreateDialog :show="createOpen" />
+    <PipelineCreateDialog
+      v-if="creationPermissionStatus === 'ready'"
+      :show="createOpen"
+      :initial-manageable-projects="manageableProjects"
+    />
   </div>
 </template>
 

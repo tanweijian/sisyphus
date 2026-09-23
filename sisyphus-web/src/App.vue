@@ -19,22 +19,22 @@ const {
   themeOverrides,
 } = useDarkMode()
 
-const locale = computed(() => currentLocale())
-const naiveLocale = computed(() => (locale.value === 'zh-CN' ? zhCN : enUS))
-const naiveDateLocale = computed(() => (locale.value === 'zh-CN' ? dateZhCN : dateEnUS))
-const isBareRoute = computed(() => route.name === 'login' || route.name === 'setup')
-const showShell = computed(() => auth.isAuthed && !isBareRoute.value)
+const naiveLocales = computed(() =>
+  currentLocale() === 'zh-CN'
+    ? [zhCN, dateZhCN] as const
+    : [enUS, dateEnUS] as const,
+)
 </script>
 
 <template>
   <n-config-provider
     :theme="theme"
     :theme-overrides="themeOverrides"
-    :locale="naiveLocale"
-    :date-locale="naiveDateLocale"
+    :locale="naiveLocales[0]"
+    :date-locale="naiveLocales[1]"
   >
     <n-message-provider>
-      <AppShell v-if="showShell" />
+      <AppShell v-if="auth.isAuthed && route.name !== 'login' && route.name !== 'setup'" />
 
       <div v-else class="app-bare">
         <main class="app-main">

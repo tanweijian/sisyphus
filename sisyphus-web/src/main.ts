@@ -8,7 +8,7 @@
 //   与现状一致。
 
 import { createApp } from 'vue'
-import { createPinia, setActivePinia } from 'pinia'
+import { createPinia } from 'pinia'
 
 import App from './App.vue'
 import { router } from './router'
@@ -17,27 +17,17 @@ import './assets/main.css'
 
 import { useAuthStore } from './stores/auth'
 
-async function bootstrap(): Promise<void> {
+(async () => {
   // mock 层在会话恢复前挂载：/auth/me 探测也走 mock（登录态由 mock 会话决定）。
   if (import.meta.env.DEV && import.meta.env.VITE_ENABLE_MOCK === '1') {
     const { startMockWorker } = await import('./mocks/browser')
     await startMockWorker()
   }
 
-  const app = createApp(App)
-  const pinia = createPinia()
-  app.use(pinia)
-  // 挂载前组件上下文外调用 store：需先设活动 pinia（组件内 useStore 走
-  // 注入不受影响）。
-  setActivePinia(pinia)
+  const app = createApp(App).use(createPinia())
 
   // 会话恢复锚点：挂载路由前先判定认证态（首次导航守卫不再重复探测）。
-  const auth = useAuthStore()
-  await auth.restore()
+  await useAuthStore().restore()
 
-  app.use(router)
-  app.use(i18n)
-  app.mount('#app')
-}
-
-void bootstrap()
+  app.use(router).use(i18n).mount('#app')
+})()

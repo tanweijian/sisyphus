@@ -25,6 +25,7 @@ const props = defineProps<{
   show: boolean
   lockedProject?: string
   focusSelector?: string
+  initialManageableProjects?: ProjectResponse[]
 }>()
 
 const { t } = useI18n()
@@ -192,6 +193,11 @@ watch(
     ++dialogSession
     if (show) {
       resetForm()
+      if (props.initialManageableProjects != null) {
+        manageableProjects.value = [...props.initialManageableProjects]
+        status.value = 'ready'
+        return
+      }
       await loadManageableProjects()
       return
     }
