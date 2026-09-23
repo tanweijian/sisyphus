@@ -10,13 +10,14 @@
   "scripts": {
     "dev": "vite",
     "demo": "vite --mode demo",
-    "build": "vue-tsc -b && vite build",
+    "build": "vue-tsc -b && vite build && npm run entry:check",
     "preview": "vite preview",
     "typecheck": "vue-tsc -b --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "api:check": "vitest run src/mocks/__tests__/apiInventory.spec.ts",
     "i18n:check": "node scripts/i18n-check.mjs",
+    "entry:check": "node scripts/check-entry-size.mjs",
     "smoke": "node scripts/smoke.mjs",
     "screenshots": "node scripts/screenshots.mjs",
     "check": "npm run typecheck && npm run test && npm run i18n:check"

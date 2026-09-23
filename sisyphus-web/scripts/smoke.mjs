@@ -356,17 +356,18 @@ async function runAuthed(browser) {
   // 顶栏标题回落应用名「sisyphus」，visit 的 h1/顶栏匹配只能证壳渲染、证不了
   // NotFoundView 内容，故单独断言 .not-found-page + 描述文案）。
   await visit(page, '/', '工作台', 'workbench')
+  const authenticatedFirstPaintAssets = [...jsAssets]
   ok(
     'authenticated app shell chunk loads',
-    [...jsAssets].some((path) => path.includes('/assets/AppShell-') && path.endsWith('.js')),
-    [...jsAssets].join(', '),
+    authenticatedFirstPaintAssets.some((path) => path.includes('/assets/AppShell-') && path.endsWith('.js')),
+    `requests=${authenticatedFirstPaintAssets.length}; ${authenticatedFirstPaintAssets.join(', ')}`,
   )
   ok(
     'authenticated first paint defers optional shell interactions',
-    [...jsAssets].every((path) =>
+    authenticatedFirstPaintAssets.every((path) =>
       !/\/assets\/(?:UserMenu|MobileNavDrawer)-[^/]+\.js$/.test(path),
     ),
-    [...jsAssets].join(', '),
+    `requests=${authenticatedFirstPaintAssets.length}; ${authenticatedFirstPaintAssets.join(', ')}`,
   )
   await visit(page, '/pipelines', '流水线', 'pipelines')
   await visit(page, '/projects', '项目库', 'projects')

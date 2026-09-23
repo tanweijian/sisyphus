@@ -5,6 +5,7 @@ import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 
 import App from '@/App.vue'
 import { i18n, setLocale } from '@/i18n'
+import { useAuthStore } from '@/stores/auth'
 
 describe('App 入口（认证应用壳异步加载）', () => {
   let pinia: Pinia
@@ -37,9 +38,12 @@ describe('App 入口（认证应用壳异步加载）', () => {
       global: { plugins: [pinia, router, i18n] },
     })
 
-    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="shell-loading"]').exists()).toBe(true)
 
-    expect(wrapper.find('[data-testid="login-page"]').exists()).toBe(true)
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="login-page"]').exists()).toBe(true)
+    }, { timeout: 5000 })
+
     expect(wrapper.find('.app-sidebar').exists()).toBe(false)
   })
 
@@ -49,10 +53,27 @@ describe('App 入口（认证应用壳异步加载）', () => {
       global: { plugins: [pinia, router, i18n] },
     })
 
-    await wrapper.vm.$nextTick()
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="setup-page"]').exists()).toBe(true)
+    }, { timeout: 5000 })
 
-    expect(wrapper.find('[data-testid="setup-page"]').exists()).toBe(true)
     expect(wrapper.find('.app-sidebar').exists()).toBe(false)
+  })
+
+  it('认证应用壳加载期间保留桌面侧栏与顶栏结构', async () => {
+    await router.replace('/')
+    useAuthStore().setAuthed({ username: 'alice', isAdmin: false })
+    wrapper = mount(App, {
+      global: { plugins: [pinia, router, i18n] },
+    })
+
+    expect(wrapper.find('[data-testid="shell-loading"]').exists()).toBe(true)
+    expect(wrapper.find('.app-sidebar').exists()).toBe(true)
+    expect(wrapper.find('.app-topbar').exists()).toBe(true)
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="overview-page"]').exists()).toBe(true)
+    }, { timeout: 5000 })
   })
 
 })
