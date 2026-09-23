@@ -261,8 +261,10 @@ export function createHandlers(options: MockHandlerOptions) {
       } satisfies MeResponse)
     }),
 
-    // 空库判定（auth store isSetupNeeded 探测）：探针用非法输入（空用户名），
-    // mock 库非空 → 404 = 引导已完成（守卫放 guest 去 /login）。
+    // Demo fixture has an initialized instance.
+    setupStatus: http.get('/api/v1/auth/setup-status', () =>
+      HttpResponse.json({ setup_needed: false })),
+
     // 合法提交（SetupView 首装建号，直访 /setup 演示）：201 模拟空库建号成功。
     setup: http.post('/api/v1/auth/setup', async ({ request }) => {
       await delay(250)

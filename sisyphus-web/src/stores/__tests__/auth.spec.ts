@@ -4,8 +4,8 @@
 // - `/auth/me` 401 → guest（确认未登录）
 // - 网络层失败 → unreachable（server 不可达 ≠ 未登录，守卫据此不弹登录）
 // - `login` 换 cookie 会话并写用户；`logout` 清认证态
-// - `isSetupNeeded` 空库判定：`POST /auth/setup` 200 → true、404 → false
-//   （引导已完成）、网络失败 → false、已登录 → false、dismiss 后 → false
+// - `isSetupNeeded` 查询只读状态：true 需引导、false 已完成；网络失败、
+//   已登录及 dismiss 后均返回 false。
 // 只测外部行为（status 状态迁移），fetch 以 mock 驱动。
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -119,14 +119,9 @@ describe('auth store 空库判定（B4-T2，ADR-0010）', () => {
     vi.restoreAllMocks()
   })
 
-  it('POST /auth/setup 422（空库 + 非法输入探测）→ 需引导（true），结果缓存复用', async () => {
-    // 用非法输入探测：空库回落 422（不建号），非空库回落 404。
+  it('GET /auth/setup-status true → 需引导，结果缓存复用', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
-      jsonResponse(422, {
-        code: 'VALIDATION_FAILED',
-        message: '凭据输入校验失败',
-        detail: { errors: [{ path: 'username', message: 'x' }] },
-      }),
+      jsonResponse(200, { setup_needed: true }),
     )
     globalThis.fetch = fetchMock
     const auth = useAuthStore()
@@ -135,14 +130,15 @@ describe('auth store 空库判定（B4-T2，ADR-0010）', () => {
     expect(await auth.isSetupNeeded()).toBe(true)
     expect(fetchMock).toHaveBeenCalledTimes(1)
 
-    // 探测请求体：非法输入（不会真建号）。
-    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
-    expect(JSON.parse(init.body as string)).toEqual({ username: '', password: 'x' })
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/v1/auth/setup-status')
+    expect(init.method).toBe('GET')
+    expect(init.body).toBeUndefined()
   })
 
-  it('POST /auth/setup 404（非空库）→ 已引导（false）', async () => {
+  it('GET /auth/setup-status false → 已引导', async () => {
     globalThis.fetch = vi.fn().mockResolvedValue(
-      jsonResponse(404, { code: 'NOT_FOUND', message: 'not found' }),
+      jsonResponse(200, { setup_needed: false }),
     )
     const auth = useAuthStore()
     expect(await auth.isSetupNeeded()).toBe(false)
@@ -177,7 +173,7 @@ describe('auth store 空库判定（B4-T2，ADR-0010）', () => {
   it('探测缓存随登录/登出失效：登录后清空库态、登出后重新探测', async () => {
     // 首次探测：空库需引导（缓存 true）。
     const fetchMock = vi.fn().mockResolvedValue(
-      jsonResponse(422, { code: 'VALIDATION_FAILED', message: 'x', detail: { errors: [] } }),
+      jsonResponse(200, { setup_needed: true }),
     )
     globalThis.fetch = fetchMock
     const auth = useAuthStore()
@@ -192,8 +188,8 @@ describe('auth store 空库判定（B4-T2，ADR-0010）', () => {
     // 登出后：缓存失效，重新探测（世界可能已变）。
     fetchMock.mockResolvedValue(new Response(null, { status: 204 }))
     await auth.logout()
-    fetchMock.mockResolvedValue(jsonResponse(404, { code: 'NOT_FOUND', message: 'x' }))
-    expect(await auth.isSetupNeeded()).toBe(false) // 非空库
+    fetchMock.mockResolvedValue(jsonResponse(200, { setup_needed: false }))
+    expect(await auth.isSetupNeeded()).toBe(false)
     // 调用序：探测(1) + login(2) + logout(3) + 再探测(4)。
     expect(fetchMock).toHaveBeenCalledTimes(4)
   })

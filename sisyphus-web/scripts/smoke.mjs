@@ -12,9 +12,9 @@
 // Rust `web_handshake.rs` 进程内 oneshot 兜底（那条缝守「不起 socket/进程」
 // 纪律；本冒烟为真实浏览器驱动，起预览端口与浏览器进程是原型同款形态）。两个
 // 上下文：
-//   - authed：mock `/auth/me`→admin、`/auth/setup`→404（非空库，引导已完成），
+//   - authed：mock `/auth/me`→admin、`/auth/setup-status`→false（引导已完成），
 //     走 15 条受保护/公开路由（含 /agents→/machines 重定向 + 404 认证面），断言顶栏标题或页内 h1 渲染。
-//   - guest：mock `/auth/me`→401（未登录）、`/auth/setup`→422（空库，需引导），
+//   - guest：mock `/auth/me`→401（未登录）、`/auth/setup-status`→true（需引导），
 //     走受保护页触发守卫 setup-needed 重定向到 `/setup`，断言引导页渲染；
 //     另直访 `/login` 断言登录表单渲染。
 //
@@ -218,13 +218,13 @@ const overviewSnapshot = {
   ],
 }
 
-/** `/api/v1/**` 拦截器工厂：authed 决定会话态与空库判定。
- *  - authed=true：`/auth/me`→200 admin，`/auth/setup`→404（非空库，引导已完成，
+/** `/api/v1/**` 拦截器工厂：authed 与 setupNeeded 决定会话和初始化状态。
+ *  - authed=true：`/auth/me`→200 admin，`/auth/setup-status`→false（引导已完成，
  *    受保护页守卫不再探测 setup）。
- *  - authed=false（空库）：`/auth/me`→401（未登录），`/auth/setup`→422
- *    （空库 + 非法输入探测，引导需要——受保护页守卫据此重定向 `/setup`，
+ *  - authed=false（新库）：`/auth/me`→401（未登录），`/auth/setup-status`→true
+ *    （引导需要——受保护页守卫据此重定向 `/setup`，
  *    ADR-0010）。 */
-function mockApi(authed) {
+function mockApi(authed, setupNeeded = !authed) {
   return async (route) => {
     const url = new URL(route.request().url())
     const p = url.pathname
@@ -239,6 +239,9 @@ function mockApi(authed) {
       return authed
         ? json(200, me)
         : json(401, { code: 'UNAUTHORIZED', message: 'no session' })
+    }
+    if (p === '/api/v1/auth/setup-status') {
+      return json(200, { setup_needed: setupNeeded })
     }
     if (p === '/api/v1/auth/setup') {
       return authed
@@ -585,8 +588,8 @@ async function runGuest(browser) {
   page.on('pageerror', (e) => errors.push(String(e)))
   await context.route('**/api/v1/**', mockApi(false))
 
-  // 引导流（ADR-0010）：guest 直访受保护页 `/` → 守卫探测 `/auth/setup`→422
-  // （空库需引导）→ 重定向 `/setup` → 引导页渲染（应用名 + intro + 三步指示）。
+  // 引导流：guest 直访受保护页 `/` → 守卫读取 `/auth/setup-status`→true
+  // → 重定向 `/setup` → 引导页渲染（应用名 + intro + 三步指示）。
   // 比直接 goto `/setup` 更忠实——实际走 setup-needed 重定向路径。
   try {
     await page.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' })
@@ -603,8 +606,10 @@ async function runGuest(browser) {
     ok('setup wizard renders (via redirect)', false, err.message)
   }
 
-  // 登录页：应用名标题 + 用户名/密码字段 + 登录按钮（直访公开页）。
+  // 升级库已有用户：登录页显示表单，Setup 不再开放。
   try {
+    await context.unroute('**/api/v1/**')
+    await context.route('**/api/v1/**', mockApi(false, false))
     await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
     await page.locator('h1', { hasText: 'sisyphus' }).first().waitFor({ timeout: 10000 })
     await page.locator('input[name="username"]').waitFor({ timeout: 5000 })

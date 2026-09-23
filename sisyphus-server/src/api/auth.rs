@@ -13,7 +13,7 @@
 //!   注入请求扩展。
 //! - 放行面即路由结构（[`super::router`]）：login、register 与 setup 挂公开
 //!   段不经此中间件（healthz 与静态资源面不在 `/api/v1` 下，天然不拦）；
-//!   setup 的「空库限定」与 register 的「开关限定」由 handler 裁决。
+//!   setup 的「初始化状态限定」与 register 的「开关限定」由 handler 裁决。
 //! - cookie：HttpOnly + SameSite=Lax + Path=/，v1 不设 Secure（跨公网走 TLS
 //!   的立场随部署文档，ADR-0014）。CSRF 面在 [`super::csrf`]（B2b-T2）；
 //!   授权（403 extractor）在 [`super::policy`]。PAT 管理端点在
@@ -98,7 +98,29 @@ pub struct MeResponse {
     pub is_admin: bool,
 }
 
-/// setup wizard：空库时创建首个全局管理员。
+/// Public, read-only setup state. No user or instance details are exposed.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SetupStatusResponse {
+    /// Whether the first administrator still needs to be created.
+    pub setup_needed: bool,
+}
+
+/// Return the public, read-only setup state.
+#[utoipa::path(
+    get,
+    path = "/api/v1/auth/setup-status",
+    tag = "auth",
+    responses((status = 200, description = "是否需要初始化引导", body = SetupStatusResponse))
+)]
+pub async fn setup_status(
+    State(state): State<AppState>,
+) -> Result<Json<SetupStatusResponse>, ApiError> {
+    Ok(Json(SetupStatusResponse {
+        setup_needed: state.users.setup_needed().await?,
+    }))
+}
+
+/// setup wizard：实例尚未初始化时创建首个全局管理员。
 #[utoipa::path(
     post,
     path = "/api/v1/auth/setup",
@@ -106,7 +128,7 @@ pub struct MeResponse {
     request_body = CredentialsRequest,
     responses(
         (status = 201, description = "首个全局管理员已创建", body = MeResponse),
-        (status = 404, description = "用户表非空：端点不可用（不暴露状态）", body = ErrorBody),
+        (status = 404, description = "实例已初始化：端点不可用", body = ErrorBody),
         (status = 422, description = "输入校验失败（用户名非空/字符集、密码最小 8 位）", body = ErrorBody),
     )
 )]
@@ -114,29 +136,20 @@ pub async fn setup(
     State(state): State<AppState>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<MeResponse>), ApiError> {
-    // 空库判定先行：非空库对任何输入（含非法输入）一律 404，不借校验错误
+    // 持久化状态判定先行：已完成时对任何输入（含非法输入）一律 404，不借校验错误
     // 泄露「端点还活着」。
-    if state.users.count().await? != 0 {
+    if !state.users.setup_needed().await? {
         return Err(ApiError::not_found());
     }
     let req: CredentialsRequest = parse_body(&body)?;
     validate_new_account(&req.username, &req.password)?;
 
     let hash = hash_password(&req.password).await;
-    let user = state.users.create(req.username.trim(), &hash, true).await?;
-    // 审计（票 B2b-T7，ADR-0015）：首个全局 admin 的建立也是安全事件——
-    // 回放面从这里起账。detail 记目标用户名（与全局 admin 建号同形态，
-    // 审计回放对 user_created 有稳定 schema）。
-    state
-        .audit
-        .insert(
-            now_ms(),
-            &user.username,
-            crate::store::audit::AuditEvent::UserCreated,
-            None,
-            Some(&serde_json::json!({ "username": user.username }).to_string()),
-        )
-        .await?;
+    let user = state
+        .users
+        .create_first_admin(req.username.trim(), &hash)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
     Ok((
         StatusCode::CREATED,
         Json(MeResponse {

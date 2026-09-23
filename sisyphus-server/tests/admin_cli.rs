@@ -2,7 +2,7 @@
 //!
 //! 进程内直调 `sisyphus_server::admin::create_admin`（不起 server / 不走 clap），
 //! 覆盖 4 条验收：建号成功（argon2id 哈希落库 + 审计入账）、首建闸幂等拒绝
-//! （用户表非空可读错误）、建号后用户表 count==1（wizard 不再进入）、校验失败
+//! （持久初始化状态）、建号后 wizard 不再进入、校验失败
 //! 不落库。仓内无子进程测试先例，house style 是进程内直调（镜像
 //! `store/audit.rs::migrated_pool` fixture）。
 
@@ -64,6 +64,12 @@ async fn create_admin_success_hashes_argon2id_and_audits() {
 
     // 落库：is_admin=1 + argon2id PHC（$argon2id$v=19$m=19456,t=2,p=1$...）。
     assert_eq!(user_count(&pool).await, 1, "用户表 1 行");
+    assert!(
+        !store::users::UserRepo::new(pool.clone())
+            .setup_needed()
+            .await
+            .unwrap()
+    );
     let (is_admin, hash) = user_row(&pool, "admin").await.expect("行应存在");
     assert_eq!(is_admin, 1, "DB is_admin=1");
     assert!(
@@ -85,9 +91,7 @@ async fn create_admin_refuses_when_instance_initialized() {
     create_admin(&pool, "admin", "admin-password-1")
         .await
         .expect("首次建号");
-    // 首建闸：用户表非空即拒——count 闸在 create 之前先跑，故同或异 username
-    // 都走 InstanceInitialized（与 setup wizard `count()!=0` 闸同语义；重名
-    // 的 StoreError::Unique 因 count 闸先挡而不可达，UsernameTaken 为防御映射）。
+    // 首建闸由持久初始化状态决定，同或异 username 都走 InstanceInitialized。
     let err = create_admin(&pool, "admin", "another-password-1")
         .await
         .expect_err("实例已初始化应拒（同名）");
@@ -134,12 +138,14 @@ async fn create_admin_rejects_invalid_input_without_writing() {
 
 #[tokio::test]
 async fn create_admin_then_wizard_gate_is_closed() {
-    // 验收「建号后 web wizard 不再进入」：建号后用户表 count==1，setup wizard
-    // 的 count()!=0 闸即关闭——直接断言 count，wizard 逻辑复用同闸（api::auth::setup）。
+    // CLI and HTTP share the persistent setup gate.
     let (_dir, pool) = fixture().await;
     assert_eq!(user_count(&pool).await, 0, "建号前空库");
+    let users = store::users::UserRepo::new(pool.clone());
+    assert!(users.setup_needed().await.unwrap());
     create_admin(&pool, "admin", "admin-password-1")
         .await
         .expect("建号");
     assert_eq!(user_count(&pool).await, 1, "建号后非空 → wizard 闸关闭");
+    assert!(!users.setup_needed().await.unwrap());
 }

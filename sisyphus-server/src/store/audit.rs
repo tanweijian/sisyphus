@@ -12,7 +12,7 @@
 //! 项目行可能随未来批次删除，审计回放不悬空）；`detail` 为 JSON 文本
 //! （机密事件只记名+操作人+时间，永不记值——值形态在本模块不存在）。
 
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 
 use super::StoreError;
 
@@ -202,6 +202,19 @@ impl AuditRepo {
         project_name: Option<&str>,
         detail: Option<&str>,
     ) -> Result<AuditEntry, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        Self::insert_on(&mut conn, ts, actor, event, project_name, detail).await
+    }
+
+    /// Write an audit event using the caller's connection or transaction.
+    pub(crate) async fn insert_on(
+        conn: &mut SqliteConnection,
+        ts: i64,
+        actor: &str,
+        event: AuditEvent,
+        project_name: Option<&str>,
+        detail: Option<&str>,
+    ) -> Result<AuditEntry, StoreError> {
         let result = sqlx::query(
             "INSERT INTO audit_log (ts, actor, event_type, project_name, detail)
              VALUES (?, ?, ?, ?, ?)",
@@ -211,7 +224,7 @@ impl AuditRepo {
         .bind(event.as_str())
         .bind(project_name)
         .bind(detail)
-        .execute(&self.pool)
+        .execute(conn)
         .await?;
         Ok(AuditEntry {
             id: result.last_insert_rowid(),

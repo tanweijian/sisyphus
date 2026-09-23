@@ -2072,7 +2072,7 @@
         "tags": [
           "auth"
         ],
-        "summary": "setup wizard：空库时创建首个全局管理员。",
+        "summary": "setup wizard：实例尚未初始化时创建首个全局管理员。",
         "operationId": "setup",
         "requestBody": {
           "content": {
@@ -2096,7 +2096,7 @@
             }
           },
           "404": {
-            "description": "用户表非空：端点不可用（不暴露状态）",
+            "description": "实例已初始化：端点不可用",
             "content": {
               "application/json": {
                 "schema": {
@@ -2111,6 +2111,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/setup-status": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Return the public, read-only setup state.",
+        "operationId": "setup_status",
+        "responses": {
+          "200": {
+            "description": "是否需要初始化引导",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupStatusResponse"
                 }
               }
             }
@@ -9784,6 +9805,19 @@
           "name": {
             "type": "string",
             "description": "机密名。"
+          }
+        }
+      },
+      "SetupStatusResponse": {
+        "type": "object",
+        "description": "Public, read-only setup state. No user or instance details are exposed.",
+        "required": [
+          "setup_needed"
+        ],
+        "properties": {
+          "setup_needed": {
+            "type": "boolean",
+            "description": "Whether the first administrator still needs to be created."
           }
         }
       },

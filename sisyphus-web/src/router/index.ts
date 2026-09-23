@@ -20,7 +20,7 @@ const routes: RouteRecordRaw[] = [
     meta: { public: true },
   },
   {
-    // 初始化引导位：空库时进入（`/auth/setup` 空库 404 判定，B4-T2 细化）。
+    // 初始化引导位：未初始化时由只读状态接口引导进入。
     path: '/setup',
     name: 'setup',
     component: () => import('@/views/SetupView.vue'),

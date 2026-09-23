@@ -1,6 +1,6 @@
 //! 用户 repo（票 B2b-T1，ADR-0014）。
 //!
-//! 认证面：计数（setup wizard 空库判定）、创建、按名/按 id 读取。用户管理
+//! 认证面：持久初始化状态、首建事务、计数、创建、按名/按 id 读取。用户管理
 //! 面（票 B2b-T4）：全量列表、禁用/启用（禁用同事务级联删该用户全部
 //! session 与 PAT——同秒踢线）、密码覆写（管理员代办重置 / 自助改密的
 //! 落库点）。只禁用不物理删除，本 repo 不提供删除方法；历史操作人字段
@@ -8,6 +8,7 @@
 
 use sqlx::SqlitePool;
 
+use super::audit::{AuditEvent, AuditRepo};
 use super::{StoreError, is_unique_violation, now_ms};
 
 /// 用户行。
@@ -41,7 +42,69 @@ impl UserRepo {
         Self { pool }
     }
 
-    /// 用户数（setup wizard 的空库判定：0 = 允许创建首个全局 admin）。
+    /// Persistent setup state; it never reopens when users are disabled or removed.
+    pub async fn setup_needed(&self) -> Result<bool, StoreError> {
+        let initialized: i64 =
+            sqlx::query_scalar("SELECT initialized FROM instance_setup WHERE id = 1")
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(initialized == 0)
+    }
+
+    /// Claim setup, create the first administrator and record its audit event atomically.
+    /// The conditional update is the first statement in the transaction, so concurrent
+    /// requests serialize on SQLite's writer lock and only one can claim setup.
+    pub async fn create_first_admin(
+        &self,
+        username: &str,
+        password_hash: &str,
+    ) -> Result<Option<User>, StoreError> {
+        let now = now_ms();
+        let mut tx = self.pool.begin().await?;
+        let claimed = sqlx::query(
+            "UPDATE instance_setup SET initialized = 1 WHERE id = 1 AND initialized = 0",
+        )
+        .execute(&mut *tx)
+        .await?;
+        if claimed.rows_affected() == 0 {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+
+        let result = sqlx::query(
+            "INSERT INTO users (username, password_hash, is_admin, disabled, created_at, updated_at)
+             VALUES (?, ?, 1, 0, ?, ?)",
+        )
+        .bind(username)
+        .bind(password_hash)
+        .bind(now)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        let detail = serde_json::json!({ "username": username }).to_string();
+        AuditRepo::insert_on(
+            &mut tx,
+            now,
+            username,
+            AuditEvent::UserCreated,
+            None,
+            Some(&detail),
+        )
+        .await?;
+        tx.commit().await?;
+
+        Ok(Some(User {
+            id: result.last_insert_rowid(),
+            username: username.to_string(),
+            password_hash: password_hash.to_string(),
+            is_admin: true,
+            disabled: false,
+            created_at: now,
+            updated_at: now,
+        }))
+    }
+
+    /// 用户数（注册等现有路径使用；Setup 由独立状态判定）。
     pub async fn count(&self) -> Result<i64, StoreError> {
         let count = sqlx::query_scalar("SELECT COUNT(*) FROM users")
             .fetch_one(&self.pool)

@@ -310,6 +310,7 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
     // 改变）。
     let v1_public = Router::new()
         .route("/auth/setup", post(auth::setup))
+        .route("/auth/setup-status", get(auth::setup_status))
         .route("/auth/login", post(auth::login))
         .route("/auth/register", post(auth::register))
         // 注册码兑 token（票 #57）：Agent 凭注册码换长期 token，此刻没有

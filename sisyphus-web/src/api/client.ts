@@ -72,8 +72,9 @@ export const authApi = {
   me: () => http.get<MeResponse>('auth/me'),
 }
 
-/** 初始化引导（setup wizard）：空库时创建首个全局管理员（404 = 已完成）。 */
+/** 初始化引导：只读状态查询与首个全局管理员创建（404 = 已完成）。 */
 export const setupApi = {
+  status: () => http.get<{ setup_needed: boolean }>('auth/setup-status'),
   setup: (req: CredentialsRequest) =>
     http.post<MeResponse>('auth/setup', { json: req }),
 }

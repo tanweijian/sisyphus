@@ -4,10 +4,9 @@
 //   恢复（SPA 刷新/深链直接命中）；未认证访问受保护页重定向登录（带回跳
 //   参数），登录成功回跳原目标（LoginView 消费 `route.query.redirect`）。
 //   已登录访问 login/setup 直接回首页（认证面不留空屏）。
-// - 空库判定（ADR-0010 setup wizard 进入条件）：guest 访问受保护页 →
-//   经 `POST /auth/setup` 非法输入探测（空库 422 / 非空库 404）——用户
-//   表为空则先去 `/setup` 引导（不弹登录，避免「先建账号再登录」的两步），
-//   非空才去 `/login`。探测结果缓存；用户显式离开引导页后（dismiss）不再
+// - 初始化判定：guest 访问受保护页 → 经 `GET /auth/setup-status`
+//   读取持久状态；需要初始化时先去 `/setup` 引导，
+//   初始化已完成才去 `/login`。查询结果缓存；用户显式离开引导页后（dismiss）不再
 //   重定向。
 
 import type { NavigationGuardReturn, RouteLocationNormalized } from 'vue-router'
@@ -28,8 +27,8 @@ function isPublic(to: RouteLocationNormalized): boolean {
 
 /**
  * 会话守卫：导航到受保护页前确保认证态已判定；未登录重定向登录页，
- * 带 `redirect` 查询参数供登录成功回跳。空库（用户表为空）时未登录访问
- * 受保护页先去 `/setup` 引导（ADR-0010）——否则登录页无账号可登。
+ * 带 `redirect` 查询参数供登录成功回跳。未初始化时未登录访问
+ * 受保护页先去 `/setup` 引导——否则登录页无账号可登。
  */
 export const sessionGuard: GuardFn = async (to) => {
   const auth = useAuthStore()
@@ -44,6 +43,11 @@ export const sessionGuard: GuardFn = async (to) => {
     if (auth.isAuthed && (to.name === 'login' || to.name === 'setup')) {
       return { name: 'overview' }
     }
+    if (auth.status === 'guest' && (to.name === 'login' || to.name === 'setup')) {
+      const setupNeeded = await auth.isSetupNeeded()
+      if (to.name === 'login' && setupNeeded) return { name: 'setup' }
+      if (to.name === 'setup' && !setupNeeded) return { name: 'login' }
+    }
     return true
   }
 
@@ -53,8 +57,8 @@ export const sessionGuard: GuardFn = async (to) => {
     if (auth.status === 'unreachable') {
       return true
     }
-    // 空库判定（仅 guest）：用户表为空 → 先去 /setup 引导（ADR-0010）。
-    // 显式离开引导页（dismiss）或探测失败（非 404）时回落 /login。
+    // 持久状态判定（仅 guest）：需要初始化 → 先去 /setup 引导。
+    // 显式离开引导页（dismiss）或查询失败时回落 /login。
     if (await auth.isSetupNeeded()) {
       return { name: 'setup' }
     }

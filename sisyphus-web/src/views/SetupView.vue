@@ -3,8 +3,8 @@
 // 设计语言：全屏无侧栏、居中卡片、首屏品牌标识，首装体验达发布级）。
 //
 // 三步（管理员 -> 首个 Agent -> 首个项目）各自可跳过、均带 CLI 等价提示：
-// - 管理员步：`POST /auth/setup` 建首个全局管理员（仅用户表为空时可用；
-//   空库判定与进入条件由路由守卫经 `isSetupNeeded()` 探测）。提交成功即
+// - 管理员步：`POST /auth/setup` 建首个全局管理员（仅未初始化时可用；
+//   进入条件由路由守卫经 `isSetupNeeded()` 查询持久状态）。提交成功即
 //   自动登录（登录是独立一步——见 `api/auth.rs` setup handler 注释），
 //   步骤完成后进入 Agent 步。
 // - Agent 步：`POST /agents` 建首个 Agent 条目，响应含一次性注册码 +
@@ -110,10 +110,10 @@ function goTo(stepIndex: number): void {
   step.value = stepIndex
 }
 
-/** 管理员步：`POST /auth/setup` 建首个全局管理员（仅用户表为空时可用），
+/** 管理员步：`POST /auth/setup` 建首个全局管理员（仅未初始化时可用），
  *  再 `POST /auth/login` 换会话（setup 只建号不立会话——登录是独立一步，
  *  见 `api/auth.rs`）。422（输入校验）与 429 按统一错误形态就地展示；
- *  404（非空库）视为引导已完成，回落登录页。 */
+ *  404（已初始化）视为引导已完成，回落登录页。 */
 async function createAdmin(): Promise<void> {
   errorMessage.value = ''
   submitting.value = true

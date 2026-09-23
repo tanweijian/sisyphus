@@ -76,7 +76,7 @@ struct AdminArgs {
 /// `admin <子命令>` 的子命令集（当前仅 `create`）。
 #[derive(Subcommand, Debug)]
 enum AdminCommand {
-    /// 建立首个全局管理员。用户表非空则拒（实例已初始化）；密码经 stdin
+    /// 建立首个全局管理员。实例已初始化则拒；密码经 stdin
     /// 读取（`--password-stdin` 或交互 prompt），不走 argv 明文。
     Create {
         /// 管理员用户名（1-64 位字母/数字/`_`/`.`/`-`）。
@@ -423,7 +423,7 @@ async fn run_admin_create(args: &Args, admin: AdminArgs) {
                 "全局管理员 {} 已创建（is_admin={}）",
                 user.username, user.is_admin
             );
-            println!("引导完成：用户表非空，web setup wizard 不再进入。");
+            println!("引导完成：实例已初始化，web setup wizard 不再进入。");
             std::process::exit(0);
         }
         Err(e) => {

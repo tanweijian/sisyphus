@@ -69,6 +69,9 @@ async fn session_row(app: &TestApp, session_id: &str) -> SessionRowSnapshot {
 async fn setup_creates_first_admin_then_404s_forever() {
     let app = test_app().await;
 
+    let status = body_json(get(&app, "/api/v1/auth/setup-status").await).await;
+    assert_eq!(status, serde_json::json!({ "setup_needed": true }));
+
     let resp = post(&app, "/api/v1/auth/setup", SETUP_BODY).await;
     assert_eq!(resp.status(), StatusCode::CREATED, "空库首建应 201");
     let body = body_json(resp).await;
@@ -83,6 +86,8 @@ async fn setup_creates_first_admin_then_404s_forever() {
             .expect("直查哈希");
     assert!(hash.starts_with("$argon2id$"), "PHC 形态：{hash}");
     assert!(!hash.contains("admin-password-1"), "明文不得落库");
+    let status = body_json(get(&app, "/api/v1/auth/setup-status").await).await;
+    assert_eq!(status, serde_json::json!({ "setup_needed": false }));
 
     // 用户表非空后：对任何输入（含非法 JSON）一律 404，不借校验错误暴露状态。
     for body in [
@@ -94,6 +99,125 @@ async fn setup_creates_first_admin_then_404s_forever() {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND, "非空库应一律 404");
         assert_eq!(body_json(resp).await["code"], "NOT_FOUND");
     }
+}
+
+#[tokio::test]
+async fn setup_state_survives_restart_and_empty_users_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_app_at(dir.path()).await;
+    assert_eq!(
+        post(&app, "/api/v1/auth/setup", SETUP_BODY).await.status(),
+        StatusCode::CREATED
+    );
+    sqlx::query("UPDATE users SET disabled = 1")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        body_json(get(&app, "/api/v1/auth/setup-status").await).await["setup_needed"],
+        false
+    );
+    sqlx::query("DELETE FROM users")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    drop(app);
+
+    let restarted = test_app_at(dir.path()).await;
+    assert_eq!(
+        body_json(get(&restarted, "/api/v1/auth/setup-status").await).await["setup_needed"],
+        false
+    );
+    assert_eq!(
+        post(&restarted, "/api/v1/auth/setup", SETUP_BODY)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn existing_users_are_marked_initialized_by_migration() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_app_at(dir.path()).await;
+    sqlx::query("INSERT INTO users (username, password_hash, is_admin, disabled, created_at, updated_at) VALUES ('old', 'hash', 1, 0, 1, 1)")
+        .execute(&app.pool).await.unwrap();
+    // Model a pre-0032 database at the migration boundary.
+    sqlx::query("DROP TABLE instance_setup")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 32")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    drop(app);
+
+    let upgraded = test_app_at(dir.path()).await;
+    assert_eq!(
+        body_json(get(&upgraded, "/api/v1/auth/setup-status").await).await["setup_needed"],
+        false
+    );
+    assert_eq!(
+        post(&upgraded, "/api/v1/auth/setup", SETUP_BODY)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn concurrent_setup_creates_one_admin_and_one_audit_event() {
+    let app = test_app().await;
+    let (a, b) = tokio::join!(
+        post(&app, "/api/v1/auth/setup", SETUP_BODY),
+        post(
+            &app,
+            "/api/v1/auth/setup",
+            r#"{ "username": "second", "password": "second-password" }"#
+        )
+    );
+    let mut statuses = [a.status(), b.status()];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::CREATED, StatusCode::NOT_FOUND]);
+    let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    let events: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE event_type = 'user_created'")
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    assert_eq!((users, events), (1, 1));
+}
+
+#[tokio::test]
+async fn audit_failure_rolls_back_admin_and_setup_state() {
+    let app = test_app().await;
+    sqlx::query("CREATE TRIGGER reject_setup_audit BEFORE INSERT ON audit_log BEGIN SELECT RAISE(FAIL, 'audit unavailable'); END")
+        .execute(&app.pool).await.unwrap();
+    assert_eq!(
+        post(&app, "/api/v1/auth/setup", SETUP_BODY).await.status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(
+        body_json(get(&app, "/api/v1/auth/setup-status").await).await["setup_needed"],
+        true
+    );
+    let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(users, 0);
+    sqlx::query("DROP TRIGGER reject_setup_audit")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        post(&app, "/api/v1/auth/setup", SETUP_BODY).await.status(),
+        StatusCode::CREATED
+    );
 }
 
 /// setup 输入校验：密码最小 8 位、用户名非空（422 统一校验形态）。

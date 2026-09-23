@@ -1,7 +1,7 @@
 // 路由守卫行为测试（ADR-0014/0010，票 B4-T1 骨架 + B4-T2 空库判定）：
 // - 会话恢复锚点：状态未知时经 `/auth/me`（restore）恢复
 // - 未认证访问受保护页 → 登录页 + redirect 回跳参数
-// - 空库（用户表为空）→ 受保护页先去 /setup 引导（不弹登录）
+// - 未初始化 → 受保护页先去 /setup 引导（不弹登录）
 // - 已登录访问 login/setup → 回首页
 // - 公开路由放行、已认证访问受保护页放行
 // 只测外部行为（导航返回值），不经真实浏览器路由。
@@ -61,10 +61,10 @@ describe('sessionGuard', () => {
     const auth = useAuthStore()
     auth.status = 'guest'
     auth.user = null
-    // 非空库：`POST /auth/setup` 404 → 回落登录页。
+    // 已初始化：只读状态接口返回 false → 登录页。
     globalThis.fetch = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ code: 'NOT_FOUND', message: 'x' }), {
-        status: 404,
+      new Response(JSON.stringify({ setup_needed: false }), {
+        status: 200,
         headers: { 'Content-Type': 'application/json' },
       }),
     )
@@ -77,21 +77,16 @@ describe('sessionGuard', () => {
     })
   })
 
-  it('空库（POST /auth/setup 422 探测）→ 受保护页先去 /setup 引导', async () => {
+  it('新库（GET /auth/setup-status true）→ 受保护页先去 /setup 引导', async () => {
     const auth = useAuthStore()
     auth.status = 'guest'
     auth.user = null
-    // 用户表为空：`POST /auth/setup` 用非法输入探测回落 422（空库不建号）
-    // → 去 /setup。
+    // 持久状态需要引导 → 去 /setup。
     globalThis.fetch = vi.fn().mockResolvedValue(
       new Response(
-        JSON.stringify({
-          code: 'VALIDATION_FAILED',
-          message: 'x',
-          detail: { errors: [] },
-        }),
+        JSON.stringify({ setup_needed: true }),
         {
-          status: 422,
+          status: 200,
           headers: { 'Content-Type': 'application/json' },
         },
       ),
@@ -165,14 +160,32 @@ describe('sessionGuard', () => {
     expect(result).toBe(true)
   })
 
-  it('公开路由（login/setup/404）未登录时放行', async () => {
+  it('新库打开登录页进入 Setup，升级库打开 Setup 进入登录页', async () => {
     const auth = useAuthStore()
     auth.status = 'guest'
     auth.user = null
 
-    for (const name of ['login', 'setup', 'not-found']) {
-      const result = await sessionGuard(route({ name, meta: { public: true } }))
-      expect(result).toBe(true)
-    }
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ setup_needed: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }))
+    expect(await sessionGuard(route({ name: 'login', meta: { public: true } }))).toEqual({ name: 'setup' })
+    expect(await sessionGuard(route({ name: 'setup', meta: { public: true } }))).toBe(true)
+
+    auth.clear()
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ setup_needed: false }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }))
+    expect(await sessionGuard(route({ name: 'setup', meta: { public: true } }))).toEqual({ name: 'login' })
+    expect(await sessionGuard(route({ name: 'login', meta: { public: true } }))).toBe(true)
+  })
+
+  it('404 未登录时放行', async () => {
+    const auth = useAuthStore()
+    auth.status = 'guest'
+    auth.user = null
+
+    expect(await sessionGuard(route({ name: 'not-found', meta: { public: true } }))).toBe(true)
   })
 })
