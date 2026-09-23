@@ -15,6 +15,7 @@ declare module 'vue' {
     BuildLogView: typeof import('./src/components/BuildLogView.vue')['default']
     EnvListEditor: typeof import('./src/components/editor/EnvListEditor.vue')['default']
     JobFormPanel: typeof import('./src/components/editor/JobFormPanel.vue')['default']
+    MobileNavDrawer: typeof import('./src/components/shell/MobileNavDrawer.vue')['default']
     NConfigProvider: typeof import('naive-ui')['NConfigProvider']
     NDrawer: typeof import('naive-ui')['NDrawer']
     NDrawerContent: typeof import('naive-ui')['NDrawerContent']
@@ -29,5 +30,7 @@ declare module 'vue' {
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
     StatusBadge: typeof import('./src/components/StatusBadge.vue')['default']
+    UserCardButton: typeof import('./src/components/shell/UserCardButton.vue')['default']
+    UserMenu: typeof import('./src/components/shell/UserMenu.vue')['default']
   }
 }

@@ -16,23 +16,22 @@
 //   第一步建管理员后即登录，但向导仍未走完，中途不冒侧栏（票 #112「全屏无侧栏
 //   形态」首装体验）；404 对未登录走无壳，已登录则在壳内就地展示。
 
-import { computed, defineComponent, h, onBeforeUnmount, ref, watch } from 'vue'
+import {
+  computed,
+  defineComponent,
+  h,
+  markRaw,
+  onBeforeUnmount,
+  ref,
+  shallowRef,
+  watch,
+} from 'vue'
+import type { Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { NButton, NDropdown, NIcon, zhCN, enUS, dateZhCN, dateEnUS } from 'naive-ui'
-import type { DropdownOption } from 'naive-ui'
+import { NButton, NIcon, zhCN, enUS, dateZhCN, dateEnUS } from 'naive-ui'
 import {
-  LogOutOutline,
   Menu as MenuIcon,
-  LockClosed,
-  DocumentText,
-  CloudUpload,
-  People,
-  Language,
-  SunnyOutline,
-  MoonOutline,
-  CheckmarkOutline,
-  SettingsOutline,
   SpeedometerOutline,
   FolderOpenOutline,
   HardwareChipOutline,
@@ -44,8 +43,9 @@ import { currentLocale, setLocale } from '@/i18n'
 import { useAuthStore } from '@/stores/auth'
 import { useDarkMode } from '@/composables/useDarkMode'
 import { useBreakpoint } from '@/composables/useBreakpoint'
-import { applyUserMenuKey, buildUserMenuOptions } from '@/utils/userMenu'
+import { applyUserMenuKey } from '@/utils/userMenu'
 import { returnSourceQuery } from '@/utils/returnSource'
+import UserCardButton from '@/components/shell/UserCardButton.vue'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -55,7 +55,6 @@ const {
   isDark,
   theme,
   themeOverrides,
-  preference: themePref,
   setPreference: setThemePreference,
 } = useDarkMode()
 const { isNarrow } = useBreakpoint()
@@ -79,6 +78,13 @@ const pipelineCreateAvailable = ref(false)
 const avatarChar = computed(() => (username.value ? username.value.charAt(0).toUpperCase() : '?'))
 
 const drawerOpen = ref(false)
+const userMenuOpen = ref(false)
+const userMenuLoading = ref(false)
+const UserMenuComponent = shallowRef<Component>()
+const mobileDrawerLoading = ref(false)
+const MobileNavDrawerComponent = shallowRef<Component>()
+let userMenuLoad: Promise<void> | undefined
+let mobileDrawerLoad: Promise<void> | undefined
 
 // ===== 侧栏宽度拖拽（可调宽 + 持久化；窄屏抽屉不适用） =====
 
@@ -166,6 +172,7 @@ function onResizeDblClick(): void {
 onBeforeUnmount(() => {
   window.removeEventListener('pointermove', onResizePointerMove)
   window.removeEventListener('pointerup', onResizePointerUp)
+  document.removeEventListener('pointerdown', cancelPendingUserMenu)
   document.body.classList.remove('sidebar-resizing')
 })
 
@@ -211,6 +218,10 @@ const navItems: { key: NavKey; routeName: string; labelKey: string }[] = [
   { key: 'machines', routeName: 'machines', labelKey: 'nav.machines' },
   { key: 'artifacts', routeName: 'artifacts', labelKey: 'nav.artifacts' },
 ]
+const mobileNavItems = navItems.map((item) => ({
+  ...item,
+  icon: NAV_ICONS[item.key],
+}))
 
 /** 当前路由 → 高亮主项（项目资源归项目库；流水线/构建/编辑器归流水线）。 */
 const activeNav = computed<NavKey | ''>(() => {
@@ -243,49 +254,77 @@ function goNav(name: string): void {
   void router.push({ name })
 }
 
-// ===== 用户卡下拉（管理入口 + 语言/主题二级子菜单 + 登出，票 #104 裁定 G3/G4） =====
+// ===== 按使用场景加载的壳交互（票 #157） =====
 
-function renderDropdownIcon(icon: ReturnType<typeof import('vue').defineComponent>) {
-  return () => h(NIcon, { component: icon })
+function ensureUserMenu(): Promise<void> {
+  if (UserMenuComponent.value != null) return Promise.resolve()
+  if (userMenuLoad != null) return userMenuLoad
+
+  userMenuLoading.value = true
+  userMenuLoad = import('@/components/shell/UserMenu.vue')
+    .then((module) => {
+      UserMenuComponent.value = markRaw(module.default)
+    })
+    .catch(() => {
+      userMenuOpen.value = false
+    })
+    .finally(() => {
+      document.removeEventListener('pointerdown', cancelPendingUserMenu)
+      userMenuLoading.value = false
+      userMenuLoad = undefined
+    })
+  return userMenuLoad
 }
 
-/** userMenu.ts 纯函数的图标键 → naive-ui 图标渲染（映射单点在壳层）。 */
-const ICON_BY_KEY: Record<string, ReturnType<typeof import('vue').defineComponent>> = {
-  secrets: LockClosed,
-  audit: DocumentText,
-  upgrade: CloudUpload,
-  users: People,
-  language: Language,
-  sun: SunnyOutline,
-  moon: MoonOutline,
-  logout: LogOutOutline,
-  check: CheckmarkOutline,
+function cancelPendingUserMenu(event: PointerEvent): void {
+  const target = event.target
+  if (target instanceof Element && target.closest('[data-testid="sidebar-user"]') != null) {
+    return
+  }
+  userMenuOpen.value = false
 }
 
-const userMenuOptions = computed<DropdownOption[]>(() =>
-  buildUserMenuOptions(
-    {
-      isAdmin: isAdmin.value,
-      locale: locale.value,
-      themePreference: themePref.value,
-      labels: {
-        adminSecrets: t('routes.adminSecrets'),
-        adminAudit: t('routes.adminAudit'),
-        adminUpgrade: t('routes.adminUpgrade'),
-        adminUsers: t('routes.adminUsers'),
-        language: t('app.langLabel'),
-        theme: t('app.themeLabel'),
-        themeSystem: t('app.themeSystem'),
-        themeLight: t('app.themeLight'),
-        themeDark: t('app.themeDark'),
-        logout: t('auth.logout'),
-      },
-    },
-    (key) => {
-      const icon = ICON_BY_KEY[key]
-      return icon == null ? undefined : renderDropdownIcon(icon)
-    },
-  ),
+function toggleUserMenu(): void {
+  userMenuOpen.value = !userMenuOpen.value
+  if (!userMenuOpen.value) {
+    document.removeEventListener('pointerdown', cancelPendingUserMenu)
+    return
+  }
+  document.addEventListener('pointerdown', cancelPendingUserMenu)
+  void ensureUserMenu()
+}
+
+function ensureMobileDrawer(): Promise<void> {
+  if (MobileNavDrawerComponent.value != null) return Promise.resolve()
+  if (mobileDrawerLoad != null) return mobileDrawerLoad
+
+  mobileDrawerLoading.value = true
+  mobileDrawerLoad = import('@/components/shell/MobileNavDrawer.vue')
+    .then((module) => {
+      MobileNavDrawerComponent.value = markRaw(module.default)
+    })
+    .catch(() => {
+      drawerOpen.value = false
+    })
+    .finally(() => {
+      mobileDrawerLoading.value = false
+      mobileDrawerLoad = undefined
+    })
+  return mobileDrawerLoad
+}
+
+function openMobileDrawer(): void {
+  drawerOpen.value = true
+  void ensureMobileDrawer()
+}
+
+watch(
+  () => route.fullPath,
+  () => {
+    userMenuOpen.value = false
+    drawerOpen.value = false
+    document.removeEventListener('pointerdown', cancelPendingUserMenu)
+  },
 )
 
 function handleUserMenuSelect(key: string): void {
@@ -434,20 +473,23 @@ function setPipelineCreateAvailable(available: boolean): void {
               </button>
             </nav>
             <div class="sidebar-spacer" />
-            <n-dropdown
-              trigger="click"
-              :options="userMenuOptions"
+            <component
+              :is="UserMenuComponent"
+              v-if="UserMenuComponent"
+              v-model:show="userMenuOpen"
+              :is-admin="isAdmin"
+              :username="username"
+              :avatar-char="avatarChar"
               @select="handleUserMenuSelect"
-            >
-              <button type="button" class="sidebar-user" data-testid="sidebar-user">
-                <span class="user-avatar">{{ avatarChar }}</span>
-                <span class="user-meta">
-                  <span class="user-name">{{ username }}</span>
-                  <span class="user-role">{{ isAdmin ? t('userCard.roleAdmin') : t('userCard.roleMember') }}</span>
-                </span>
-                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" xmlns="http://www.w3.org/2000/svg" style="color:#A1A1A6"><path d="M2 3.5 L5 6.5 L8 3.5"/></svg>
-              </button>
-            </n-dropdown>
+            />
+            <UserCardButton
+              v-else
+              :is-admin="isAdmin"
+              :username="username"
+              :avatar-char="avatarChar"
+              :busy="userMenuLoading"
+              @click="toggleUserMenu"
+            />
             <!-- 拖拽调宽手柄（右缘；双击复位，←/→ 微调）。 -->
             <div
               class="sidebar-resizer"
@@ -466,7 +508,13 @@ function setPipelineCreateAvailable(available: boolean): void {
             <!-- 顶栏：窄屏汉堡 + 标题 + 搜索/主按钮/语言切换。 -->
             <header class="app-topbar">
               <div class="app-topbar-left">
-                <n-button v-if="isNarrow" quaternary size="small" @click="drawerOpen = true">
+                <n-button
+                  v-if="isNarrow"
+                  quaternary
+                  size="small"
+                  :loading="mobileDrawerLoading"
+                  @click="openMobileDrawer"
+                >
                   <template #icon>
                     <n-icon :component="MenuIcon" />
                   </template>
@@ -511,57 +559,19 @@ function setPipelineCreateAvailable(available: boolean): void {
               </div>
             </header>
 
-            <!-- 窄屏 NDrawer 抽屉导航（主题自适应侧栏同款 + 登出）。 -->
-            <n-drawer v-model:show="drawerOpen" :width="240" placement="left">
-              <n-drawer-content :title="t('app.name')" closable>
-                <nav class="sidebar-nav drawer-nav">
-                  <button
-                    v-for="item in navItems"
-                    :key="item.key"
-                    type="button"
-                    class="nav-item drawer-nav-item"
-                    :class="{ active: activeNav === item.key }"
-                    @click="goNav(item.routeName)"
-                  >
-                    <n-icon :component="NAV_ICONS[item.key]" :size="20" />
-                    <span>{{ t(item.labelKey) }}</span>
-                  </button>
-                </nav>
-                <div v-if="isAdmin" class="drawer-admin">
-                  <p class="nav-group-label">{{ t('userCard.adminMenu') }}</p>
-                  <button
-                    v-for="item in [
-                      { name: 'admin-secrets', labelKey: 'routes.adminSecrets' },
-                      { name: 'admin-audit', labelKey: 'routes.adminAudit' },
-                      { name: 'admin-upgrade', labelKey: 'routes.adminUpgrade' },
-                      { name: 'admin-users', labelKey: 'routes.adminUsers' },
-                    ]"
-                    :key="item.name"
-                    type="button"
-                    class="nav-item drawer-nav-item"
-                    @click="goNav(item.name)"
-                  >
-                    <span>{{ t(item.labelKey) }}</span>
-                  </button>
-                </div>
-                <div class="drawer-user">
-                  <span class="user-avatar">{{ avatarChar }}</span>
-                  <span class="user-meta">
-                    <span class="user-name drawer-user-name">{{ username }}</span>
-                    <span class="user-role drawer-user-role">{{ isAdmin ? t('userCard.roleAdmin') : t('userCard.roleMember') }}</span>
-                  </span>
-                  <!-- 偏好下拉（语言/主题/登出同桌面用户卡菜单，窄屏不丢入口）。 -->
-                  <n-dropdown trigger="click" :options="userMenuOptions" @select="handleUserMenuSelect">
-                    <button type="button" class="user-logout" data-testid="drawer-prefs" :aria-label="t('app.prefsMenu')">
-                      <n-icon :component="SettingsOutline" />
-                    </button>
-                  </n-dropdown>
-                  <button type="button" class="user-logout" data-testid="drawer-logout" @click="signOut">
-                    <n-icon :component="LogOutOutline" />
-                  </button>
-                </div>
-              </n-drawer-content>
-            </n-drawer>
+            <component
+              :is="MobileNavDrawerComponent"
+              v-if="MobileNavDrawerComponent"
+              v-model:show="drawerOpen"
+              :nav-items="mobileNavItems"
+              :active-nav="activeNav"
+              :is-admin="isAdmin"
+              :username="username"
+              :avatar-char="avatarChar"
+              @navigate="goNav"
+              @user-menu-select="handleUserMenuSelect"
+              @logout="signOut"
+            />
 
             <main class="app-main">
               <RouterView v-slot="{ Component }">
@@ -607,56 +617,4 @@ function setPipelineCreateAvailable(available: boolean): void {
   color: var(--sisy-color-text-secondary);
 }
 
-/* 抽屉内的导航/用户卡：深色样式在浅色抽屉里取中性变体。 */
-.drawer-nav {
-  padding: 0;
-}
-
-.drawer-nav-item {
-  color: var(--sisy-color-text);
-}
-
-.drawer-nav-item svg {
-  color: var(--sisy-color-primary);
-}
-
-.drawer-nav-item:hover,
-.drawer-nav-item.active {
-  background: var(--sisy-color-bg);
-}
-
-.drawer-admin {
-  margin-top: 8px;
-  border-top: 1px solid var(--sisy-color-border);
-}
-
-.drawer-user {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px solid var(--sisy-color-border);
-}
-
-.drawer-user .user-meta {
-  display: flex;
-}
-
-.drawer-user-name {
-  color: var(--sisy-color-text);
-}
-
-.drawer-user-role {
-  color: var(--sisy-color-text-secondary);
-}
-
-.drawer-user .user-logout {
-  color: var(--sisy-color-text-secondary);
-}
-
-.drawer-user .user-logout:hover {
-  color: var(--sisy-color-text);
-  background: var(--sisy-color-bg);
-}
 </style>

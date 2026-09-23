@@ -361,6 +361,13 @@ async function runAuthed(browser) {
     [...jsAssets].some((path) => path.includes('/assets/AppShell-') && path.endsWith('.js')),
     [...jsAssets].join(', '),
   )
+  ok(
+    'authenticated first paint defers optional shell interactions',
+    [...jsAssets].every((path) =>
+      !/\/assets\/(?:UserMenu|MobileNavDrawer)-[^/]+\.js$/.test(path),
+    ),
+    [...jsAssets].join(', '),
+  )
   await visit(page, '/pipelines', '流水线', 'pipelines')
   await visit(page, '/projects', '项目库', 'projects')
   await visit(page, '/projects/demo', 'demo', 'project-detail')
@@ -509,9 +516,53 @@ async function runAuthed(browser) {
     await page.locator('.n-dropdown-option').filter({ hasText: /^Language$/ }).first().hover()
     await page.locator('.n-dropdown-option').filter({ hasText: /^中文$/ }).first().click()
     await page.locator('.app-topbar-title', { hasText: '工作台' }).first().waitFor({ timeout: 5000 })
+    ok(
+      'desktop user menu chunk loads on first use',
+      [...jsAssets].some((path) =>
+        /\/assets\/UserMenu-[^/]+\.js$/.test(path),
+      ),
+      [...jsAssets].join(', '),
+    )
     ok('i18n zh→en→zh', true)
   } catch (err) {
     ok('i18n zh→en→zh', false, err.message)
+  }
+
+  // 窄屏抽屉只在点击汉堡后加载；加载后导航与账户操作入口仍完整。
+  try {
+    await page.setViewportSize({ width: 600, height: 900 })
+    await page.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' })
+    await page.locator('.app-topbar-title', { hasText: '工作台' }).first().waitFor({ timeout: 10000 })
+    ok(
+      'narrow first paint defers mobile drawer chunk',
+      [...jsAssets].every((path) =>
+        !/\/assets\/MobileNavDrawer-[^/]+\.js$/.test(path),
+      ),
+      [...jsAssets].join(', '),
+    )
+    await page.locator('.app-topbar-left button').click()
+    await page.locator('.n-drawer').waitFor({ timeout: 5000 })
+    await page.locator('.drawer-nav-item').filter({ hasText: /^项目库$/ }).click()
+    await page.locator('.app-topbar-title', { hasText: '项目库' }).first().waitFor({ timeout: 5000 })
+    ok(
+      'mobile drawer chunk loads on first use',
+      [...jsAssets].some((path) =>
+        /\/assets\/MobileNavDrawer-[^/]+\.js$/.test(path),
+      ),
+      [...jsAssets].join(', '),
+    )
+    await page.locator('.app-topbar-left button').click()
+    await page.locator('[data-testid="drawer-prefs"]').click()
+    await page.locator('.n-dropdown-option').filter({ hasText: /^主题$/ }).first().hover()
+    await page.locator('.n-dropdown-option').filter({ hasText: /^深色$/ }).first().click()
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark')
+    await page.keyboard.press('Escape')
+    await page.locator('[data-testid="drawer-logout"]').click()
+    await page.locator('input[name="username"]').waitFor({ timeout: 5000 })
+    await expectUrl(page, '/login', 'narrow drawer logout')
+    ok('narrow drawer navigation remains usable', true)
+  } catch (err) {
+    ok('narrow drawer navigation remains usable', false, err.message)
   }
 
   for (const e of errors) ok(`pageerror(authed): ${e.slice(0, 120)}`, false, e)
