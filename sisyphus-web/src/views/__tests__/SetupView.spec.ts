@@ -249,6 +249,11 @@ describe('SetupView Naive UI 迁移', () => {
     expect(wrapper.find('.setup-card').exists()).toBe(true)
   })
 
+  it('复用登录页认证背景', () => {
+    wrapper = mountSetup()
+    expect(wrapper.find('.setup-page.auth-page').exists()).toBe(true)
+  })
+
   it('使用 NSteps 步骤指示器', () => {
     wrapper = mountSetup()
     expect(wrapper.find('.setup-steps').exists()).toBe(true)

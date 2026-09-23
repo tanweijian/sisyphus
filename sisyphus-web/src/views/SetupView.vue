@@ -226,7 +226,7 @@ async function copyToClipboard(text: string): Promise<void> {
 </script>
 
 <template>
-  <div class="setup-page">
+  <div class="auth-page setup-page">
     <AuthCard class="setup-card">
       <p class="setup-intro">{{ t('setup.intro') }}</p>
 
