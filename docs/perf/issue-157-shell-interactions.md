@@ -39,10 +39,9 @@ provider、主题和日期 locale 从同步入口下沉到异步 `PublicShell`�
 | 二次优化后 | 143,408 B（140.05 KiB） | 35,983 B（35.14 KiB） | 47 | `UsersView` 177,632 B（173.47 KiB） |
 | 差值 | -157,490 B（-52.34%） | -43,426 B（-54.69%） | +31 | -123,266 B |
 
-`npm run build` 末尾执行 `scripts/check-entry-size.mjs`，入口原始大小超过
-250,000 B 时构建失败。二次优化将 Naive UI 内部模块拆成更多细粒度请求，因此
-认证首屏请求数增加；入口与最大 chunk 均实质下降，并非只增加 chunk 数量。
-二次优化后仍无 500 kB chunk warning。
+二次优化将 Naive UI 内部模块拆成更多细粒度请求，因此认证首屏请求数增加；
+入口与最大 chunk 均实质下降，并非只增加 chunk 数量。二次优化后仍无 500 kB
+chunk warning。
 
 ## 延迟加载边界
 
