@@ -455,7 +455,7 @@ function onScmTypeChange(v: ScmTypeDto): void {
             </div>
             <span v-else aria-hidden="true" />
             <span class="project-card-pipeline-count">
-              {{ t('projects.pipelineCount', { count: p.pipeline_count }) }}
+              {{ t('projects.pipelineCount', p.pipeline_count) }}
             </span>
           </div>
         </n-card>

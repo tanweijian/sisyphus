@@ -1,10 +1,44 @@
 import { fileURLToPath, URL } from 'node:url'
 
 import { defineConfig } from 'vitest/config'
+import type { Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import VueI18nPlugin from '@intlify/unplugin-vue-i18n/vite'
 import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
 import { NaiveUiResolver } from 'unplugin-vue-components/resolvers'
+
+const RUNTIME_MESSAGE_COMPILER_EXPORTS = new Set([
+  'COMPILE_ERROR_CODES_EXTEND_POINT',
+  'CompileErrorCodes',
+  'createCompileError',
+])
+
+function i18nRuntimeOnlyGuard(): Plugin {
+  return {
+    name: 'sisyphus-i18n-runtime-only-guard',
+    apply: 'build',
+    generateBundle(_options, bundle) {
+      for (const output of Object.values(bundle)) {
+        if (output.type !== 'chunk') continue
+
+        for (const [moduleId, moduleInfo] of Object.entries(output.modules)) {
+          const normalizedId = moduleId.replaceAll('\\', '/')
+          if (!normalizedId.includes('/@intlify/message-compiler/')) continue
+
+          const compilerExports = moduleInfo.renderedExports.filter(
+            (name) => !RUNTIME_MESSAGE_COMPILER_EXPORTS.has(name),
+          )
+          if (compilerExports.length > 0) {
+            this.error(
+              `Vue I18n 消息编译器进入生产包：${compilerExports.join(', ')}`,
+            )
+          }
+        }
+      }
+    },
+  }
+}
 
 // sisyphus-web 前端工程（ADR-0003/0020，票 B4-T1）。
 //
@@ -22,6 +56,14 @@ import { NaiveUiResolver } from 'unplugin-vue-components/resolvers'
 export default defineConfig({
   plugins: [
     vue(),
+    VueI18nPlugin({
+      include: [fileURLToPath(new URL('./src/i18n/locales/**', import.meta.url))],
+      runtimeOnly: true,
+      compositionOnly: true,
+      fullInstall: false,
+      dropMessageCompiler: true,
+    }),
+    i18nRuntimeOnlyGuard(),
     AutoImport({
       imports: [
         'vue',

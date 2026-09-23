@@ -48,7 +48,9 @@ rust-embed 内嵌该目录产物对外提供静态服务与 SPA fallback（relea
   与现状一致。handler/fixture 代码经动态 import + `import.meta.env.DEV`
   守卫不进生产产物；`public/mockServiceWorker.js` 会被原样复制进 `dist/`，
   但生产无 `setupWorker` 注册，纯惰性文件无行为。
-- `npm run build`：vue-tsc 类型 + vite 构建，产物进 `dist/`。
+- `npm run build`：vue-tsc 类型 + vite 构建，产物进 `dist/`。构建阶段预编译
+  zh/en catalog，并通过 Rollup 模块元数据守卫 Vue I18n 生产包只保留
+  runtime-only 能力；消息编译器导出重新进入 bundle 时构建直接失败。
 - `npm run preview`：预览构建产物。
 - `npm run api:check`：对账 Axum router、OpenAPI snapshot 与 MSW handler，
   逐条报告新增/缺失的 method/path；也会由全量 vitest 自动执行。
@@ -60,6 +62,17 @@ rust-embed 内嵌该目录产物对外提供静态服务与 SPA fallback（relea
   数据往返由 Rust `web_handshake.rs` 进程内 oneshot 兜底。本地跳过 chromium
   下载可用 `SMOKE_CHROMIUM_EXECUTABLE` 指向系统 Chrome/Edge。CI 在 `build`
   后 `npx playwright install --with-deps chromium` 再跑（见 `.github/workflows/ci.yml`）。
+
+### i18n chunk 体积基线
+
+票 #155 于 2026-09-23 使用同一 Node/Vite 环境执行 `npm run build`，并以
+Node `zlib.gzipSync` 统计 `dist/assets/i18n-vendor-*.js`：
+
+| 构建 | 原始大小 | gzip 大小 |
+| --- | ---: | ---: |
+| 消息运行时编译 | 56,032 bytes | 18,838 bytes |
+| 消息预编译 + runtime-only | 30,789 bytes | 11,538 bytes |
+| 减少 | 25,243 bytes（45.05%） | 7,300 bytes（38.75%） |
 
 ## 测试纪律
 

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
+import { NConfigProvider, dateEnUS, dateZhCN, enUS, zhCN } from 'naive-ui'
 
 import App from '@/AppShell.vue'
 import { i18n, setLocale } from '@/i18n'
@@ -531,6 +532,18 @@ describe('App 壳（语言/主题收进用户卡菜单，票 #104 裁定 G3/G4�
     expect(labels.some((s) => s?.includes('语言'))).toBe(true)
     expect(labels.some((s) => s?.includes('主题'))).toBe(true)
     expect(labels.some((s) => s?.includes('登出'))).toBe(true)
+  })
+
+  it('语言切换同步更新 Naive UI locale 与 date locale', async () => {
+    const provider = wrapper.findComponent(NConfigProvider)
+    expect(provider.props('locale')).toBe(zhCN)
+    expect(provider.props('dateLocale')).toBe(dateZhCN)
+
+    setLocale('en-US')
+    await wrapper.vm.$nextTick()
+
+    expect(provider.props('locale')).toBe(enUS)
+    expect(provider.props('dateLocale')).toBe(dateEnUS)
   })
 
   it('侧栏主题跟随用户偏好切换；浅色使用深色字标 Logo', async () => {
