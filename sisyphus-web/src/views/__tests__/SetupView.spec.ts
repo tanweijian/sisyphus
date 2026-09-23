@@ -18,6 +18,12 @@ function button(wrapper: VueWrapper, label: string) {
   return found
 }
 
+const setupPaths = {
+  data_dir: { value: '/data', source: 'environment', editable: false },
+  local_artifacts: { value: '/data/artifacts', source: 'environment', editable: false },
+  master_key_path: { value: '/keys/master.key', source: 'config_file', editable: false },
+}
+
 describe('first-run Setup', () => {
   let router: Router
   let wrapper: VueWrapper
@@ -49,7 +55,7 @@ describe('first-run Setup', () => {
   it('exchanges the token in a POST body, then creates the first admin and goes to login', async () => {
     fetchMock
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
-      .mockResolvedValueOnce(jsonResponse(200, { data_dir: '/data' }))
+      .mockResolvedValueOnce(jsonResponse(200, setupPaths))
       .mockResolvedValueOnce(jsonResponse(201, { username: 'owner', is_admin: true }))
 
     expect(wrapper.text()).toContain('验证部署者身份')
@@ -58,6 +64,13 @@ describe('first-run Setup', () => {
     await wrapper.get('input[name="setup-token"]').setValue('secret-setup-token')
     await button(wrapper, '验证 Token').trigger('click')
     await vi.waitFor(() => expect(wrapper.find('input[name="admin-username"]').exists()).toBe(true))
+    expect(wrapper.text()).toContain('/data/artifacts')
+    expect(wrapper.text()).toContain('/keys/master.key')
+    expect(wrapper.text()).toContain('环境变量')
+    expect(wrapper.text()).toContain('只读')
+    expect(wrapper.text()).toContain('重启 Server')
+    expect(wrapper.text()).not.toContain('注册 Agent')
+    expect(wrapper.text()).not.toContain('创建项目')
     const [verifyUrl, verifyInit] = fetchMock.mock.calls[0] as [string, RequestInit]
     expect(verifyUrl).toBe('/api/v1/auth/setup/verify')
     expect(JSON.parse(verifyInit.body as string)).toEqual({ token: 'secret-setup-token' })
@@ -78,7 +91,7 @@ describe('first-run Setup', () => {
     fetchMock
       .mockResolvedValueOnce(jsonResponse(401, { code: 'SETUP_TOKEN_INVALID', message: 'Token 无效' }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
-      .mockResolvedValueOnce(jsonResponse(200, { data_dir: '/data' }))
+      .mockResolvedValueOnce(jsonResponse(200, setupPaths))
     await wrapper.get('input[name="setup-token"]').setValue('wrong')
     await button(wrapper, '验证 Token').trigger('click')
     await vi.waitFor(() => expect(wrapper.get('[role="alert"]').text()).toContain('Token 无效'))
@@ -90,7 +103,7 @@ describe('first-run Setup', () => {
   it('returns to token entry when the short-lived Setup authorization expires', async () => {
     fetchMock
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
-      .mockResolvedValueOnce(jsonResponse(200, { data_dir: '/data' }))
+      .mockResolvedValueOnce(jsonResponse(200, setupPaths))
       .mockResolvedValueOnce(jsonResponse(401, { code: 'UNAUTHORIZED', message: 'expired' }))
     await wrapper.get('input[name="setup-token"]').setValue('token')
     await button(wrapper, '验证 Token').trigger('click')

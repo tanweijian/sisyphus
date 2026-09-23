@@ -73,10 +73,22 @@ export const authApi = {
 }
 
 /** 初始化引导：公开状态、Token 交换和受限的完成操作。 */
+export interface SetupPath {
+  value: string
+  source: 'cli' | 'environment' | 'config_file' | 'default'
+  editable: false
+}
+
+export interface SetupConfig {
+  data_dir: SetupPath
+  local_artifacts: SetupPath
+  master_key_path: SetupPath
+}
+
 export const setupApi = {
   status: () => http.get<{ setup_needed: boolean }>('auth/setup-status'),
   verify: (token: string) => http.post<void>('auth/setup/verify', { json: { token }, bearer: false }),
-  config: () => http.get<{ data_dir: string }>('auth/setup/config', { bearer: false }),
+  config: () => http.get<SetupConfig>('auth/setup/config', { bearer: false }),
   complete: (req: CredentialsRequest) =>
     http.post<MeResponse>('auth/setup/complete', { json: req, bearer: false }),
 }

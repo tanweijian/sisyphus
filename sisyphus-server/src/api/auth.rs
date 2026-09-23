@@ -228,15 +228,48 @@ pub async fn setup_config(
 ) -> Result<Json<SetupConfigResponse>, ApiError> {
     require_setup_grant(&state, &headers).await?;
     Ok(Json(SetupConfigResponse {
-        data_dir: state.data_dir.display().to_string(),
+        data_dir: SetupPathResponse::new(&state.data_dir, state.setup_data_dir_source),
+        local_artifacts: SetupPathResponse::new(
+            &state.data_dir.join(crate::config::ARTIFACTS_DIR),
+            state.setup_data_dir_source,
+        ),
+        master_key_path: SetupPathResponse::new(
+            &state.setup_master_key_path,
+            state.setup_master_key_source,
+        ),
     }))
 }
 
-/// Minimal first-run configuration view; storage tickets extend it.
+/// Active startup paths; all are display-only until Server restart.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SetupConfigResponse {
-    /// Active directory containing this instance's database and local files.
-    pub data_dir: String,
+    /// Directory containing the database and local instance files.
+    pub data_dir: SetupPathResponse,
+    /// Local artifact directory, including artifacts created before S3 use.
+    pub local_artifacts: SetupPathResponse,
+    /// Path of the active master-key file; never its contents.
+    pub master_key_path: SetupPathResponse,
+}
+
+/// A nonsecret effective startup path with provenance and editability.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SetupPathResponse {
+    /// Path used by this Server run.
+    pub value: String,
+    /// One of cli, environment, config_file, or default.
+    pub source: String,
+    /// Startup paths cannot be changed through Setup.
+    pub editable: bool,
+}
+
+impl SetupPathResponse {
+    fn new(path: &std::path::Path, source: crate::config::ConfigSource) -> Self {
+        Self {
+            value: path.display().to_string(),
+            source: source.as_str().to_string(),
+            editable: false,
+        }
+    }
 }
 
 /// Create the first Super Administrator and finish Setup atomically.

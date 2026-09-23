@@ -88,6 +88,42 @@ pub const ARTIFACTS_DIR: &str = "artifacts";
 pub const UPGRADE_PACKAGES_DIR: &str = "upgrade-packages";
 /// 数据目录内的迁移前备份子目录名（ADR-0010）。
 pub const BACKUPS_DIR: &str = "backups";
+
+/// Source of an effective startup setting shown during first-run Setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigSource {
+    /// Explicit command-line argument.
+    Cli,
+    /// Nonempty environment variable.
+    Environment,
+    /// Persisted config.toml value.
+    File,
+    /// Built-in default (which may be relative to the data directory).
+    Default,
+}
+
+impl ConfigSource {
+    /// Stable API identifier for this source.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cli => "cli",
+            Self::Environment => "environment",
+            Self::File => "config_file",
+            Self::Default => "default",
+        }
+    }
+}
+
+/// Resolve the data directory before opening config.toml or the database.
+pub fn resolve_data_dir(cli: Option<PathBuf>, env: Option<&str>) -> (PathBuf, ConfigSource) {
+    if let Some(path) = cli {
+        return (path, ConfigSource::Cli);
+    }
+    if let Some(path) = env.filter(|value| !value.trim().is_empty()) {
+        return (PathBuf::from(path), ConfigSource::Environment);
+    }
+    (PathBuf::from("./data"), ConfigSource::Default)
+}
 /// 数据目录内的静态资源本地覆盖子目录名（数据目录布局 ADR-0010；分层
 /// 资产 ADR-0005，票 B2a-T5）：放入与内嵌产物同名的文件即压过内嵌版本；
 /// 目录不存在即无覆盖。
@@ -116,6 +152,8 @@ pub enum LogArchiveBackend {
 pub struct Config {
     /// 单一数据落点（ADR-0010）。
     pub data_dir: PathBuf,
+    /// Source of the startup data directory; set by the CLI entry point.
+    pub data_dir_source: ConfigSource,
     /// REST API 监听地址。
     pub rest_addr: String,
     /// Agent gRPC 通道监听地址。
@@ -129,6 +167,8 @@ pub struct Config {
     /// 主密钥文件路径（ADR-0015：默认数据目录内 `master.key`，可经 config
     /// 改到独立卷；首启自动生成、已有文件不重生成，票 B2b-T6）。
     pub master_key_path: PathBuf,
+    /// Source of the configured master-key path (the default is data-dir relative).
+    pub master_key_source: ConfigSource,
     /// orphan 宽限分钟（ADR-0008：Agent 离线后运行中任务 unknown 的宽限；
     /// 默认 10 分钟）。
     pub orphan_grace_minutes: i64,
@@ -632,6 +672,15 @@ pub fn merge(
     // 主密钥文件路径：CLI > env > 文件 > 默认（数据目录内 master.key）。
     // CLI/env 层是文本，相对路径一律按相对数据目录解析（与文件层同为
     // 配置语义，覆盖层不引入第二套相对基准）。
+    let master_key_source = if cli.master_key_path.is_some() {
+        ConfigSource::Cli
+    } else if env.master_key_path.is_some() {
+        ConfigSource::Environment
+    } else if file.auth.master_key_path.is_some() {
+        ConfigSource::File
+    } else {
+        ConfigSource::Default
+    };
     let master_key_path = match pick(&cli.master_key_path, &env.master_key_path, None) {
         Some(path) => resolve_master_key_path(&data_dir, &path),
         None => match &file.auth.master_key_path {
@@ -719,12 +768,14 @@ pub fn merge(
 
     Ok(Config {
         data_dir,
+        data_dir_source: ConfigSource::Default,
         rest_addr,
         grpc_addr,
         log_level,
         log_format,
         registration_enabled,
         master_key_path,
+        master_key_source,
         orphan_grace_minutes,
         poll_interval_minutes,
         retention_days,
@@ -997,6 +1048,60 @@ fn normalize_s3_prefix(raw: &str) -> Result<String, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_dir_precedence_distinguishes_explicit_cli_from_default() {
+        assert_eq!(
+            resolve_data_dir(None, Some("/srv/sisyphus")),
+            (PathBuf::from("/srv/sisyphus"), ConfigSource::Environment)
+        );
+        assert_eq!(
+            resolve_data_dir(Some(PathBuf::from("/opt/instance")), Some("/srv/sisyphus")),
+            (PathBuf::from("/opt/instance"), ConfigSource::Cli)
+        );
+        assert_eq!(
+            resolve_data_dir(None, Some("  ")),
+            (PathBuf::from("./data"), ConfigSource::Default)
+        );
+    }
+
+    #[test]
+    fn master_key_source_follows_precedence_without_persisting_environment() {
+        let dir = tempfile::tempdir().expect("data dir");
+        let config_path = dir.path().join(CONFIG_FILE_NAME);
+        std::fs::write(&config_path, "[auth]\nmaster_key_path = 'file.key'\n")
+            .expect("write config");
+
+        let file_config = Config::load(
+            dir.path().to_path_buf(),
+            Overrides::default(),
+            Overrides::default(),
+        )
+        .expect("file value");
+        assert_eq!(file_config.master_key_source, ConfigSource::File);
+        assert_eq!(file_config.master_key_path, dir.path().join("file.key"));
+
+        let env = Overrides {
+            master_key_path: Some("env.key".into()),
+            ..Overrides::default()
+        };
+        let config = Config::load(dir.path().to_path_buf(), Overrides::default(), env.clone())
+            .expect("environment override");
+        assert_eq!(config.master_key_source, ConfigSource::Environment);
+        assert_eq!(config.master_key_path, dir.path().join("env.key"));
+
+        let cli = Overrides {
+            master_key_path: Some("cli.key".into()),
+            ..Overrides::default()
+        };
+        let config = Config::load(dir.path().to_path_buf(), cli, env).expect("CLI override");
+        assert_eq!(config.master_key_source, ConfigSource::Cli);
+        assert_eq!(config.master_key_path, dir.path().join("cli.key"));
+        assert_eq!(
+            std::fs::read_to_string(config_path).expect("read config"),
+            "[auth]\nmaster_key_path = 'file.key'\n"
+        );
+    }
 
     #[test]
     fn merge_returns_defaults_when_no_layer_overrides() {

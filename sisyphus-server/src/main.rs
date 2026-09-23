@@ -8,16 +8,16 @@ use std::sync::Arc;
 
 use clap::Parser;
 
-use sisyphus_server::config::{Config, LogFormat, Overrides};
+use sisyphus_server::config::{Config, LogFormat, Overrides, resolve_data_dir};
 use sisyphus_server::{api, grpc, sched, store};
 
 /// sisyphus Server
 #[derive(Parser, Debug)]
 #[command(name = "sisyphus-server", version, about)]
 struct Args {
-    /// 单一数据落点（默认 ./data，内含数据库、artifacts/、backups/）
-    #[arg(long, default_value = "./data")]
-    data_dir: PathBuf,
+    /// 单一数据落点（显式 CLI 优先于 SISYPHUS_DATA_DIR，默认 ./data）
+    #[arg(long)]
+    data_dir: Option<PathBuf>,
     /// REST API 监听地址（CLI 覆盖层，默认 0.0.0.0:8080）
     #[arg(long)]
     rest_addr: Option<String>,
@@ -82,13 +82,17 @@ impl From<&Args> for Overrides {
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
-
-    let config = match Config::load(
+    let env = Overrides::from_env();
+    let (data_dir, data_dir_source) = resolve_data_dir(
         args.data_dir.clone(),
-        Overrides::from(&args),
-        Overrides::from_env(),
-    ) {
-        Ok(config) => config,
+        std::env::var("SISYPHUS_DATA_DIR").ok().as_deref(),
+    );
+
+    let config = match Config::load(data_dir, Overrides::from(&args), env) {
+        Ok(mut config) => {
+            config.data_dir_source = data_dir_source;
+            config
+        }
         Err(e) => {
             eprintln!("配置加载失败：{e}");
             std::process::exit(2);
@@ -131,7 +135,9 @@ async fn main() {
     )
     .await
     {
-        Ok(state) => state.with_artifact_transfer_limits(config.artifact_transfer_limits),
+        Ok(state) => state
+            .with_artifact_transfer_limits(config.artifact_transfer_limits)
+            .with_setup_paths(&config),
         Err(e) => {
             tracing::error!(error = %e, "组合根装配失败（日志读池）");
             std::process::exit(2);
@@ -325,5 +331,19 @@ fn init_tracing(config: &Config) {
                 .with_env_filter(filter)
                 .init();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn omitted_cli_data_dir_leaves_environment_eligible() {
+        let omitted = Args::try_parse_from(["sisyphus-server"]).expect("default arguments");
+        assert_eq!(omitted.data_dir, None);
+        let explicit = Args::try_parse_from(["sisyphus-server", "--data-dir", "/custom"])
+            .expect("explicit data dir");
+        assert_eq!(explicit.data_dir, Some(PathBuf::from("/custom")));
     }
 }

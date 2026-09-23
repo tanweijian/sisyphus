@@ -103,6 +103,12 @@ pub struct AppState {
     pub pool: SqlitePool,
     /// Effective data directory, available to the Setup configuration view.
     pub data_dir: PathBuf,
+    /// Effective startup paths and their origins for the authorized Setup view.
+    pub setup_data_dir_source: crate::config::ConfigSource,
+    /// Effective path used to create or load the instance master key.
+    pub setup_master_key_path: PathBuf,
+    /// Source of the configured master-key path.
+    pub setup_master_key_source: crate::config::ConfigSource,
     /// 项目元数据 repo。
     pub projects: ProjectRepo,
     /// pipeline 定义 repo。
@@ -224,6 +230,9 @@ impl AppState {
         Ok(Self {
             pool: pool.clone(),
             data_dir: data_dir.clone(),
+            setup_data_dir_source: crate::config::ConfigSource::Default,
+            setup_master_key_path: data_dir.join(crate::config::MASTER_KEY_FILE_NAME),
+            setup_master_key_source: crate::config::ConfigSource::Default,
             projects: ProjectRepo::new(pool.clone()),
             pipelines: PipelineRepo::new(pool.clone()),
             users: UserRepo::new(pool.clone()),
@@ -280,6 +289,14 @@ impl AppState {
     /// 配置层已确保 s3 仅在 S3 客户端存在时选择。
     pub fn with_log_archive_backend(mut self, backend: LogArchiveBackend) -> Self {
         self.log_archive_backend = backend;
+        self
+    }
+
+    /// Keep the Setup read model aligned with the configuration used at startup.
+    pub fn with_setup_paths(mut self, config: &crate::config::Config) -> Self {
+        self.setup_data_dir_source = config.data_dir_source;
+        self.setup_master_key_path = config.master_key_path.clone();
+        self.setup_master_key_source = config.master_key_source;
         self
     }
 

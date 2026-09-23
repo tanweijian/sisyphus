@@ -74,10 +74,19 @@ async fn setup_token_is_private_and_grant_gates_every_setup_read_and_write() {
     )
     .await;
     assert_eq!(config.status(), StatusCode::OK);
+    let paths = body_json(config).await;
     assert_eq!(
-        body_json(config).await["data_dir"],
+        paths["data_dir"]["value"],
         app.state.data_dir.display().to_string()
     );
+    assert_eq!(paths["data_dir"]["source"], "default");
+    assert_eq!(paths["data_dir"]["editable"], false);
+    assert_eq!(
+        paths["local_artifacts"]["value"],
+        app.state.data_dir.join("artifacts").display().to_string()
+    );
+    assert_eq!(paths["master_key_path"]["source"], "default");
+    assert_eq!(paths["master_key_path"]["editable"], false);
     let cross_site = custom_req(
         &app,
         "POST",
@@ -127,6 +136,63 @@ async fn setup_token_is_private_and_grant_gates_every_setup_read_and_write() {
         .status(),
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn setup_describes_effective_environment_paths_without_persisting_them() {
+    use sisyphus_server::api::AppState;
+    use sisyphus_server::config::{Config, ConfigSource, Overrides, resolve_data_dir};
+
+    let original = test_app().await;
+    let data_dir_text = original.state.data_dir.display().to_string();
+    let (data_dir, source) = resolve_data_dir(None, Some(&data_dir_text));
+    assert_eq!(source, ConfigSource::Environment);
+    let mut config = Config::load(
+        data_dir.clone(),
+        Overrides::default(),
+        Overrides {
+            master_key_path: Some("keys/from-env.key".into()),
+            ..Overrides::default()
+        },
+    )
+    .expect("load with environment override");
+    config.data_dir_source = source;
+    let master_key = sisyphus_server::secrets::ensure_master_key(&config.master_key_path)
+        .expect("active master key");
+    let state = AppState::new(
+        original.pool.clone(),
+        data_dir.clone(),
+        config.registration_enabled,
+        master_key,
+        config.poll_interval_minutes,
+        config.retention_days,
+        config.metrics_auth,
+    )
+    .await
+    .expect("state")
+    .with_setup_paths(&config);
+    let app = common::test_app_from_state(state, &data_dir);
+    let cookie = setup_cookie(&app).await;
+    let response = req_with_cookie(
+        &app,
+        "GET",
+        "/api/v1/auth/setup/config",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    let paths = body_json(response).await;
+    assert_eq!(paths["data_dir"]["value"], data_dir_text);
+    assert_eq!(paths["data_dir"]["source"], "environment");
+    assert_eq!(paths["local_artifacts"]["source"], "environment");
+    assert_eq!(
+        paths["master_key_path"]["value"],
+        config.master_key_path.display().to_string()
+    );
+    assert_eq!(paths["master_key_path"]["source"], "environment");
+    assert_eq!(paths["master_key_path"]["editable"], false);
+    let persisted = std::fs::read_to_string(data_dir.join("config.toml")).expect("config file");
+    assert!(!persisted.contains("from-env.key"));
 }
 
 #[tokio::test]

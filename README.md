@@ -24,6 +24,8 @@ cargo build --workspace
 
 首次启动自动生成 `config.toml` 与 `master.key`，并前向迁移数据库。全新实例会在 Server 的专用启动输出中显示一次 Setup Token。打开 http://localhost:8080，在 Web 输入该 Token，然后创建自选用户名和密码的首位超级管理员。重启前未完成初始化时，旧 Token 失效，以本次启动输出为准；完成后进入登录页。
 
+省略 `--data-dir` 时，Server 先读取非空的 `SISYPHUS_DATA_DIR`，否则使用当前工作目录下的 `./data`；显式 `--data-dir` 始终优先。Setup 验证 Token 后会显示本次启动生效的数据目录、本地产物目录和主密钥路径及来源。这些启动路径在 Web 中只读；修改参数、环境变量或 `config.toml` 中的主密钥路径后需重启 Server。环境变量不会写入 `config.toml`。Agent 和项目在登录后的管理页面创建。
+
 ### 接入一台构建机（Agent）
 
 在 Web UI「构建机」页建条目并签发一次性注册码，在构建机上运行：
@@ -64,6 +66,8 @@ docker logs sisyphus-server  # 从启动输出读取 Setup Token
 ```
 
 随后打开 Web Setup 输入 Token 并创建首位超级管理员。
+
+镜像默认设置 `SISYPHUS_DATA_DIR=/data`，所以挂载 `/data` 即可持久化；可通过 `-e SISYPHUS_DATA_DIR=/other -v ./data:/other` 覆盖。显式传入 `--data-dir` 时仍由 CLI 优先。更改容器数据目录前应先停止 Server，并同步调整卷挂载；Setup 不会迁移已有 SQLite 或本地产物。
 
 官方镜像 `ghcr.io/godreach/sisyphus-server:latest` 为 linux/amd64 + arm64 多架构 manifest（由 release 工作流在各平台原生构建）；本地 `docker build` 产单架构镜像。需要远端 Agent 经 gRPC 接入时，覆盖 `SISYPHUS_GRPC_ADDR=0.0.0.0:50051` 并发布 50051 端口——完整示例见 [examples/docker-compose.yml](examples/docker-compose.yml)。
 

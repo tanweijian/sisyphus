@@ -5,7 +5,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { NAlert, NButton, NForm, NFormItem, NInput } from 'naive-ui'
 import AuthCard from '@/components/base/AuthCard.vue'
-import { setupApi } from '@/api/client'
+import { setupApi, type SetupConfig, type SetupPath } from '@/api/client'
 import { ApiError } from '@/api/http'
 import { describeSubmitError } from '@/api/errors'
 import { useAuthStore } from '@/stores/auth'
@@ -17,6 +17,8 @@ const token = ref('')
 const username = ref('admin')
 const password = ref('')
 const verified = ref(false)
+const setupConfig = ref<SetupConfig | null>(null)
+const pathKeys = ['data_dir', 'local_artifacts', 'master_key_path'] as const
 const submitting = ref(false)
 const errorMessage = ref('')
 
@@ -26,7 +28,7 @@ async function verifyToken(): Promise<void> {
   try {
     await setupApi.verify(token.value.trim())
     token.value = ''
-    await setupApi.config()
+    setupConfig.value = await setupApi.config()
     verified.value = true
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) {
@@ -38,6 +40,10 @@ async function verifyToken(): Promise<void> {
   } finally {
     submitting.value = false
   }
+}
+
+function sourceLabel(path: SetupPath): string {
+  return t(`setup.sources.${path.source}`)
 }
 
 async function completeSetup(): Promise<void> {
@@ -91,6 +97,20 @@ async function completeSetup(): Promise<void> {
       </section>
 
       <section v-else class="setup-step">
+        <div v-if="setupConfig" class="setup-storage">
+          <h2 class="setup-step-title">{{ t('setup.storageTitle') }}</h2>
+          <p class="setup-desc">{{ t('setup.storageDesc') }}</p>
+          <dl class="setup-paths">
+            <div v-for="key in pathKeys" :key="key">
+              <dt>{{ t(`setup.paths.${key}`) }}</dt>
+              <dd>
+                <code>{{ setupConfig[key].value }}</code>
+                <span>{{ sourceLabel(setupConfig[key]) }} · {{ t('setup.readOnly') }}</span>
+              </dd>
+            </div>
+          </dl>
+          <p class="setup-desc">{{ t('setup.changePaths') }}</p>
+        </div>
         <h2 class="setup-step-title">{{ t('setup.step1Title') }}</h2>
         <p class="setup-desc">{{ t('setup.step1Desc') }}</p>
         <n-form label-placement="top" class="setup-form">
@@ -138,5 +158,35 @@ async function completeSetup(): Promise<void> {
 }
 .setup-form {
   margin: 0;
+}
+.setup-storage {
+  display: grid;
+  gap: 8px;
+}
+.setup-paths {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+}
+.setup-paths > div {
+  min-width: 0;
+}
+.setup-paths dt {
+  font-size: 12px;
+  color: var(--sisy-color-text-secondary);
+}
+.setup-paths dd {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin: 2px 0 0;
+  font-size: 12px;
+}
+.setup-paths code {
+  overflow-wrap: anywhere;
+}
+.setup-paths span {
+  color: var(--sisy-color-text-secondary);
 }
 </style>

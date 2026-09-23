@@ -9905,14 +9905,47 @@
       },
       "SetupConfigResponse": {
         "type": "object",
-        "description": "Minimal first-run configuration view; storage tickets extend it.",
+        "description": "Active startup paths; all are display-only until Server restart.",
         "required": [
-          "data_dir"
+          "data_dir",
+          "local_artifacts",
+          "master_key_path"
         ],
         "properties": {
           "data_dir": {
+            "$ref": "#/components/schemas/SetupPathResponse",
+            "description": "Directory containing the database and local instance files."
+          },
+          "local_artifacts": {
+            "$ref": "#/components/schemas/SetupPathResponse",
+            "description": "Local artifact directory, including artifacts created before S3 use."
+          },
+          "master_key_path": {
+            "$ref": "#/components/schemas/SetupPathResponse",
+            "description": "Path of the active master-key file; never its contents."
+          }
+        }
+      },
+      "SetupPathResponse": {
+        "type": "object",
+        "description": "A nonsecret effective startup path with provenance and editability.",
+        "required": [
+          "value",
+          "source",
+          "editable"
+        ],
+        "properties": {
+          "editable": {
+            "type": "boolean",
+            "description": "Startup paths cannot be changed through Setup."
+          },
+          "source": {
             "type": "string",
-            "description": "Active directory containing this instance's database and local files."
+            "description": "One of cli, environment, config_file, or default."
+          },
+          "value": {
+            "type": "string",
+            "description": "Path used by this Server run."
           }
         }
       },

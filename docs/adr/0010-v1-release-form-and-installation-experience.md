@@ -26,7 +26,7 @@
 
 ### 数据与配置布局
 
-- 单一 `--data-dir`（默认 `./data`，Docker 固定 `/data`），内含 `sisyphus.db`、`artifacts/`。
+- 单一数据目录（默认 `./data`；官方 Docker 镜像以 `SISYPHUS_DATA_DIR=/data` 提供容器默认值），内含 `sisyphus.db`、`artifacts/`。显式 `--data-dir` 优先于非空的 `SISYPHUS_DATA_DIR`；两者都没有时用 `./data`。
 - 首次启动生成带注释的 `config.toml` 样例。
 - 优先级：**CLI flag > 环境变量（`SISYPHUS_` 前缀）> config.toml > 内置默认**。默认端口 8080。
 
@@ -34,6 +34,7 @@
 
 - 仅在**实例尚未初始化**时进入 Setup（初始化判定由 ADR-0029 修订）。部署者从 Server 专用启动输出获取本次启动的 Setup Token，经 Web 验证后创建首位超级管理员；此操作不可跳过。原三步可跳过引导与 Server `admin create` 初始化命令由 #161 废止。
 - Agent 注册与项目创建在登录后的常规管理页面进行；Agent 注册命令继续保留。
+- Token 授权后的 Setup 展示本次启动的数据目录、本地产物目录、主密钥路径及其配置来源。启动路径只读；部署者在启动前修改 CLI、环境变量或主密钥文件配置并重启，Web 不迁移已有数据，也不把环境变量写入 `config.toml`。
 - **注册码时效：一次性 + 24h 过期**，过期/用掉后管理员可在 UI 重新生成（实现细节归 #10）。
 
 ### Agent 首跑体验

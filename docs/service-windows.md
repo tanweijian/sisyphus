@@ -10,6 +10,7 @@
 - 数据目录默认 `./data`（相对 exe 工作目录）；建议显式 `--data-dir`
   指向独立目录（例 `C:\ProgramData\sisyphus`），内含 `sisyphus.db`、
   `artifacts/`、`master.key`，首启自动生成 `config.toml` + `master.key`。
+- 若不传 `--data-dir`，可用 `SISYPHUS_DATA_DIR` 设置数据目录；显式 CLI 参数优先。修改路径后需重启服务，Setup 只读显示当前生效位置，不会移动已有数据。
 - gRPC 默认 bind `127.0.0.1:50051`（loopback）——远端 Agent 需经环境变量
   `SISYPHUS_GRPC_ADDR=0.0.0.0:50051` 覆盖（见下）。
 

@@ -46,7 +46,7 @@ RUN apt-get update \
         git subversion ca-certificates tini wget \
     && rm -rf /var/lib/apt/lists/*
 
-# 非 root 用户（home 即数据目录 /data，--data-dir /data）。
+# 非 root 用户（home 即默认数据目录 /data）。
 RUN useradd --system --create-home --home-dir /data --shell /usr/sbin/nologin sisyphus
 
 COPY --from=builder /app/target/release/sisyphus-server /usr/local/bin/sisyphus-server
@@ -63,4 +63,5 @@ EXPOSE 8080 50051
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
     CMD wget --quiet --tries=1 --spider http://localhost:8080/healthz || exit 1
 
-ENTRYPOINT ["/usr/bin/tini", "--", "sisyphus-server", "--data-dir", "/data"]
+ENV SISYPHUS_DATA_DIR=/data
+ENTRYPOINT ["/usr/bin/tini", "--", "sisyphus-server"]

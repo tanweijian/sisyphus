@@ -34,6 +34,21 @@
     "tokenLabel": "Setup Token",
     "verifyToken": "Verify token",
     "authorizationExpired": "Setup access expired. Enter the token from this Server run again.",
+    "storageTitle": "Instance storage locations",
+    "storageDesc": "These locations are active for this Server run. Existing local artifacts remain in the local directory.",
+    "paths": {
+      "data_dir": "Data directory",
+      "local_artifacts": "Local artifacts directory",
+      "master_key_path": "Master key path"
+    },
+    "sources": {
+      "cli": "CLI argument",
+      "environment": "Environment variable",
+      "config_file": "config.toml",
+      "default": "Default"
+    },
+    "readOnly": "Read only",
+    "changePaths": "To change the data directory, set --data-dir or SISYPHUS_DATA_DIR before startup. Set the master key path with --master-key-path, SISYPHUS_MASTER_KEY_PATH, or config.toml. Restart Server after changing a startup path.",
     "step1Title": "Admin",
     "step1Desc": "Create the first Super Administrator. Sign in with your chosen username and password afterward.",
     "submitting": "Submitting…",

@@ -30,4 +30,4 @@ services:
       # /metrics 端点鉴权（默认开；仅可信内网可关，ADR-0019）：
       # SISYPHUS_METRICS_AUTH: "false"
     volumes:
-      - ./data:/data        # 数据目录（sisyphus.db + artifacts/ + master.key）
+      - ./data:/data        # 镜像默认 SISYPHUS_DATA_DIR=/data；改路径时同步修改环境变量和卷挂载

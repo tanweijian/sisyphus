@@ -34,6 +34,21 @@
     "tokenLabel": "Setup Token",
     "verifyToken": "验证 Token",
     "authorizationExpired": "Setup 授权已过期，请输入本次启动的 Token 重新验证。",
+    "storageTitle": "实例存储位置",
+    "storageDesc": "以下是 Server 本次启动时生效的位置。现有本地产物仍保留在本地目录。",
+    "paths": {
+      "data_dir": "数据目录",
+      "local_artifacts": "本地产物目录",
+      "master_key_path": "主密钥路径"
+    },
+    "sources": {
+      "cli": "命令行参数",
+      "environment": "环境变量",
+      "config_file": "config.toml",
+      "default": "默认值"
+    },
+    "readOnly": "只读",
+    "changePaths": "如需调整数据目录，请在启动前设置 --data-dir 或 SISYPHUS_DATA_DIR；主密钥路径可通过 --master-key-path、SISYPHUS_MASTER_KEY_PATH 或 config.toml 调整。修改启动路径后重启 Server 才会生效。",
     "step1Title": "管理员",
     "step1Desc": "创建首位超级管理员。完成后请使用所选用户名和密码登录。",
     "submitting": "提交中…",

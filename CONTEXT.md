@@ -170,7 +170,7 @@ Pipeline 完成时发出的消息（v1：邮件）。触发规则按 pipeline �
 
 ### 初始化引导（Setup Wizard）
 
-首次部署时，部署者从 Server 专用启动输出取得本次启动有效的 Setup Token，在 Web 验证后获得短时 Setup 授权，再创建自选用户名与密码的首位超级管理员。建号、审计和初始化标记在同一事务中完成。后续访问进入登录页；Agent 注册与项目创建属于日常管理操作。实例完成后不会因用户被禁用或移除而重开 Setup。
+首次部署时，部署者从 Server 专用启动输出取得本次启动有效的 Setup Token，在 Web 验证后获得短时 Setup 授权，确认只读的启动存储位置及来源，再创建自选用户名与密码的首位超级管理员。建号、审计和初始化标记在同一事务中完成。后续访问进入登录页；Agent 注册与项目创建属于日常管理操作。实例完成后不会因用户被禁用或移除而重开 Setup。
 
 ### 发布形态（Release Form）
 
@@ -186,7 +186,7 @@ Agent 的升级分发机制：管理员把 agent 发行包上传到 Server（仅
 
 ### 数据目录（Data Directory）
 
-Server 的本地数据落点（`--data-dir`，默认 `./data`，Docker 固定 `/data`），内含 SQLite 数据库及未启用对象存储时的本地文件；首次启动生成带注释的 config.toml。启用外部对象存储后，产物与日志归档的正文可位于该后端，数据目录仍保存元数据与配置。配置优先级：CLI flag > `SISYPHUS_` 前缀环境变量 > config.toml > 内置默认。
+Server 的本地数据落点（显式 `--data-dir` > 非空 `SISYPHUS_DATA_DIR` > 默认 `./data`；Docker 通过环境变量默认 `/data`），内含 SQLite 数据库及本地产物；首次启动生成带注释的 config.toml。启用外部对象存储后，产物与日志归档的正文可位于该后端，数据目录仍保存元数据、配置和既有本地产物。Setup 只读展示本次启动的数据目录、本地产物目录、主密钥路径及来源；变更启动路径需重启，不由 Web 搬迁。其他配置优先级：CLI flag > `SISYPHUS_` 前缀环境变量 > config.toml > 内置默认。
 
 ### 指标（Metrics）
 
