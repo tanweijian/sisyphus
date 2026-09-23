@@ -5,7 +5,7 @@ import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { NSelect } from 'naive-ui'
 import { http, HttpResponse } from 'msw'
 
-import App from '@/App.vue'
+import App from '@/AppShell.vue'
 import PipelinesView from '@/views/PipelinesView.vue'
 import ProjectDetailView from '@/views/ProjectDetailView.vue'
 import PipelineEditorView from '@/views/PipelineEditorView.vue'

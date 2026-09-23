@@ -285,11 +285,9 @@ function mockApi(authed) {
 // --- 预览服务器生命周期 --------------------------------------------------
 function startPreview() {
   return new Promise((resolve, reject) => {
-    // shell:true + 单字符串命令（非 args 数组）——跨平台经 shell 解析 `npx`，
-    // 规避「shell:true 配 args 数组」的参数不转义告警（DEP0190）。
-    const child = spawn('npx vite preview --port 4173 --strictPort', {
+    const viteBin = require('path').join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js')
+    const child = spawn(process.execPath, [viteBin, 'preview', '--port', '4173', '--strictPort'], {
       cwd: ROOT,
-      shell: true,
       stdio: 'ignore',
     })
     child.on('error', reject)
@@ -344,6 +342,11 @@ async function runAuthed(browser) {
   })
   const page = await context.newPage()
   const errors = []
+  const jsAssets = new Set()
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.pathname.endsWith('.js')) jsAssets.add(url.pathname)
+  })
   page.on('pageerror', (e) => errors.push(String(e)))
   await context.route('**/api/v1/**', mockApi(true))
 
@@ -353,11 +356,16 @@ async function runAuthed(browser) {
   // 顶栏标题回落应用名「sisyphus」，visit 的 h1/顶栏匹配只能证壳渲染、证不了
   // NotFoundView 内容，故单独断言 .not-found-page + 描述文案）。
   await visit(page, '/', '工作台', 'workbench')
+  ok(
+    'authenticated app shell chunk loads',
+    [...jsAssets].some((path) => path.includes('/assets/AppShell-') && path.endsWith('.js')),
+    [...jsAssets].join(', '),
+  )
   await visit(page, '/pipelines', '流水线', 'pipelines')
   await visit(page, '/projects', '项目库', 'projects')
   await visit(page, '/projects/demo', 'demo', 'project-detail')
   await visit(page, '/projects/demo/pipelines/release', 'release', 'pipeline-edit')
-  await visit(page, '/projects/demo/pipelines/release/builds', 'release', 'build-list')
+  await visit(page, '/projects/demo/pipelines/release/builds', '构建历史', 'build-list')
   await visit(
     page,
     '/projects/demo/pipelines/release/builds/1',
@@ -517,6 +525,11 @@ async function runGuest(browser) {
   })
   const page = await context.newPage()
   const errors = []
+  const jsAssets = new Set()
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.pathname.endsWith('.js')) jsAssets.add(url.pathname)
+  })
   page.on('pageerror', (e) => errors.push(String(e)))
   await context.route('**/api/v1/**', mockApi(false))
 
@@ -549,6 +562,15 @@ async function runGuest(browser) {
   } catch (err) {
     ok('login form renders', false, err.message)
   }
+
+  const protectedChunks = [...jsAssets].filter((path) =>
+    /\/assets\/(?:AppShell|OverviewView|PipelinesView|ProjectsView|ProjectWorkspaceView|AgentListView|AgentDetailView|ArtifactRepositoryView|BuildListView|BuildDetailView|PipelineEditorView|SecretsView|AuditView|AgentUpgradeView|UsersView)-[^/]+\.js$/.test(path),
+  )
+  ok(
+    'guest pages defer authenticated chunks',
+    protectedChunks.length === 0,
+    protectedChunks.join(', '),
+  )
 
   for (const e of errors) ok(`pageerror(guest): ${e.slice(0, 120)}`, false, e)
   await context.close()
