@@ -1602,6 +1602,9 @@ export function createHandlers(options: MockHandlerOptions) {
       const name = String(params.name)
       const body = (await request.json()) as { disabled?: boolean }
       const updated = db.patchUser(name, body.disabled === true)
+      if (updated === 'last_enabled_admin') {
+        return jsonError(412, 'PRECONDITION_FAILED', '不能禁用最后一位仍启用的全局管理员')
+      }
       if (updated == null) {
         return jsonError(404, 'NOT_FOUND', `用户不存在：${name}`)
       }

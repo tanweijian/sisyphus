@@ -128,10 +128,22 @@ export function createUser(username: string, password: string, isAdmin: boolean)
 }
 
 /** 禁用/启用（server PATCH 语义：禁用即踢线——session 与 PAT 同删）。返回
- *  null = 用户不存在。 */
-export function patchUser(name: string, disabled: boolean): UserResponse | null {
+ *  null = 用户不存在，`last_enabled_admin` = 不能禁用最后一位仍启用的
+ *  全局管理员。 */
+export function patchUser(
+  name: string,
+  disabled: boolean,
+): UserResponse | 'last_enabled_admin' | null {
   const user = USERS.find((u) => u.username === name)
   if (user == null) return null
+  if (
+    disabled &&
+    user.is_admin &&
+    !user.disabled &&
+    USERS.filter((candidate) => candidate.is_admin && !candidate.disabled).length === 1
+  ) {
+    return 'last_enabled_admin'
+  }
   user.disabled = disabled
   user.updated_at = Date.now()
   if (disabled) PATS.set(name, []) // 踢线：PAT 同秒全删（server 同事务级联）

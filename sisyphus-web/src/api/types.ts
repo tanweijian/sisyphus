@@ -1021,7 +1021,7 @@ export interface CreateUserRequest {
 }
 
 /** 禁用/启用请求体（后端 `PatchUserRequest`：仅 disabled——切换已有用户 admin 的
- *  端点尚未交付，见 UsersView 退化标注）。 */
+ *  端点尚未交付，见 UsersView 退化标注；最后一位仍启用的全局管理员禁用会返回 412）。 */
 export interface PatchUserRequest {
   /** 目标状态：true = 禁用（同秒删其全部 session 与 PAT），false = 启用。 */
   disabled: boolean

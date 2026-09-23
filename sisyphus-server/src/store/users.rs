@@ -203,21 +203,52 @@ impl UserRepo {
     /// 禁用 / 启用（票 B2b-T4，ADR-0014）：禁用在同一事务内级联删除该用户
     /// 全部 session 行与 PAT 行——旧 cookie 与旧令牌下一请求即 401，同秒
     /// 生效；启用只翻标志（禁用期凭据面已清空，用户以密码重新登录）。
-    /// 用户行本身永不删除（历史操作人字段不悬空）。目标不存在返回
-    /// `None`；幂等（重复禁用/启用同值无副作用差异）。
+    /// 用户行本身永不删除（历史操作人字段不悬空）。禁用最后一位仍启用的
+    /// 全局管理员返回 [`StoreError::PreconditionFailed`]；计数条件与状态更新
+    /// 在同一 UPDATE 中裁决，因此并发禁用不同管理员也不会把启用管理员数降为
+    /// 零。目标不存在返回 `None`；幂等（重复禁用/启用同值无副作用差异）。
     pub async fn set_disabled(&self, id: i64, disabled: bool) -> Result<Option<User>, StoreError> {
         let now = now_ms();
         let mut tx = self.pool.begin().await?;
-        let result = sqlx::query("UPDATE users SET disabled = ?, updated_at = ? WHERE id = ?")
-            .bind(disabled)
-            .bind(now)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+        let result = sqlx::query(
+            "UPDATE users
+             SET disabled = ?, updated_at = ?
+             WHERE id = ?
+               AND (
+                   ? = 0
+                   OR disabled = 1
+                   OR is_admin = 0
+                   OR (SELECT COUNT(*) FROM users WHERE is_admin = 1 AND disabled = 0) > 1
+               )",
+        )
+        .bind(disabled)
+        .bind(now)
+        .bind(id)
+        .bind(disabled)
+        .execute(&mut *tx)
+        .await?;
         if result.rows_affected() == 0 {
-            // 回滚而非 commit：空事务无写入差异，显式回滚语义更直白。
+            let target = sqlx::query_as::<_, (i64, String, String, i64, i64, i64, i64)>(
+                "SELECT id, username, password_hash, is_admin, disabled, created_at, updated_at
+                 FROM users WHERE id = ?",
+            )
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some(target) = target else {
+                // 回滚而非 commit：空事务无写入差异，显式回滚语义更直白。
+                tx.rollback().await?;
+                return Ok(None);
+            };
+            let target = User::from_row(target)?;
+            if disabled && target.is_admin && !target.disabled {
+                tx.rollback().await?;
+                return Err(StoreError::PreconditionFailed(
+                    "不能禁用最后一位仍启用的全局管理员".into(),
+                ));
+            }
             tx.rollback().await?;
-            return Ok(None);
+            return Ok(Some(target));
         }
         if disabled {
             sqlx::query("DELETE FROM sessions WHERE user_id = ?")
@@ -489,5 +520,43 @@ mod tests {
                 .expect("未知 id"),
             "未知 id 应返回 false"
         );
+    }
+
+    /// 两个并发禁用请求只能成功一个：最后一位启用全局管理员始终保留。
+    #[tokio::test]
+    async fn concurrent_admin_disables_preserve_one_enabled_admin() {
+        let (_dir, pool) = migrated_pool().await;
+        let repo = UserRepo::new(pool.clone());
+        let phc = crate::auth::hash_password("password1").await;
+        let first = repo.create("first", &phc, true).await.expect("管理员 1");
+        let second = repo.create("second", &phc, true).await.expect("管理员 2");
+
+        let first_repo = repo.clone();
+        let second_repo = repo.clone();
+        let (left, right) = tokio::join!(
+            first_repo.set_disabled(first.id, true),
+            second_repo.set_disabled(second.id, true),
+        );
+        let results = [left, right];
+        assert_eq!(
+            results.iter().filter(|result| result.is_ok()).count(),
+            1,
+            "并发禁用只能成功一个"
+        );
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| matches!(result, Err(StoreError::PreconditionFailed(_))))
+                .count(),
+            1,
+            "另一请求应明确返回前置条件失败"
+        );
+
+        let enabled: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE is_admin = 1 AND disabled = 0")
+                .fetch_one(&pool)
+                .await
+                .expect("统计启用管理员");
+        assert_eq!(enabled, 1, "至少保留一位启用管理员");
     }
 }

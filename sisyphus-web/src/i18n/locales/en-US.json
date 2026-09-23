@@ -667,6 +667,7 @@
     "creating": "Creating…",
     "created": "User created",
     "adminToggleUnavailable": "The endpoint to toggle an existing user's global-admin flag is not shipped yet — set it at creation time; for existing users it's shown as a read-only badge.",
+    "lastAdminHint": "Keep at least one enabled global admin; disabling the last one is rejected.",
     "role": "Role",
     "status": "Status",
     "actions": "Actions",

@@ -206,7 +206,8 @@ export const usersApi = {
   create: (req: CreateUserRequest) =>
     http.post<UserResponse>('users', { json: req }),
 
-  /** 禁用 / 启用（全局 admin；禁用同秒删其全部 session 与 PAT）。
+  /** 禁用 / 启用（全局 admin；禁用同秒删其全部 session 与 PAT；最后一位
+   * 仍启用的全局管理员会由服务端以 412 拒绝）。
    *  后端 `PatchUserRequest` 仅 disabled——切换已有用户 admin 的端点尚未交付。 */
   patch: (name: string, req: PatchUserRequest) =>
     http.patch<UserResponse>(`users/${encodeURIComponent(name)}`, { json: req }),

@@ -522,3 +522,63 @@ async fn user_management_validation_surface() {
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     assert_eq!(body_json(resp).await["code"], "NOT_FOUND");
 }
+
+/// 全局管理员安全边界：最后一位仍启用的管理员不可被禁用；已有另一位
+/// 启用管理员时，禁用其中一位正常生效。
+#[tokio::test]
+async fn last_enabled_global_admin_cannot_be_disabled() {
+    let app = test_app().await;
+    let admin = common::setup_and_login(&app).await;
+
+    let resp = req_with_cookie(
+        &app,
+        "PATCH",
+        "/api/v1/users/admin",
+        Some(r#"{ "disabled": true }"#.into()),
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::PRECONDITION_FAILED);
+    let body = body_json(resp).await;
+    assert_eq!(body["code"], "PRECONDITION_FAILED");
+    assert!(body["message"].as_str().is_some_and(|message| {
+        message.contains("最后一位") && message.contains("全局管理员")
+    }));
+
+    let resp = req_with_cookie(&app, "GET", "/api/v1/users", None, Some(&admin)).await;
+    let admin_row = body_json(resp)
+        .await
+        .as_array()
+        .expect("用户列表")
+        .iter()
+        .find(|user| user["username"] == "admin")
+        .cloned()
+        .expect("admin 用户行");
+    assert_eq!(admin_row["disabled"], false, "最后一位管理员仍应启用");
+
+    let deputy = create_user(&app, &admin, "deputy", USER_PASSWORD).await;
+    assert_eq!(deputy["is_admin"], false);
+    let resp = req_with_cookie(
+        &app,
+        "POST",
+        "/api/v1/users",
+        Some(
+            r#"{ "username": "deputy-admin", "password": "deputy-password-1", "is_admin": true }"#
+                .into(),
+        ),
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    let resp = req_with_cookie(
+        &app,
+        "PATCH",
+        "/api/v1/users/admin",
+        Some(r#"{ "disabled": true }"#.into()),
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(body_json(resp).await["disabled"], true);
+}

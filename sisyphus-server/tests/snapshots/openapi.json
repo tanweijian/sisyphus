@@ -6421,7 +6421,7 @@
         "tags": [
           "users"
         ],
-        "summary": "禁用 / 启用（全局 admin）。禁用同事务级联删除该用户全部 session 与\nPAT——旧 cookie 与旧令牌下一请求即 401；用户行永不删除，历史操作人\n字段不动。启用后以原密码重新登录。",
+        "summary": "禁用 / 启用（全局 admin）。禁用同事务级联删除该用户全部 session 与\nPAT——旧 cookie 与旧令牌下一请求即 401；用户行永不删除，历史操作人\n字段不动。最后一位仍启用的全局管理员不可禁用；启用后以原密码重新登录。",
         "operationId": "patch",
         "parameters": [
           {
@@ -6477,6 +6477,16 @@
           },
           "404": {
             "description": "用户不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "不能禁用最后一位仍启用的全局管理员",
             "content": {
               "application/json": {
                 "schema": {
@@ -9032,7 +9042,7 @@
       },
       "PatchUserRequest": {
         "type": "object",
-        "description": "禁用/启用请求体（全局 admin）。",
+        "description": "禁用/启用请求体（全局 admin）。最后一位仍启用的全局管理员不可禁用。",
         "required": [
           "disabled"
         ],

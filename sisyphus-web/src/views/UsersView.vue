@@ -154,8 +154,9 @@ async function createUser(): Promise<void> {
   }
 }
 
-/** 禁用/启用切换：`PATCH /users/{name}` { disabled }，禁用即踢线。失败 toast
- *  行内感知（只影响该行，不整页报错——与构建机开关同纪律）。 */
+/** 禁用/启用切换：`PATCH /users/{name}` { disabled }，禁用即踢线；服务端
+ *  拒绝禁用最后一位仍启用的全局管理员。失败 toast 行内感知（只影响该行，
+ *  不整页报错——与构建机开关同纪律）。 */
 async function toggleUserDisabled(user: UserResponse): Promise<void> {
   togglingUserName.value = user.username
   try {
@@ -293,6 +294,7 @@ async function revokeToken(id: number): Promise<void> {
         <!-- 切换已有用户全局 admin 标志的端点尚未交付（PATCH 仅 disabled）：
              建号时可设 is_admin，已有用户仅展示只读徽章——显式标注退化。 -->
         <p class="form-hint users-admin-hint">{{ t('users.adminToggleUnavailable') }}</p>
+        <p class="form-hint users-admin-hint">{{ t('users.lastAdminHint') }}</p>
 
         <div v-if="usersLoading && !usersError" class="card-skeleton">
           <n-skeleton text :repeat="3" height="44px" />

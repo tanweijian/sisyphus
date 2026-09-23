@@ -667,6 +667,7 @@
     "creating": "创建中…",
     "created": "用户已创建",
     "adminToggleUnavailable": "切换已有用户的全局管理员标志的端点尚未交付——建号时可设，已有用户仅展示只读标志。",
+    "lastAdminHint": "至少保留一位启用的全局管理员；禁用最后一位时请求会被拒绝。",
     "role": "角色",
     "status": "状态",
     "actions": "操作",

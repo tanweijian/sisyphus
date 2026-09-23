@@ -71,7 +71,7 @@ pub struct CreateUserRequest {
     pub is_admin: Option<bool>,
 }
 
-/// 禁用/启用请求体（全局 admin）。
+/// 禁用/启用请求体（全局 admin）。最后一位仍启用的全局管理员不可禁用。
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct PatchUserRequest {
     /// 目标状态：true = 禁用（同秒删其全部 session 与 PAT），false = 启用。
@@ -149,7 +149,7 @@ pub async fn create(
 
 /// 禁用 / 启用（全局 admin）。禁用同事务级联删除该用户全部 session 与
 /// PAT——旧 cookie 与旧令牌下一请求即 401；用户行永不删除，历史操作人
-/// 字段不动。启用后以原密码重新登录。
+/// 字段不动。最后一位仍启用的全局管理员不可禁用；启用后以原密码重新登录。
 #[utoipa::path(
     patch,
     path = "/api/v1/users/{name}",
@@ -161,6 +161,7 @@ pub async fn create(
         (status = 401, description = "未认证", body = ErrorBody),
         (status = 403, description = "非全局管理员", body = ErrorBody),
         (status = 404, description = "用户不存在", body = ErrorBody),
+        (status = 412, description = "不能禁用最后一位仍启用的全局管理员", body = ErrorBody),
         (status = 422, description = "请求体形态不符（缺 disabled 字段）", body = ErrorBody),
     )
 )]

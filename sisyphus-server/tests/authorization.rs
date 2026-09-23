@@ -168,6 +168,62 @@ async fn role_matrix_on_definition_endpoints() {
     assert_eq!(body_json(resp).await["operator"], "carol");
 }
 
+/// 用户管理变更后的权限集成：禁用一位全局 admin 后，另一位仍启用的全局
+/// admin 继续隐含全部项目 admin 权限。
+#[tokio::test]
+async fn remaining_global_admin_keeps_project_admin_after_peer_disabled() {
+    let app = common::test_app().await;
+    let admin = common::setup_and_login(&app).await;
+    create_project(&app, &admin, "demo").await;
+
+    let response = req_with_cookie(
+        &app,
+        "POST",
+        "/api/v1/users",
+        Some(
+            r#"{ "username": "deputy", "password": "deputy-password-1", "is_admin": true }"#.into(),
+        ),
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::CREATED,
+        "创建第二位全局 admin"
+    );
+
+    let response = common::post(
+        &app,
+        "/api/v1/auth/login",
+        r#"{ "username": "deputy", "password": "deputy-password-1" }"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK, "第二位 admin 登录");
+    let deputy = cookie_of(&response).expect("第二位 admin 会话");
+
+    let response = req_with_cookie(
+        &app,
+        "PATCH",
+        "/api/v1/users/admin",
+        Some(r#"{ "disabled": true }"#.into()),
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "另一位 admin 存在时允许禁用"
+    );
+
+    let response = put_definition(&app, &deputy, "demo").await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "仍启用的全局 admin 继续拥有隐含项目 admin 权限"
+    );
+    assert_eq!(body_json(response).await["operator"], "deputy");
+}
+
 /// 项目详情显式返回调用者的有效角色；全局 admin 无成员行也映射为 admin。
 /// 前端据此呈现动作，但写接口仍独立执行最终授权。
 #[tokio::test]
