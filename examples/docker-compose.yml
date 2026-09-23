@@ -9,9 +9,8 @@
 # 需经 SISYPHUS_GRPC_ADDR=0.0.0.0:50051 覆盖并发布端口（下方已注释示例）。
 # 仅 REST + 本地 Agent / 不经 gRPC 拉远端 Agent 的部署可保持 50051 不发布。
 #
-# 首个管理员用 admin create（headless，ADR-0010 / 票 #80）：
-#   docker compose run --rm -i server admin create --password-stdin admin <<< 'pw'
-# 再 `docker compose up -d` 常驻。
+# `docker compose up -d` 后从 `docker compose logs server` 读取本次启动的
+# Setup Token，在 Web 完成首位超级管理员创建。
 
 services:
   server:

@@ -62,17 +62,15 @@ async fn tracer_bullet_full_b2b_chain() {
     let app = common::test_app().await;
 
     // 1. 空库首启 → setup wizard 建全局 admin（user_created + 首登）。
-    let setup = common::post(
+    let setup = common::setup_complete(
         &app,
-        "/api/v1/auth/setup",
         r#"{ "username": "admin", "password": "admin-password-1" }"#,
     )
     .await;
     assert_eq!(setup.status(), StatusCode::CREATED, "setup 建首个 admin");
     // 用户表非空后 setup 不可达（404）。
-    let resp = common::post(
+    let resp = common::setup_complete(
         &app,
-        "/api/v1/auth/setup",
         r#"{ "username": "hacker", "password": "admin-password-1" }"#,
     )
     .await;

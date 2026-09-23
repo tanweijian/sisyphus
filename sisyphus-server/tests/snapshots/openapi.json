@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "sisyphus Server API",
-    "description": "自托管 CI 平台 Server REST API。业务端点均在 /api/v1/ 前缀下；B2b 起会话认证全局把关（未认证一律 401，放行面仅 login/setup/healthz 与静态资源，票 B2b-T1）。",
+    "description": "自托管 CI 平台 Server REST API。业务端点均在 /api/v1/ 前缀下；用户会话认证保护业务端点；首次 Setup 使用独立部署 Token 和短时授权。",
     "contact": {
       "name": "sisyphus contributors"
     },
@@ -2011,7 +2011,7 @@
         "tags": [
           "auth"
         ],
-        "summary": "自注册（票 B2b-T4，ADR-0014）：注册开关（config `[auth]\nregistration_enabled`，默认关）打开时自建**非管理员**账号；关闭时一律\n403（内网由全局 admin 建号）。空库时同样 403——首个账号必须经 setup\nwizard 成为全局 admin，否则自注册出普通用户后 setup 永久 404、实例\n再无管理员入口。成功响应不带会话（与 setup 同形：登录是独立一步）。",
+        "summary": "自注册（票 B2b-T4，ADR-0014）：注册开关（config `[auth]\nregistration_enabled`，默认关）打开时自建**非管理员**账号；关闭时一律\n403（内网由全局 admin 建号）。空库时同样 403——首个账号必须经 Token 验证\n后的 Setup 完成操作成为全局 admin，否则自注册出普通用户后 Setup 永久关闭、实例\n再无管理员入口。成功响应不带会话（与 setup 同形：登录是独立一步）。",
         "operationId": "register",
         "requestBody": {
           "content": {
@@ -2035,7 +2035,7 @@
             }
           },
           "403": {
-            "description": "注册开关未开启，或用户表为空（先走 setup wizard）",
+            "description": "注册开关未开启，或用户表为空（先完成 Setup）",
             "content": {
               "application/json": {
                 "schema": {
@@ -2046,57 +2046,6 @@
           },
           "409": {
             "description": "用户名已存在",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "输入校验失败（用户名非空/字符集、密码最小 8 位）",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/auth/setup": {
-      "post": {
-        "tags": [
-          "auth"
-        ],
-        "summary": "setup wizard：实例尚未初始化时创建首个全局管理员。",
-        "operationId": "setup",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CredentialsRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "description": "首个全局管理员已创建",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MeResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "实例已初始化：端点不可用",
             "content": {
               "application/json": {
                 "schema": {
@@ -2132,6 +2081,142 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SetupStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/setup/complete": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Create the first Super Administrator and finish Setup atomically.",
+        "operationId": "setup_complete",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "首个超级管理员已创建并完成初始化",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Setup 授权缺失或过期",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "初始化已完成",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "用户名或密码校验失败",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/setup/config": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Read the effective startup data directory under Setup authorization.",
+        "operationId": "setup_config",
+        "responses": {
+          "200": {
+            "description": "需要 Setup 授权的配置视图",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupConfigResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Setup 授权缺失或过期",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/setup/verify": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Exchange the deployment token for a short-lived Setup-only cookie.",
+        "operationId": "setup_verify",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Token 有效，设置短时 HttpOnly Setup cookie"
+          },
+          "401": {
+            "description": "Token 无效或已过期",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "验证尝试过多",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -8356,7 +8441,7 @@
       },
       "CredentialsRequest": {
         "type": "object",
-        "description": "setup wizard / login 共用的凭据请求体。",
+        "description": "首位管理员完成操作与普通登录共用的凭据请求体。",
         "required": [
           "username",
           "password"
@@ -9818,6 +9903,19 @@
           }
         }
       },
+      "SetupConfigResponse": {
+        "type": "object",
+        "description": "Minimal first-run configuration view; storage tickets extend it.",
+        "required": [
+          "data_dir"
+        ],
+        "properties": {
+          "data_dir": {
+            "type": "string",
+            "description": "Active directory containing this instance's database and local files."
+          }
+        }
+      },
       "SetupStatusResponse": {
         "type": "object",
         "description": "Public, read-only setup state. No user or instance details are exposed.",
@@ -9828,6 +9926,19 @@
           "setup_needed": {
             "type": "boolean",
             "description": "Whether the first administrator still needs to be created."
+          }
+        }
+      },
+      "SetupVerifyRequest": {
+        "type": "object",
+        "description": "Deployment token supplied in the request body, never in a URL.",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "Token copied from this server run's dedicated startup output."
           }
         }
       },
@@ -10432,7 +10543,7 @@
     },
     {
       "name": "auth",
-      "description": "认证与会话（setup wizard / register / login / logout / me / 自助改密）与 PAT（Bearer 通道，票 B2b-T3）"
+      "description": "认证与会话（Token 验证、Setup 完成、register、login、logout、me、自助改密）与 PAT（Bearer 通道）"
     },
     {
       "name": "projects",

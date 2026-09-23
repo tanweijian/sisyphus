@@ -10,8 +10,8 @@
 //!   通过，伪造不了。
 //! - **Bearer 免疫**：携 `Authorization` 头的请求不经此检查——脚本与 CI
 //!   走 PAT（Bearer 认证不依赖 cookie，无 CSRF 面，ADR-0014）。
-//! - GET 等安全方法不拦；login/setup 在公开段不经认证中间件，天然不受
-//!   影响（浏览器同源登录请求必带 Sec-Fetch-Site）。
+//! - GET 等安全方法不拦；login 在公开段。Setup 写入由
+//!   [`setup_write_allowed`] 单独强制同源检查。
 //!
 //! 裁决是纯函数（[`verdict`]，可全矩阵单测），中间件只做薄接线。
 
@@ -82,6 +82,21 @@ fn verdict(method: &Method, headers: &HeaderMap) -> Verdict {
         // cookie 认证的非浏览器请求一律拒——脚本请走 PAT。
         Verdict::Reject
     }
+}
+
+/// Setup writes always use a browser cookie and require a same-origin signal,
+/// including token exchange before that cookie exists.
+pub(crate) fn setup_write_allowed(headers: &HeaderMap) -> bool {
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        return same_origin(
+            origin,
+            headers.get(header::HOST).and_then(|v| v.to_str().ok()),
+        );
+    }
+    headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|site| site.eq_ignore_ascii_case("same-origin"))
 }
 
 /// Origin 与请求 Host 是否同源。

@@ -148,12 +148,9 @@ async fn login_and_list_round_trip_via_combo_root() {
     let app = test_app().await;
 
     // setup 建首个全局 admin（公开端点）。
-    let resp = req_with_cookie(
+    let resp = common::setup_complete(
         &app,
-        "POST",
-        "/api/v1/auth/setup",
-        Some(r#"{ "username": "admin", "password": "admin-password-1" }"#.into()),
-        None,
+        r#"{ "username": "admin", "password": "admin-password-1" }"#,
     )
     .await;
     assert_eq!(resp.status(), StatusCode::CREATED, "setup 建首个 admin");

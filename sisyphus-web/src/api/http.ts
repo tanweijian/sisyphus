@@ -137,7 +137,7 @@ export function createApiClient(): ApiClient {
     if (res.status === 401) {
       // 会话失效 / PAT 吊销 / 用户禁用：统一清认证态并回跳登录。
       // 登录与 setup 自身失败除外（否则登录失败会把自己弹回登录页）。
-      const isAuthRoute = path === 'auth/login' || path === 'auth/setup'
+      const isAuthRoute = path === 'auth/login' || path.startsWith('auth/setup')
       if (!isAuthRoute) {
         const redirect = typeof window !== 'undefined' ? `${window.location.pathname}${window.location.search}` : '/'
         onUnauthorizedCb?.({ redirect })

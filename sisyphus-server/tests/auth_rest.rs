@@ -7,7 +7,8 @@ use axum::http::{StatusCode, header};
 mod common;
 
 use common::{
-    TestApp, body_json, get, post, req, req_with_cookie, setup_and_login, test_app, test_app_at,
+    DEFAULT_PEER, TestApp, body_json, custom_req, get, post, req, req_with_cookie, setup_and_login,
+    setup_complete, setup_cookie, test_app, test_app_at,
 };
 
 const SETUP_BODY: &str = r#"{ "username": "admin", "password": "admin-password-1" }"#;
@@ -15,6 +16,173 @@ const LOGIN_BODY: &str = r#"{ "username": "admin", "password": "admin-password-1
 /// 登录勾选「保持登录」（票 #114）：remember_me=true → 30 天持久 cookie。
 const LOGIN_REMEMBER_BODY: &str =
     r#"{ "username": "admin", "password": "admin-password-1", "remember_me": true }"#;
+
+#[tokio::test]
+async fn setup_token_is_private_and_grant_gates_every_setup_read_and_write() {
+    let app = test_app().await;
+    let token = app.setup_token.as_ref().unwrap();
+    assert_eq!(token.len(), 43, "256 random bits encoded without padding");
+    assert!(
+        app.state
+            .setup_access
+            .as_ref()
+            .unwrap()
+            .take_startup_token()
+            .is_none()
+    );
+    assert!(!format!("{:?}", app.state).contains(token));
+    let status = body_json(get(&app, "/api/v1/auth/setup-status").await).await;
+    assert_eq!(status, serde_json::json!({ "setup_needed": true }));
+    assert_eq!(
+        get(&app, "/api/v1/auth/setup/config").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        post(&app, "/api/v1/auth/setup", SETUP_BODY).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        post(&app, "/api/v1/auth/setup/complete", SETUP_BODY)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let wrong = custom_req(
+        &app,
+        "POST",
+        "/api/v1/auth/setup/verify",
+        Some(r#"{"token":"wrong"}"#.into()),
+        None,
+        &[("sec-fetch-site", "same-origin".into())],
+        DEFAULT_PEER,
+    )
+    .await;
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    let error = body_json(wrong).await;
+    assert_eq!(error["code"], "SETUP_TOKEN_INVALID");
+    assert!(!error.to_string().contains(token));
+
+    let cookie = setup_cookie(&app).await;
+    assert!(cookie.starts_with("sisyphus_setup="));
+    let config = req_with_cookie(
+        &app,
+        "GET",
+        "/api/v1/auth/setup/config",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(config.status(), StatusCode::OK);
+    assert_eq!(
+        body_json(config).await["data_dir"],
+        app.state.data_dir.display().to_string()
+    );
+    let cross_site = custom_req(
+        &app,
+        "POST",
+        "/api/v1/auth/setup/complete",
+        Some(SETUP_BODY.into()),
+        Some(&cookie),
+        &[("sec-fetch-site", "cross-site".into())],
+        DEFAULT_PEER,
+    )
+    .await;
+    assert_eq!(cross_site.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body_json(cross_site).await["code"], "CSRF_REJECTED");
+
+    let completed = req_with_cookie(
+        &app,
+        "POST",
+        "/api/v1/auth/setup/complete",
+        Some(SETUP_BODY.into()),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(completed.status(), StatusCode::CREATED);
+    assert!(set_cookie(&completed).contains("Max-Age=0"));
+    assert_eq!(
+        req_with_cookie(
+            &app,
+            "GET",
+            "/api/v1/auth/setup/config",
+            None,
+            Some(&cookie)
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        custom_req(
+            &app,
+            "POST",
+            "/api/v1/auth/setup/verify",
+            Some(serde_json::json!({"token": token}).to_string()),
+            None,
+            &[("sec-fetch-site", "same-origin".into())],
+            DEFAULT_PEER
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn setup_verification_is_limited_and_restart_rotates_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = test_app_at(dir.path()).await;
+    let old = first.setup_token.clone().unwrap();
+    for _ in 0..5 {
+        let response = custom_req(
+            &first,
+            "POST",
+            "/api/v1/auth/setup/verify",
+            Some(r#"{"token":"wrong"}"#.into()),
+            None,
+            &[("sec-fetch-site", "same-origin".into())],
+            DEFAULT_PEER,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    let blocked = custom_req(
+        &first,
+        "POST",
+        "/api/v1/auth/setup/verify",
+        Some(serde_json::json!({"token": old}).to_string()),
+        None,
+        &[("sec-fetch-site", "same-origin".into())],
+        DEFAULT_PEER,
+    )
+    .await;
+    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(blocked.headers().contains_key(header::RETRY_AFTER));
+    drop(first);
+
+    let restarted = test_app_at(dir.path()).await;
+    assert_ne!(old, *restarted.setup_token.as_ref().unwrap());
+    let expired = custom_req(
+        &restarted,
+        "POST",
+        "/api/v1/auth/setup/verify",
+        Some(serde_json::json!({"token": old}).to_string()),
+        None,
+        &[("sec-fetch-site", "same-origin".into())],
+        DEFAULT_PEER,
+    )
+    .await;
+    assert_eq!(expired.status(), StatusCode::UNAUTHORIZED);
+    assert!(!expired.headers().contains_key(header::SET_COOKIE));
+    assert_eq!(
+        setup_complete(&restarted, SETUP_BODY).await.status(),
+        StatusCode::CREATED
+    );
+    drop(restarted);
+    let initialized = test_app_at(dir.path()).await;
+    assert!(initialized.setup_token.is_none());
+}
 
 /// 读响应 Set-Cookie 原文（属性断言用）。
 fn set_cookie(resp: &axum::response::Response) -> String {
@@ -72,7 +240,7 @@ async fn setup_creates_first_admin_then_404s_forever() {
     let status = body_json(get(&app, "/api/v1/auth/setup-status").await).await;
     assert_eq!(status, serde_json::json!({ "setup_needed": true }));
 
-    let resp = post(&app, "/api/v1/auth/setup", SETUP_BODY).await;
+    let resp = setup_complete(&app, SETUP_BODY).await;
     assert_eq!(resp.status(), StatusCode::CREATED, "空库首建应 201");
     let body = body_json(resp).await;
     assert_eq!(body["username"], "admin");
@@ -95,7 +263,7 @@ async fn setup_creates_first_admin_then_404s_forever() {
         "{ not json",
         r#"{ "username": "", "password": "x" }"#,
     ] {
-        let resp = post(&app, "/api/v1/auth/setup", body).await;
+        let resp = setup_complete(&app, body).await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND, "非空库应一律 404");
         assert_eq!(body_json(resp).await["code"], "NOT_FOUND");
     }
@@ -106,7 +274,7 @@ async fn setup_state_survives_restart_and_empty_users_table() {
     let dir = tempfile::tempdir().unwrap();
     let app = test_app_at(dir.path()).await;
     assert_eq!(
-        post(&app, "/api/v1/auth/setup", SETUP_BODY).await.status(),
+        setup_complete(&app, SETUP_BODY).await.status(),
         StatusCode::CREATED
     );
     sqlx::query("UPDATE users SET disabled = 1")
@@ -129,9 +297,7 @@ async fn setup_state_survives_restart_and_empty_users_table() {
         false
     );
     assert_eq!(
-        post(&restarted, "/api/v1/auth/setup", SETUP_BODY)
-            .await
-            .status(),
+        setup_complete(&restarted, SETUP_BODY).await.status(),
         StatusCode::NOT_FOUND
     );
 }
@@ -159,9 +325,7 @@ async fn existing_users_are_marked_initialized_by_migration() {
         false
     );
     assert_eq!(
-        post(&upgraded, "/api/v1/auth/setup", SETUP_BODY)
-            .await
-            .status(),
+        setup_complete(&upgraded, SETUP_BODY).await.status(),
         StatusCode::NOT_FOUND
     );
 }
@@ -170,10 +334,9 @@ async fn existing_users_are_marked_initialized_by_migration() {
 async fn concurrent_setup_creates_one_admin_and_one_audit_event() {
     let app = test_app().await;
     let (a, b) = tokio::join!(
-        post(&app, "/api/v1/auth/setup", SETUP_BODY),
-        post(
+        setup_complete(&app, SETUP_BODY),
+        setup_complete(
             &app,
-            "/api/v1/auth/setup",
             r#"{ "username": "second", "password": "second-password" }"#
         )
     );
@@ -198,7 +361,7 @@ async fn audit_failure_rolls_back_admin_and_setup_state() {
     sqlx::query("CREATE TRIGGER reject_setup_audit BEFORE INSERT ON audit_log BEGIN SELECT RAISE(FAIL, 'audit unavailable'); END")
         .execute(&app.pool).await.unwrap();
     assert_eq!(
-        post(&app, "/api/v1/auth/setup", SETUP_BODY).await.status(),
+        setup_complete(&app, SETUP_BODY).await.status(),
         StatusCode::INTERNAL_SERVER_ERROR
     );
     assert_eq!(
@@ -215,7 +378,7 @@ async fn audit_failure_rolls_back_admin_and_setup_state() {
         .await
         .unwrap();
     assert_eq!(
-        post(&app, "/api/v1/auth/setup", SETUP_BODY).await.status(),
+        setup_complete(&app, SETUP_BODY).await.status(),
         StatusCode::CREATED
     );
 }
@@ -225,12 +388,7 @@ async fn audit_failure_rolls_back_admin_and_setup_state() {
 async fn setup_validates_min_password_and_username() {
     let app = test_app().await;
 
-    let resp = post(
-        &app,
-        "/api/v1/auth/setup",
-        r#"{ "username": "admin", "password": "short" }"#,
-    )
-    .await;
+    let resp = setup_complete(&app, r#"{ "username": "admin", "password": "short" }"#).await;
     assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let body = body_json(resp).await;
     assert_eq!(body["code"], "VALIDATION_FAILED");
@@ -240,9 +398,8 @@ async fn setup_validates_min_password_and_username() {
         "密码长度错误应定位到 password：{errors:?}"
     );
 
-    let resp = post(
+    let resp = setup_complete(
         &app,
-        "/api/v1/auth/setup",
         r#"{ "username": "   ", "password": "long-enough-1" }"#,
     )
     .await;
@@ -250,12 +407,7 @@ async fn setup_validates_min_password_and_username() {
     assert_eq!(body_json(resp).await["code"], "VALIDATION_FAILED");
 
     // 8 位纯数字（无复杂度规则）应通过校验。
-    let resp = post(
-        &app,
-        "/api/v1/auth/setup",
-        r#"{ "username": "ok", "password": "12345678" }"#,
-    )
-    .await;
+    let resp = setup_complete(&app, r#"{ "username": "ok", "password": "12345678" }"#).await;
     assert_eq!(
         resp.status(),
         StatusCode::CREATED,
@@ -267,7 +419,7 @@ async fn setup_validates_min_password_and_username() {
 #[tokio::test]
 async fn login_sets_cookie_and_wrong_credentials_unified_401() {
     let app = test_app().await;
-    post(&app, "/api/v1/auth/setup", SETUP_BODY).await;
+    setup_complete(&app, SETUP_BODY).await;
 
     let resp = post(&app, "/api/v1/auth/login", LOGIN_BODY).await;
     assert_eq!(resp.status(), StatusCode::OK);
@@ -333,7 +485,7 @@ async fn login_sets_cookie_and_wrong_credentials_unified_401() {
 #[tokio::test]
 async fn login_remember_me_sets_30day_persistent_session() {
     let app = test_app().await;
-    post(&app, "/api/v1/auth/setup", SETUP_BODY).await;
+    setup_complete(&app, SETUP_BODY).await;
 
     let resp = post(&app, "/api/v1/auth/login", LOGIN_REMEMBER_BODY).await;
     assert_eq!(resp.status(), StatusCode::OK);

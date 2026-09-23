@@ -33,7 +33,8 @@
 
 - 两层：认证（cookie/Bearer -> 用户，失败 401）做全局 middleware；授权（403）做每端点声明的自定义 extractor（从路径解析 project -> 查角色 -> 判档位）。
 - 权限矩阵本体集中在一个 policy 模块，extractor 引用之；端点只声明（如 `Require(ProjectAdmin)`）不实现。
-- 未认证可达面包括 login、setup wizard（仅实例尚未初始化时）、只读 Setup 状态查询（ADR-0029）、register（开关限定，B2b-T4 增补）、Agent 注册码兑换与健康检查。
+- 未认证可达面包括 login、只读 Setup 状态查询（ADR-0029）、Setup Token 验证（仅实例尚未初始化时）、register（开关限定，B2b-T4 增补）、Agent 注册码兑换与健康检查。Setup 配置读取和完成接口需要独立的短时 Setup cookie，不能使用普通用户会话代替。原匿名 `POST /auth/setup` 首建契约由 #161 废止。
+- 未初始化 Server 每次启动生成 256 位随机 Setup Token，仅在专用启动输出显示一次，进程内保存验证材料；重启前旧 Token 失效，完成后撤销 Token 和全部 Setup 授权。验证失败按直连 IP 限流；Setup 写入要求同源 Origin 或 `Sec-Fetch-Site`，Setup cookie 为 HttpOnly、SameSite=Strict，十分钟后过期。
 
 **三档权限矩阵**
 

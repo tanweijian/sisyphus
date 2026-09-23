@@ -38,14 +38,15 @@ use super::users;
         title = "sisyphus Server API",
         version = env!("CARGO_PKG_VERSION"),
         description = "自托管 CI 平台 Server REST API。业务端点均在 /api/v1/ 前缀下；\
-                       B2b 起会话认证全局把关（未认证一律 401，放行面仅 login/setup\
-                       /healthz 与静态资源，票 B2b-T1）。",
+                       用户会话认证保护业务端点；首次 Setup 使用独立部署 Token 和短时授权。",
     ),
     paths(
         health::healthz,
         overview::get,
-        auth::setup,
         auth::setup_status,
+        auth::setup_verify,
+        auth::setup_config,
+        auth::setup_complete,
         auth::login,
         auth::register,
         auth::logout,
@@ -272,7 +273,7 @@ use super::users;
     tags(
         (name = "infra", description = "探针与基础设施端点"),
         (name = "overview", description = "概览快照（票 B5-T7，ADR-0019：stat 卡全量真值 + 三类事实警示态 + 最近构建，喂 web 概览页；任意登录角色）"),
-        (name = "auth", description = "认证与会话（setup wizard / register / login / logout / me / 自助改密）与 PAT（Bearer 通道，票 B2b-T3）"),
+        (name = "auth", description = "认证与会话（Token 验证、Setup 完成、register、login、logout、me、自助改密）与 PAT（Bearer 通道）"),
         (name = "projects", description = "项目管理（v1：list / create / get；成员三档角色分配，票 B2b-T5）"),
         (name = "scm", description = "SCM 探测 / 测试连接 / 分支枚举 / 凭据管理（票 B5-T3，ADR-0016：git ls-remote / svn info + ASKPASS 凭据递送，凭据不回显）"),
         (name = "secrets", description = "项目机密（票 B2b-T6：值只写不读——建/覆写、仅名清单、删；viewer/runner 连名不可见，项目 admin 档）"),

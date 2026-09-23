@@ -1,4 +1,4 @@
-//! 认证端点与中间件（票 B2b-T1/T2/T3/T4，ADR-0014）：setup wizard /
+//! 认证端点与中间件（票 B2b-T1/T2/T3/T4，ADR-0014）：Setup Token /
 //! register / login / logout / me / 自助改密，挂在 `/api/v1` 受保护段全局面
 //! 的认证中间件（cookie 会话 + Bearer PAT 双通道，T3），以及 login 上的
 //! 进程内限流（per-IP + per-username）。
@@ -11,9 +11,8 @@
 //!   （优先于 cookie，与 CSRF 中间件的「Bearer 免疫」同一模型）；失败/
 //!   缺失一律 401 统一 JSON 形态。通过即把 [`AuthContext`]（含认证通道）
 //!   注入请求扩展。
-//! - 放行面即路由结构（[`super::router`]）：login、register 与 setup 挂公开
-//!   段不经此中间件（healthz 与静态资源面不在 `/api/v1` 下，天然不拦）；
-//!   setup 的「初始化状态限定」与 register 的「开关限定」由 handler 裁决。
+//! - 放行面即路由结构（[`super::router`]）：login、register 与 Setup 挂公开
+//!   段不经用户认证中间件；Setup 各端点自行检查初始化状态与短时授权。
 //! - cookie：HttpOnly + SameSite=Lax + Path=/，v1 不设 Secure（跨公网走 TLS
 //!   的立场随部署文档，ADR-0014）。CSRF 面在 [`super::csrf`]（B2b-T2）；
 //!   授权（403 extractor）在 [`super::policy`]。PAT 管理端点在
@@ -41,6 +40,7 @@ use crate::auth::{
     generate_session_id, hash_password, session_id_hash, session_ttl_ms, token_family, token_hash,
     verify_password,
 };
+use crate::setup_access::{COOKIE_NAME as SETUP_COOKIE_NAME, TTL_SECS, VerifyResult};
 use crate::store::StoreError;
 use crate::store::now_ms;
 
@@ -75,7 +75,7 @@ pub enum AuthChannel {
     Pat,
 }
 
-/// setup wizard / login 共用的凭据请求体。
+/// 首位管理员完成操作与普通登录共用的凭据请求体。
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CredentialsRequest {
     /// 用户名。
@@ -120,27 +120,145 @@ pub async fn setup_status(
     }))
 }
 
-/// setup wizard：实例尚未初始化时创建首个全局管理员。
+/// Deployment token supplied in the request body, never in a URL.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SetupVerifyRequest {
+    /// Token copied from this server run's dedicated startup output.
+    pub token: String,
+}
+
+/// Exchange the deployment token for a short-lived Setup-only cookie.
 #[utoipa::path(
     post,
-    path = "/api/v1/auth/setup",
+    path = "/api/v1/auth/setup/verify",
     tag = "auth",
-    request_body = CredentialsRequest,
+    request_body = SetupVerifyRequest,
     responses(
-        (status = 201, description = "首个全局管理员已创建", body = MeResponse),
-        (status = 404, description = "实例已初始化：端点不可用", body = ErrorBody),
-        (status = 422, description = "输入校验失败（用户名非空/字符集、密码最小 8 位）", body = ErrorBody),
+        (status = 204, description = "Token 有效，设置短时 HttpOnly Setup cookie"),
+        (status = 401, description = "Token 无效或已过期", body = ErrorBody),
+        (status = 429, description = "验证尝试过多", body = ErrorBody),
     )
 )]
-pub async fn setup(
+pub async fn setup_verify(
     State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     body: Bytes,
-) -> Result<(StatusCode, Json<MeResponse>), ApiError> {
-    // 持久化状态判定先行：已完成时对任何输入（含非法输入）一律 404，不借校验错误
-    // 泄露「端点还活着」。
+) -> Result<Response, ApiError> {
     if !state.users.setup_needed().await? {
         return Err(ApiError::not_found());
     }
+    require_setup_origin(&headers)?;
+    let req: SetupVerifyRequest = parse_body(&body)?;
+    let access = state
+        .setup_access
+        .as_ref()
+        .ok_or_else(ApiError::not_found)?;
+    match access.verify(&req.token, addr.ip(), now_ms()) {
+        VerifyResult::Granted(grant) => {
+            let mut response = StatusCode::NO_CONTENT.into_response();
+            response.headers_mut().insert(
+                header::SET_COOKIE,
+                format!("{SETUP_COOKIE_NAME}={grant}; HttpOnly; SameSite=Strict; Path=/api/v1/auth/setup; Max-Age={TTL_SECS}")
+                    .parse()
+                    .expect("setup cookie header"),
+            );
+            Ok(response)
+        }
+        VerifyResult::Invalid => Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "SETUP_TOKEN_INVALID",
+            "Setup Token 无效或已过期，请使用本次启动输出中的 Token",
+            None,
+        )),
+        VerifyResult::Limited(retry_ms) => {
+            let mut response = ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "RATE_LIMITED",
+                "Setup Token 验证尝试过于频繁，请稍后再试",
+                Some(serde_json::json!({ "retry_after_ms": retry_ms })),
+            )
+            .into_response();
+            response.headers_mut().insert(
+                header::RETRY_AFTER,
+                ((retry_ms + 999) / 1000)
+                    .to_string()
+                    .parse()
+                    .expect("retry header"),
+            );
+            Ok(response)
+        }
+    }
+}
+
+fn require_setup_origin(headers: &HeaderMap) -> Result<(), ApiError> {
+    if super::csrf::setup_write_allowed(headers) {
+        Ok(())
+    } else {
+        Err(ApiError::csrf_rejected())
+    }
+}
+
+async fn require_setup_grant(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    if !state.users.setup_needed().await? {
+        return Err(ApiError::not_found());
+    }
+    let grant = cookie_value(headers, SETUP_COOKIE_NAME).unwrap_or_default();
+    if !state
+        .setup_access
+        .as_ref()
+        .is_some_and(|access| access.authorized(&grant, now_ms()))
+    {
+        return Err(ApiError::unauthorized());
+    }
+    Ok(())
+}
+
+/// Read the effective startup data directory under Setup authorization.
+#[utoipa::path(
+    get,
+    path = "/api/v1/auth/setup/config",
+    tag = "auth",
+    responses((status = 200, description = "需要 Setup 授权的配置视图", body = SetupConfigResponse),
+        (status = 401, description = "Setup 授权缺失或过期", body = ErrorBody))
+)]
+pub async fn setup_config(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<SetupConfigResponse>, ApiError> {
+    require_setup_grant(&state, &headers).await?;
+    Ok(Json(SetupConfigResponse {
+        data_dir: state.data_dir.display().to_string(),
+    }))
+}
+
+/// Minimal first-run configuration view; storage tickets extend it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SetupConfigResponse {
+    /// Active directory containing this instance's database and local files.
+    pub data_dir: String,
+}
+
+/// Create the first Super Administrator and finish Setup atomically.
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/setup/complete",
+    tag = "auth",
+    request_body = CredentialsRequest,
+    responses(
+        (status = 201, description = "首个超级管理员已创建并完成初始化", body = MeResponse),
+        (status = 401, description = "Setup 授权缺失或过期", body = ErrorBody),
+        (status = 404, description = "初始化已完成", body = ErrorBody),
+        (status = 422, description = "用户名或密码校验失败", body = ErrorBody),
+    )
+)]
+pub async fn setup_complete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    require_setup_grant(&state, &headers).await?;
+    require_setup_origin(&headers)?;
     let req: CredentialsRequest = parse_body(&body)?;
     validate_new_account(&req.username, &req.password)?;
 
@@ -150,19 +268,32 @@ pub async fn setup(
         .create_first_admin(req.username.trim(), &hash)
         .await?
         .ok_or_else(ApiError::not_found)?;
-    Ok((
+    if let Some(access) = state.setup_access.as_ref() {
+        access.invalidate();
+    }
+    let mut response = (
         StatusCode::CREATED,
         Json(MeResponse {
             username: user.username,
             is_admin: user.is_admin,
         }),
-    ))
+    )
+        .into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        format!(
+            "{SETUP_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/api/v1/auth/setup; Max-Age=0"
+        )
+        .parse()
+        .expect("setup cookie clear"),
+    );
+    Ok(response)
 }
 
 /// 自注册（票 B2b-T4，ADR-0014）：注册开关（config `[auth]
 /// registration_enabled`，默认关）打开时自建**非管理员**账号；关闭时一律
-/// 403（内网由全局 admin 建号）。空库时同样 403——首个账号必须经 setup
-/// wizard 成为全局 admin，否则自注册出普通用户后 setup 永久 404、实例
+/// 403（内网由全局 admin 建号）。空库时同样 403——首个账号必须经 Token 验证
+/// 后的 Setup 完成操作成为全局 admin，否则自注册出普通用户后 Setup 永久关闭、实例
 /// 再无管理员入口。成功响应不带会话（与 setup 同形：登录是独立一步）。
 #[utoipa::path(
     post,
@@ -171,7 +302,7 @@ pub async fn setup(
     request_body = CredentialsRequest,
     responses(
         (status = 201, description = "非管理员账号已创建（不带会话，登录是独立一步）", body = MeResponse),
-        (status = 403, description = "注册开关未开启，或用户表为空（先走 setup wizard）", body = ErrorBody),
+        (status = 403, description = "注册开关未开启，或用户表为空（先完成 Setup）", body = ErrorBody),
         (status = 409, description = "用户名已存在", body = ErrorBody),
         (status = 422, description = "输入校验失败（用户名非空/字符集、密码最小 8 位）", body = ErrorBody),
     )
@@ -425,7 +556,7 @@ pub async fn change_password(
 
 /// 认证中间件（挂在 `/api/v1` 受保护段全局面）：Bearer PAT 或 cookie
 /// 会话 → 用户，通过注入 [`AuthContext`]；失败/缺失 401 统一形态。放行面
-/// 由路由结构决定（login/setup 在公开段，不经过本中间件）。
+/// 由路由结构决定（login/Setup 在独立路由段，不经过本中间件）。
 ///
 /// 携 Bearer scheme 的 Authorization 头按显式凭据对待（优先于 cookie，与
 /// CSRF 中间件的「Bearer 免疫」同一模型）；其它 scheme（Basic 等）回落

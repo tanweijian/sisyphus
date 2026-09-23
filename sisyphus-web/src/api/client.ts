@@ -72,11 +72,13 @@ export const authApi = {
   me: () => http.get<MeResponse>('auth/me'),
 }
 
-/** 初始化引导：只读状态查询与首个全局管理员创建（404 = 已完成）。 */
+/** 初始化引导：公开状态、Token 交换和受限的完成操作。 */
 export const setupApi = {
   status: () => http.get<{ setup_needed: boolean }>('auth/setup-status'),
-  setup: (req: CredentialsRequest) =>
-    http.post<MeResponse>('auth/setup', { json: req }),
+  verify: (token: string) => http.post<void>('auth/setup/verify', { json: { token }, bearer: false }),
+  config: () => http.get<{ data_dir: string }>('auth/setup/config', { bearer: false }),
+  complete: (req: CredentialsRequest) =>
+    http.post<MeResponse>('auth/setup/complete', { json: req, bearer: false }),
 }
 
 /** Agent 端点（后端 `api/agents.rs`，ADR-0010/0008；管理面全局 admin）。 */

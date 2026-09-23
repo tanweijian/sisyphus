@@ -34,6 +34,8 @@ pub const DEFAULT_PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALH
 
 /// 进程内测试装配：TempDir 随结构体存活，测试结束才连同库文件一起清理。
 pub struct TestApp {
+    /// One-time startup output captured by the test harness, never returned by an API.
+    pub setup_token: Option<String>,
     /// 与二进制相同的 Router 组合根（oneshot 驱动）。
     pub router: axum::Router,
     /// 组合根状态（含 engine——构建端点用例需直接 drive 推进：缺机密失败、
@@ -89,6 +91,10 @@ pub async fn test_app_at_with(data_dir: &Path, registration_enabled: bool) -> Te
     .await
     .expect("装配 AppState");
     TestApp {
+        setup_token: state
+            .setup_access
+            .as_ref()
+            .and_then(|access| access.take_startup_token()),
         router: router(state.clone(), web.clone()),
         state,
         pool,
@@ -104,6 +110,10 @@ pub fn test_app_from_state(state: AppState, data_dir: &Path) -> TestApp {
     let web = data_dir.join(WEB_DIR);
     let pool = state.pool.clone();
     TestApp {
+        setup_token: state
+            .setup_access
+            .as_ref()
+            .and_then(|access| access.take_startup_token()),
         router: router(state.clone(), web.clone()),
         state,
         pool,
@@ -115,9 +125,8 @@ pub fn test_app_from_state(state: AppState, data_dir: &Path) -> TestApp {
 /// setup wizard 建首个 admin + login 换会话，返回 Cookie 请求头值
 /// （`sisyphus_session=...`，业务端点用例统一经它过认证）。
 pub async fn setup_and_login(app: &TestApp) -> String {
-    let resp = post(
+    let resp = setup_complete(
         app,
-        "/api/v1/auth/setup",
         r#"{ "username": "admin", "password": "admin-password-1" }"#,
     )
     .await;
@@ -131,6 +140,43 @@ pub async fn setup_and_login(app: &TestApp) -> String {
     .await;
     assert_eq!(resp.status(), StatusCode::OK, "login 应成功");
     cookie_of(&resp).expect("login 应下发会话 cookie")
+}
+
+/// Verify the startup token and return the short-lived Setup cookie.
+pub async fn setup_cookie(app: &TestApp) -> String {
+    let token = app.setup_token.as_ref().expect("fresh setup token");
+    let response = custom_req(
+        app,
+        "POST",
+        "/api/v1/auth/setup/verify",
+        Some(serde_json::json!({ "token": token }).to_string()),
+        None,
+        &[("sec-fetch-site", "same-origin".to_string())],
+        DEFAULT_PEER,
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::NO_CONTENT,
+        "setup token accepted"
+    );
+    cookie_of(&response).expect("setup cookie")
+}
+
+/// Complete Setup with the startup token through the public router.
+pub async fn setup_complete(app: &TestApp, body: &str) -> Response {
+    if app.setup_token.is_none() || !app.state.users.setup_needed().await.expect("setup state") {
+        return post(app, "/api/v1/auth/setup/complete", body).await;
+    }
+    let cookie = setup_cookie(app).await;
+    req_with_cookie(
+        app,
+        "POST",
+        "/api/v1/auth/setup/complete",
+        Some(body.into()),
+        Some(&cookie),
+    )
+    .await
 }
 
 /// 从响应取会话 cookie 的完整请求头值。

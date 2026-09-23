@@ -74,6 +74,7 @@ use crate::engine::Engine;
 use crate::events::EventBus;
 use crate::grpc::SessionRegistry;
 use crate::secrets::MasterKey;
+use crate::setup_access::SetupAccess;
 use crate::storage::S3Client;
 use crate::store::LocalLogArchiveStore;
 use crate::store::SqliteLogStore;
@@ -100,6 +101,8 @@ pub struct AppState {
     /// 底层连接池（组合根持有；repo 共池，供跨 repo 复用——如 Agent
     /// 详情在途任务数经 jobs repo 计数）。
     pub pool: SqlitePool,
+    /// Effective data directory, available to the Setup configuration view.
+    pub data_dir: PathBuf,
     /// 项目元数据 repo。
     pub projects: ProjectRepo,
     /// pipeline 定义 repo。
@@ -166,6 +169,8 @@ pub struct AppState {
     /// 登录限流器（进程内状态：per-IP / per-username 双键，重启即清，
     /// 票 B2b-T2）。
     pub login_limiter: LoginRateLimiter,
+    /// Short-lived first-run authority, generated only for an uninitialized run.
+    pub setup_access: Option<SetupAccess>,
     /// 用户自注册开关（config `[auth] registration_enabled`，默认关；
     /// register 端点的门，票 B2b-T4）。
     pub registration_enabled: bool,
@@ -206,6 +211,11 @@ impl AppState {
         metrics_auth: bool,
     ) -> Result<Self, crate::store::StoreError> {
         let bus = EventBus::new();
+        let setup_access = if UserRepo::new(pool.clone()).setup_needed().await? {
+            Some(SetupAccess::new())
+        } else {
+            None
+        };
         // 指标 recorder 装配（ADR-0019，票 B5-T7）：组合根装配点安装全局
         // recorder（进程内只装一次）。装配后事件埋点与快照灌入即被记录，
         // `/metrics` 端点渲染同一 recorder。
@@ -213,6 +223,7 @@ impl AppState {
         let log_archives = LocalLogArchiveStore::new(pool.clone(), data_dir.join("log-archives"));
         Ok(Self {
             pool: pool.clone(),
+            data_dir: data_dir.clone(),
             projects: ProjectRepo::new(pool.clone()),
             pipelines: PipelineRepo::new(pool.clone()),
             users: UserRepo::new(pool.clone()),
@@ -243,6 +254,7 @@ impl AppState {
             bus,
             master_key,
             login_limiter: LoginRateLimiter::new(),
+            setup_access,
             registration_enabled,
             poll_interval_minutes,
             retention_days,
@@ -303,14 +315,16 @@ impl AppState {
 /// 不 spawn 进程）。`web_override_dir` 是静态资源本地覆盖目录
 /// （数据目录 `web/` 子目录，B2a-T5），不存在即纯内嵌。
 pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
-    // /api/v1/ 业务端点。放行清单即路由结构：login/register/setup 挂公开
-    // 段（不设认证中间件；register 的开关限定与 setup 的空库限定由 handler
-    // 裁决），其余全部过认证中间件（401 全局面）。层内未命中统一走 JSON
+    // /api/v1/ 业务端点。login/register 和 Setup 端点挂公开路由段；Setup
+    // 配置与完成操作由独立短时授权把关，其余全部过用户认证中间件。
+    // 层内未命中统一走 JSON
     // 404（route_layer 不罩 fallback，未匹配路由维持 404 形态不因认证状态
     // 改变）。
     let v1_public = Router::new()
-        .route("/auth/setup", post(auth::setup))
         .route("/auth/setup-status", get(auth::setup_status))
+        .route("/auth/setup/verify", post(auth::setup_verify))
+        .route("/auth/setup/config", get(auth::setup_config))
+        .route("/auth/setup/complete", post(auth::setup_complete))
         .route("/auth/login", post(auth::login))
         .route("/auth/register", post(auth::register))
         // 注册码兑 token（票 #57）：Agent 凭注册码换长期 token，此刻没有

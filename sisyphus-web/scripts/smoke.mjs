@@ -243,7 +243,13 @@ function mockApi(authed, setupNeeded = !authed) {
     if (p === '/api/v1/auth/setup-status') {
       return json(200, { setup_needed: setupNeeded })
     }
-    if (p === '/api/v1/auth/setup') {
+    if (p === '/api/v1/auth/setup/verify') {
+      return json(401, { code: 'SETUP_TOKEN_INVALID', message: 'Invalid Setup Token' })
+    }
+    if (p === '/api/v1/auth/setup/config') {
+      return json(401, { code: 'UNAUTHORIZED', message: 'Setup access required' })
+    }
+    if (p === '/api/v1/auth/setup/complete') {
       return authed
         ? json(404, { code: 'NOT_FOUND', message: 'setup done' })
         : json(422, {
@@ -589,7 +595,7 @@ async function runGuest(browser) {
   await context.route('**/api/v1/**', mockApi(false))
 
   // 引导流：guest 直访受保护页 `/` → 守卫读取 `/auth/setup-status`→true
-  // → 重定向 `/setup` → 引导页渲染（应用名 + intro + 三步指示）。
+  // → 重定向 `/setup` → 部署 Token 输入页渲染。
   // 比直接 goto `/setup` 更忠实——实际走 setup-needed 重定向路径。
   try {
     await page.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' })
@@ -599,8 +605,7 @@ async function runGuest(browser) {
       .waitFor({ timeout: 10000 })
     await expectUrl(page, '/setup', 'setup-needed redirect')
     await page.locator('.setup-intro').waitFor({ timeout: 5000 })
-    // NSteps 渲染 .n-step div（早前 SetupView 迁移 Naive UI 后选择器由 li 修正）。
-    await page.locator('.setup-steps .n-step').first().waitFor({ timeout: 5000 })
+    await page.locator('input[name="setup-token"]').waitFor({ timeout: 5000 })
     ok('setup wizard renders (via redirect)', true)
   } catch (err) {
     ok('setup wizard renders (via redirect)', false, err.message)

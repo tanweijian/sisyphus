@@ -265,8 +265,10 @@ export function createHandlers(options: MockHandlerOptions) {
     setupStatus: http.get('/api/v1/auth/setup-status', () =>
       HttpResponse.json({ setup_needed: false })),
 
-    // 合法提交（SetupView 首装建号，直访 /setup 演示）：201 模拟空库建号成功。
-    setup: http.post('/api/v1/auth/setup', async ({ request }) => {
+    setupVerify: http.post('/api/v1/auth/setup/verify', async () =>
+      new HttpResponse(null, { status: 204 })),
+    setupConfig: http.get('/api/v1/auth/setup/config', () => HttpResponse.json({ data_dir: '/data' })),
+    setupComplete: http.post('/api/v1/auth/setup/complete', async ({ request }) => {
       await delay(250)
       const body = (await request.json()) as { username?: string; password?: string }
       const username = body.username?.trim() ?? ''

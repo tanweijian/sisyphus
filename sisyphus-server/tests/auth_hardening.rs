@@ -10,7 +10,8 @@ use std::net::SocketAddr;
 mod common;
 
 use common::{
-    TestApp, body_json, custom_req, post, req_with_cookie, setup_and_login, test_app, test_app_at,
+    TestApp, body_json, custom_req, req_with_cookie, setup_and_login, setup_complete, test_app,
+    test_app_at,
 };
 
 const SETUP_BODY: &str = r#"{ "username": "admin", "password": "admin-password-1" }"#;
@@ -86,7 +87,7 @@ async fn authed(
 #[tokio::test]
 async fn sixth_login_attempt_is_429_even_with_correct_password() {
     let app = test_app().await;
-    post(&app, "/api/v1/auth/setup", SETUP_BODY).await;
+    setup_complete(&app, SETUP_BODY).await;
 
     for i in 1..=5 {
         let resp = login_from(&app, WRONG_LOGIN_BODY, peer(1)).await;
@@ -128,7 +129,7 @@ async fn sixth_login_attempt_is_429_even_with_correct_password() {
 #[tokio::test]
 async fn per_username_cooldown_blocks_login_from_a_different_ip() {
     let app = test_app().await;
-    post(&app, "/api/v1/auth/setup", SETUP_BODY).await;
+    setup_complete(&app, SETUP_BODY).await;
 
     for _ in 0..5 {
         login_from(&app, WRONG_LOGIN_BODY, peer(1)).await;
@@ -147,7 +148,7 @@ async fn per_username_cooldown_blocks_login_from_a_different_ip() {
 #[tokio::test]
 async fn per_ip_cooldown_blocks_other_usernames_from_same_ip() {
     let app = test_app().await;
-    post(&app, "/api/v1/auth/setup", SETUP_BODY).await;
+    setup_complete(&app, SETUP_BODY).await;
 
     // 以不存在的用户名失败 5 次（每次双键各记一笔：ip 键累计满 5）。
     for _ in 0..5 {
@@ -176,7 +177,7 @@ async fn rate_limit_state_clears_on_reassembly() {
     .expect("目录布局");
 
     let app1 = test_app_at(dir.path()).await;
-    post(&app1, "/api/v1/auth/setup", SETUP_BODY).await;
+    setup_complete(&app1, SETUP_BODY).await;
     for _ in 0..5 {
         login_from(&app1, WRONG_LOGIN_BODY, peer(4)).await;
     }

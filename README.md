@@ -22,11 +22,7 @@ cargo build --workspace
 ./target/debug/sisyphus-server --data-dir ./data
 ```
 
-首次启动自动生成 `config.toml` 与 `master.key`，并前向迁移数据库。打开 http://localhost:8080 按 Web 初始化引导创建首个管理员；无浏览器环境可用 headless CLI：
-
-```bash
-./target/debug/sisyphus-server --data-dir ./data admin create --password-stdin admin
-```
+首次启动自动生成 `config.toml` 与 `master.key`，并前向迁移数据库。全新实例会在 Server 的专用启动输出中显示一次 Setup Token。打开 http://localhost:8080，在 Web 输入该 Token，然后创建自选用户名和密码的首位超级管理员。重启前未完成初始化时，旧 Token 失效，以本次启动输出为准；完成后进入登录页。
 
 ### 接入一台构建机（Agent）
 
@@ -59,16 +55,15 @@ npm run dev    # http://localhost:5173，/api 代理到本机 Server 8080
 docker build -t sisyphus-server .
 ```
 
-**运行 + 建首个管理员**：
+**运行并完成首次 Setup**：
 
 ```bash
-# 建管理员（headless，密码经 stdin 读取不进进程列表）
-docker run --rm -i -v ./data:/data sisyphus-server \
-  admin create --password-stdin admin <<< 'your-admin-password'
-
 # 常驻（8080 = REST + Web UI）
 docker run -d --name sisyphus-server -p 8080:8080 -v ./data:/data sisyphus-server
+docker logs sisyphus-server  # 从启动输出读取 Setup Token
 ```
+
+随后打开 Web Setup 输入 Token 并创建首位超级管理员。
 
 官方镜像 `ghcr.io/godreach/sisyphus-server:latest` 为 linux/amd64 + arm64 多架构 manifest（由 release 工作流在各平台原生构建）；本地 `docker build` 产单架构镜像。需要远端 Agent 经 gRPC 接入时，覆盖 `SISYPHUS_GRPC_ADDR=0.0.0.0:50051` 并发布 50051 端口——完整示例见 [examples/docker-compose.yml](examples/docker-compose.yml)。
 
