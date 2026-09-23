@@ -47,6 +47,32 @@ export default defineConfig({
       '@': fileURLToPath(new URL('./src', import.meta.url)),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const moduleId = id.replaceAll('\\', '/')
+          if (!moduleId.includes('/node_modules/')) return
+
+          if (
+            moduleId.includes('/node_modules/vue/') ||
+            moduleId.includes('/node_modules/@vue/') ||
+            moduleId.includes('/node_modules/vue-router/') ||
+            moduleId.includes('/node_modules/pinia/')
+          ) {
+            return 'vue-vendor'
+          }
+
+          if (
+            moduleId.includes('/node_modules/vue-i18n/') ||
+            moduleId.includes('/node_modules/@intlify/')
+          ) {
+            return 'i18n-vendor'
+          }
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     proxy: {
