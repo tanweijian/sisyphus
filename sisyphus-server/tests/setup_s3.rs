@@ -41,6 +41,136 @@ fn repo_dir() -> tempfile::TempDir {
 }
 
 #[tokio::test]
+async fn log_backend_requires_s3_and_can_be_corrected_before_setup_completes() {
+    let dir = repo_dir();
+    let app = test_app_at(dir.path()).await;
+    let cookie = setup_cookie(&app).await;
+    let described = body_json(
+        req_with_cookie(
+            &app,
+            "GET",
+            "/api/v1/auth/setup/config",
+            None,
+            Some(&cookie),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(described["log_archive_backend"]["value"], "local");
+    assert_eq!(described["log_archive_backend"]["source"], "default");
+    assert_eq!(described["log_archive_backend"]["editable"], true);
+
+    let invalid = req_with_cookie(
+        &app,
+        "POST",
+        "/api/v1/auth/setup/complete",
+        Some(
+            r#"{"username":"owner","password":"owner-password","log_archive_backend":"s3"}"#.into(),
+        ),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(app.state.users.setup_needed().await.unwrap());
+
+    let corrected = req_with_cookie(
+        &app,
+        "POST",
+        "/api/v1/auth/setup/complete",
+        Some(r#"{"username":"owner","password":"owner-password","log_archive_backend":"local","log_retention_days":7}"#.into()),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(corrected.status(), StatusCode::CREATED);
+    assert_eq!(body_json(corrected).await["restart_required"], true);
+    drop(app);
+
+    let restarted = Config::load(
+        dir.path().to_path_buf(),
+        Overrides::default(),
+        Overrides::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        restarted.log_archive_backend,
+        sisyphus_server::config::LogArchiveBackend::Local
+    );
+    assert_eq!(restarted.log_retention_days, 7);
+    assert_eq!(
+        restarted.retention_days, 30,
+        "log retention is independent of artifact retention"
+    );
+}
+
+#[tokio::test]
+async fn cli_and_environment_log_settings_are_read_only_and_never_persisted_by_setup() {
+    let dir = repo_dir();
+    let env = Overrides {
+        log_archive_backend: Some("local".into()),
+        log_retention_days: Some("11".into()),
+        ..Overrides::default()
+    };
+    let cli = Overrides {
+        log_retention_days: Some("13".into()),
+        ..Overrides::default()
+    };
+    let config = Config::load(dir.path().to_path_buf(), cli, env).unwrap();
+    let pool = sisyphus_server::store::bootstrap(dir.path()).await.unwrap();
+    let key = sisyphus_server::secrets::ensure_master_key(&config.master_key_path).unwrap();
+    let state = AppState::new(
+        pool,
+        dir.path().to_path_buf(),
+        false,
+        key,
+        config.poll_interval_minutes,
+        config.retention_days,
+        config.metrics_auth,
+    )
+    .await
+    .unwrap()
+    .with_setup_paths(&config);
+    let app = test_app_from_state(state, dir.path());
+    let cookie = setup_cookie(&app).await;
+    let described = body_json(
+        req_with_cookie(
+            &app,
+            "GET",
+            "/api/v1/auth/setup/config",
+            None,
+            Some(&cookie),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(described["log_archive_backend"]["value"], "local");
+    assert_eq!(described["log_archive_backend"]["source"], "environment");
+    assert_eq!(described["log_archive_backend"]["editable"], false);
+    assert_eq!(described["log_retention_days"]["value"], 13);
+    assert_eq!(described["log_retention_days"]["source"], "cli");
+    assert_eq!(described["log_retention_days"]["editable"], false);
+    let before = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+
+    for field in [r#""log_archive_backend":"s3""#, r#""log_retention_days":5"#] {
+        let body = format!(r#"{{"username":"owner","password":"owner-password",{field}}}"#);
+        let rejected = req_with_cookie(
+            &app,
+            "POST",
+            "/api/v1/auth/setup/complete",
+            Some(body),
+            Some(&cookie),
+        )
+        .await;
+        assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    assert!(app.state.users.setup_needed().await.unwrap());
+    let persisted = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert_eq!(
+        persisted, before,
+        "rejected writes must leave the file untouched"
+    );
+}
+
+#[tokio::test]
 async fn invalid_s3_can_be_retried_then_activates_after_restart() {
     let dir = repo_dir();
     let app = test_app_at(dir.path()).await;

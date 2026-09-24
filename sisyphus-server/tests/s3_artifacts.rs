@@ -396,15 +396,21 @@ async fn harness_with_setup_mode(
         .unwrap()
         .with_setup_paths(&initial_config);
         let initial_app = common::test_app_from_state(initial_state, dir.path());
-        let setup_body = serde_json::json!({
+        let mut setup_body = serde_json::json!({
             "username": "admin", "password": "admin-password-1",
             "s3": {
                 "endpoint": cfg.endpoint.clone(), "region": cfg.region.clone(), "bucket": cfg.bucket.clone(),
                 "prefix": cfg.prefix.clone(), "access_key_id": cfg.access_key_id.clone(),
                 "secret_access_key": cfg.secret_access_key.clone(),
             }
-        }).to_string();
-        let result = common::setup_complete(&initial_app, &setup_body).await;
+        });
+        if let Some(choice) = backend {
+            setup_body["log_archive_backend"] = serde_json::json!(match choice {
+                sisyphus_server::config::LogArchiveBackend::Local => "local",
+                sisyphus_server::config::LogArchiveBackend::S3 => "s3",
+            });
+        }
+        let result = common::setup_complete(&initial_app, &setup_body.to_string()).await;
         assert_eq!(result.status(), 201, "Setup 应保存 S3 配置");
         assert_eq!(common::body_json(result).await["restart_required"], true);
         drop(initial_app);
@@ -447,13 +453,14 @@ async fn harness_with_setup_mode(
     if let Some(config) = restarted_config.as_ref() {
         assert_eq!(
             config.log_archive_backend,
-            sisyphus_server::config::LogArchiveBackend::S3
+            backend.unwrap_or(sisyphus_server::config::LogArchiveBackend::S3),
+            "restart must load the archive backend selected in Setup"
         );
         state = state
             .with_setup_paths(config)
             .with_log_archive_backend(config.log_archive_backend);
     }
-    if let Some(backend) = backend {
+    if let Some(backend) = backend.filter(|_| !via_setup) {
         state = state.with_log_archive_backend(backend);
     }
     let app = common::test_app_from_state(state.clone(), dir.path());
@@ -972,6 +979,144 @@ async fn configured_local_log_backend_keeps_server_upload_when_s3_exists() {
     .await;
     assert_eq!(response.status(), 200);
     assert_eq!(common::body_text(response).await, "one\ntwo\n");
+}
+
+#[tokio::test]
+async fn setup_selected_local_backend_survives_restart_and_stores_new_log_locally() {
+    let h = harness_with_setup_mode(
+        sisyphus_server::api::ArtifactTransferLimits::default(),
+        Some(sisyphus_server::config::LogArchiveBackend::Local),
+        true,
+    )
+    .await;
+    let (archive, index) = two_frame_log_archive(h.job_a);
+    let path = format!("/api/v1/agent/log-archives/{}/1/upload-url", h.job_a);
+    let response =
+        agent_post_json(&h, &path, &serde_json::json!({"index": index}).to_string()).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(common::body_json(response).await["backend"], "local");
+
+    let upload = axum::http::Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/v1/agent/log-archives/{}/1?size={}&sha256={}",
+            h.job_a,
+            archive.len(),
+            sha256_hex(&archive)
+        ))
+        .header("authorization", format!("Bearer {}", h.agent_token))
+        .header("x-sisyphus-archive-index", index.to_string())
+        .extension(axum::extract::ConnectInfo(DEFAULT_PEER))
+        .body(axum::body::Body::from(archive))
+        .unwrap();
+    assert_eq!(
+        h.app.router.clone().oneshot(upload).await.unwrap().status(),
+        200
+    );
+    let path = format!(
+        "/api/v1/projects/demo/pipelines/release/builds/{}/jobs/build/attempts/1/logs",
+        h.build.number
+    );
+    assert_eq!(
+        common::body_text(viewer_get(&h, &path).await).await,
+        "one\ntwo\n"
+    );
+    assert!(
+        h.mock
+            .objects
+            .lock()
+            .unwrap()
+            .keys()
+            .all(|key| !key.contains("/logs/"))
+    );
+
+    let switched_config = sisyphus_server::config::Config::load(
+        h._dir.path().to_path_buf(),
+        sisyphus_server::config::Overrides {
+            log_archive_backend: Some("s3".into()),
+            ..Default::default()
+        },
+        Default::default(),
+    )
+    .unwrap();
+    let switched_state = h
+        .app
+        .state
+        .clone()
+        .with_setup_paths(&switched_config)
+        .with_log_archive_backend(switched_config.log_archive_backend);
+    let switched = common::test_app_from_state(switched_state, h._dir.path());
+    let old_archive = common::req_with_cookie(&switched, "GET", &path, None, Some(&h.cookie)).await;
+    assert_eq!(old_archive.status(), 200);
+    assert_eq!(common::body_text(old_archive).await, "one\ntwo\n");
+}
+
+#[tokio::test]
+async fn setup_default_s3_backend_survives_restart_and_stores_new_log_in_s3() {
+    let h = harness_with_setup_mode(
+        sisyphus_server::api::ArtifactTransferLimits::default(),
+        None,
+        true,
+    )
+    .await;
+    let (archive, index) = two_frame_log_archive(h.job_a);
+    let path = format!("/api/v1/agent/log-archives/{}/1/upload-url", h.job_a);
+    let response =
+        agent_post_json(&h, &path, &serde_json::json!({"index": index}).to_string()).await;
+    assert_eq!(response.status(), 200);
+    let grant = common::body_json(response).await;
+    assert_eq!(grant["backend"], "s3");
+    http_client()
+        .put(grant["url"].as_str().unwrap())
+        .body(archive)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let complete = format!("/api/v1/agent/log-archives/{}/1/complete", h.job_a);
+    assert_eq!(agent_post_json(&h, &complete, "{}").await.status(), 200);
+    let path = format!(
+        "/api/v1/projects/demo/pipelines/release/builds/{}/jobs/build/attempts/1/logs",
+        h.build.number
+    );
+    assert_eq!(
+        common::body_text(viewer_get(&h, &path).await).await,
+        "one\ntwo\n"
+    );
+    assert!(
+        h.mock
+            .objects
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|key| key.contains("/logs/final/"))
+    );
+
+    // A later restart may choose local for new archives; this S3 archive keeps its own locator.
+    let switched_config = sisyphus_server::config::Config::load(
+        h._dir.path().to_path_buf(),
+        sisyphus_server::config::Overrides {
+            log_archive_backend: Some("local".into()),
+            ..Default::default()
+        },
+        Default::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        switched_config.log_archive_backend,
+        sisyphus_server::config::LogArchiveBackend::Local
+    );
+    let switched_state = h
+        .app
+        .state
+        .clone()
+        .with_setup_paths(&switched_config)
+        .with_log_archive_backend(switched_config.log_archive_backend);
+    let switched = common::test_app_from_state(switched_state, h._dir.path());
+    let old_archive = common::req_with_cookie(&switched, "GET", &path, None, Some(&h.cookie)).await;
+    assert_eq!(old_archive.status(), 200);
+    assert_eq!(common::body_text(old_archive).await, "one\ntwo\n");
 }
 
 #[tokio::test]

@@ -200,7 +200,11 @@ async function completeSetup(): Promise<void> {
               <option value="local">local</option>
               <option value="s3" :disabled="!s3Enabled">S3</option>
             </select>
-            <span class="setup-field-hint">{{ sourceLabel(setupConfig.log_archive_backend) }} · {{ setupConfig.log_archive_backend.editable ? t('setup.editable') : t('setup.readOnly') }}</span>
+            <span class="setup-field-hint">
+              {{ setupConfig.log_archive_backend.value === 's3' ? 'S3' : 'local' }} {{ t('setup.activeValue') }} ·
+              {{ sourceLabel(setupConfig.log_archive_backend) }} ·
+              {{ setupConfig.log_archive_backend.editable ? t('setup.editable') : t('setup.readOnly') }}
+            </span>
           </div>
           <div class="setup-retention">
             <h3 class="setup-subtitle">{{ t('setup.retentionTitle') }}</h3>

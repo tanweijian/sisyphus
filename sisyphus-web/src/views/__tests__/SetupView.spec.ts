@@ -204,4 +204,48 @@ describe('first-run Setup', () => {
     expect(payload.s3).toEqual({ region: 'eu-west-1' })
     expect((wrapper.get('input[name="setup-s3-region"]').element as HTMLInputElement).value).toBe('eu-west-1')
   })
+
+  it('shows the active archive backend while submitting an explicit local choice with S3', async () => {
+    const configured = structuredClone(setupPaths)
+    configured.s3.configured = true
+    configured.log_archive_backend = { value: 's3', source: 'default', editable: true }
+    fetchMock
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(jsonResponse(200, configured))
+      .mockResolvedValueOnce(jsonResponse(201, { username: 'admin', is_admin: true, restart_required: true }))
+
+    await wrapper.get('input[name="setup-token"]').setValue('token')
+    await button(wrapper, '验证 Token').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('select[name="setup-log-backend"]').exists()).toBe(true))
+    expect(wrapper.text()).toContain('S3 当前生效')
+    await wrapper.get('select[name="setup-log-backend"]').setValue('local')
+    await wrapper.get('input[name="admin-password"]').setValue('owner-password')
+    await button(wrapper, '创建管理员').trigger('click')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('初始化完成，请重启 Server'))
+    const payload = JSON.parse((fetchMock.mock.calls[2]?.[1] as RequestInit).body as string)
+    expect(payload.log_archive_backend).toBe('local')
+  })
+
+  it('keeps an environment-controlled archive backend read only in the Web request', async () => {
+    const configured = structuredClone(setupPaths)
+    configured.s3.configured = true
+    configured.log_archive_backend = { value: 'local', source: 'environment', editable: false }
+    fetchMock
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(jsonResponse(200, configured))
+      .mockResolvedValueOnce(jsonResponse(201, { username: 'admin', is_admin: true, restart_required: true }))
+
+    await wrapper.get('input[name="setup-token"]').setValue('token')
+    await button(wrapper, '验证 Token').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('select[name="setup-log-backend"]').exists()).toBe(true))
+    expect((wrapper.get('select[name="setup-log-backend"]').element as HTMLSelectElement).disabled).toBe(true)
+    expect(wrapper.text()).toContain('local 当前生效')
+    await wrapper.get('input[name="admin-password"]').setValue('owner-password')
+    await wrapper.get('input[name="setup-log-retention-days"]').setValue('21')
+    await button(wrapper, '创建管理员').trigger('click')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('初始化完成，请重启 Server'))
+    const payload = JSON.parse((fetchMock.mock.calls[2]?.[1] as RequestInit).body as string)
+    expect(payload).not.toHaveProperty('log_archive_backend')
+    expect(payload.log_retention_days).toBe(21)
+  })
 })

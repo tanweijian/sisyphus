@@ -12,4 +12,14 @@
 Server 启动前调整；默认值和 config.toml 值可随首位管理员创建一起写入 config.toml。
 写入成功后页面会明确提示重启，重启前运行中的 Server 仍使用原值。
 
+首次 Setup 还会显示新日志归档后端的当前生效值、来源和可编辑性。未配置 S3 时只能选
+`local`；配置 S3 后默认 `s3`，也可显式选 `local`。Web 仅保存可编辑的选择到
+`[storage] log_archive_backend`；`--log-archive-backend` 和
+`SISYPHUS_LOG_ARCHIVE_BACKEND` 控制的值只读，优先级依次为 CLI、环境变量、
+`config.toml`、默认值。选择 `s3` 却没有完整可用的 S3 配置时，Setup 会报错并允许修改
+后重试，不会完成初始化。保存后需重启 Server；新 attempt 归档使用重启后生效的后端，
+已有归档按各自记录的 `local` 或 `s3` 后端继续读取。日志归档的
+`log_retention_days` 与本地产物的 `retention_days` 独立；S3 产物默认永久保留，
+不改变日志保留期。
+
 日常清理低频扫描到期归档，手动清理终态构建立即撤销该构建日志并删除正文和索引。S3 删除失败保留登记，下一轮重试。清理后保留状态墓碑，迟到上传不可重新发布日志；日志页面显示清理或丢失原因。备份须同时覆盖 Server SQLite/归档后端和仍持有未确认正文的 Agent 数据目录。
