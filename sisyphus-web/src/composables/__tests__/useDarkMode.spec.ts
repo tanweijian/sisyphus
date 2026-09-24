@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { nextTick } from 'vue'
 import { useDarkMode, type ThemePreference } from '@/composables/useDarkMode'
 
@@ -102,8 +102,8 @@ describe('useDarkMode', () => {
 
 interface MockMediaQueryList {
   matches: boolean
-  addEventListener: ReturnType<typeof vi.fn>
-  removeEventListener: ReturnType<typeof vi.fn>
+  addEventListener: Mock
+  removeEventListener: Mock
   _simulateChange: (matches: boolean) => void
 }
 

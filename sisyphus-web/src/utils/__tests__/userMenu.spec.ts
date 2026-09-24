@@ -6,7 +6,7 @@
 // 说明：naive-ui 二级菜单的悬停展开是库内行为，jsdom 合成事件无法触达
 // （最小实验验证）——故 App.spec 只断言父项存在，叶子交互测在本模块。
 
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi, type Mock } from 'vitest'
 
 import { applyUserMenuKey, buildUserMenuOptions, type UserMenuActions } from '@/utils/userMenu'
 
@@ -83,7 +83,7 @@ describe('buildUserMenuOptions（二级子菜单结构）', () => {
 })
 
 describe('applyUserMenuKey（键分发）', () => {
-  function spyActions(): UserMenuActions & Record<'setLocale' | 'setThemePreference' | 'navigate' | 'logout', ReturnType<typeof vi.fn>> {
+  function spyActions(): UserMenuActions & Record<'setLocale' | 'setThemePreference' | 'navigate' | 'logout', Mock> {
     return {
       setLocale: vi.fn(),
       setThemePreference: vi.fn(),

@@ -6,7 +6,7 @@
 // - 窄屏（<768px）侧栏折叠为汉堡 + NDrawer（#87 行为保留）。
 // 只测外部行为（DOM 事件 + 请求形态），API 层以 fetch mock 驱动。
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
@@ -605,8 +605,8 @@ describe('App 壳（语言/主题收进用户卡菜单，票 #104 裁定 G3/G4�
 
 interface MockMediaQueryList {
   matches: boolean
-  addEventListener: ReturnType<typeof vi.fn>
-  removeEventListener: ReturnType<typeof vi.fn>
+  addEventListener: Mock
+  removeEventListener: Mock
   _simulateChange: (matches: boolean) => void
 }
 

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { effectScope, nextTick } from 'vue'
 import { useBreakpoint } from '@/composables/useBreakpoint'
 
@@ -72,8 +72,8 @@ describe('useBreakpoint', () => {
 
 interface MockMediaQueryList {
   matches: boolean
-  addEventListener: ReturnType<typeof vi.fn>
-  removeEventListener: ReturnType<typeof vi.fn>
+  addEventListener: Mock
+  removeEventListener: Mock
   _simulateChange: (matches: boolean) => void
 }
 

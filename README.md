@@ -13,7 +13,7 @@
 
 ## Get Started
 
-前置：Rust toolchain（vendored protoc，无需系统 protoc）；前端开发需 Node.js ≥ 18。
+前置：Rust toolchain（vendored protoc，无需系统 protoc）；前端开发需 Node.js ≥ 24。
 
 ### 本地构建并启动 Server
 

@@ -8,7 +8,7 @@
 //   已登录及 dismiss 后均返回 false。
 // 只测外部行为（status 状态迁移），fetch 以 mock 驱动。
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 
 import { useAuthStore } from '@/stores/auth'
@@ -202,7 +202,7 @@ describe('auth store 空库判定（B4-T2，ADR-0010）', () => {
 // 里把 /login?redirect=/login 无限嵌套重载（jsdom 的 location.assign 是空
 // 操作测不出，真实浏览器才暴露——headless 冒烟抓到）。
 describe('auth store 401 回跳边界（B4-T9：仅使用中过期回跳）', () => {
-  let assignSpy: ReturnType<typeof vi.fn>
+  let assignSpy: Mock
 
   beforeEach(() => {
     setActivePinia(createPinia())
