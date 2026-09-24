@@ -65,7 +65,7 @@ const AUTHED_PAGES = [
 // 认证面（公开页，无壳居中）：登录表单 / 初始化引导 / 404。
 const GUEST_PAGES = [
   { path: '/login', name: 'login', wait: 'input[name="username"]' },
-  { path: '/setup', name: 'setup', wait: '.setup-intro' },
+  { path: '/setup', name: 'setup', wait: 'input[name="setup-token"]' },
   { path: '/no-such-page', name: 'not-found', wait: '.not-found-page' },
 ]
 

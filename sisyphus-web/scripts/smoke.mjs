@@ -604,7 +604,6 @@ async function runGuest(browser) {
       .first()
       .waitFor({ timeout: 10000 })
     await expectUrl(page, '/setup', 'setup-needed redirect')
-    await page.locator('.setup-intro').waitFor({ timeout: 5000 })
     await page.locator('input[name="setup-token"]').waitFor({ timeout: 5000 })
     ok('setup wizard renders (via redirect)', true)
   } catch (err) {

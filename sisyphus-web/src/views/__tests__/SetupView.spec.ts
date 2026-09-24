@@ -18,6 +18,18 @@ function button(wrapper: VueWrapper, label: string) {
   return found
 }
 
+async function advanceToStorage(wrapper: VueWrapper): Promise<void> {
+  await vi.waitFor(() => expect(wrapper.find('.setup-paths').exists()).toBe(true))
+  await button(wrapper, '下一步').trigger('click')
+  await vi.waitFor(() => expect(wrapper.find('input[name="setup-retention-days"]').exists()).toBe(true))
+}
+
+async function advanceToAdmin(wrapper: VueWrapper): Promise<void> {
+  await advanceToStorage(wrapper)
+  await button(wrapper, '下一步').trigger('click')
+  await vi.waitFor(() => expect(wrapper.find('input[name="admin-username"]').exists()).toBe(true))
+}
+
 const setupPaths = {
   data_dir: { value: '/data', source: 'environment', editable: false },
   local_artifacts: { value: '/data/artifacts', source: 'environment', editable: false },
@@ -67,23 +79,45 @@ describe('first-run Setup', () => {
     fetchMock.mockReset()
   })
 
+  it('shows startup paths with consistent separators', async () => {
+    const config = structuredClone(setupPaths)
+    config.data_dir.value = './data'
+    config.local_artifacts.value = './data\\artifacts'
+    config.master_key_path.value = './data\\master.key'
+    fetchMock
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(jsonResponse(200, config))
+
+    await wrapper.get('input[name="setup-token"]').setValue('setup-token')
+    await button(wrapper, '验证').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('.setup-paths').exists()).toBe(true))
+
+    expect(wrapper.findAll('.setup-paths code').map((path) => path.text())).toEqual([
+      './data',
+      './data/artifacts',
+      './data/master.key',
+    ])
+  })
+
   it('exchanges the token in a POST body, then creates the first admin and goes to login', async () => {
     fetchMock
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
       .mockResolvedValueOnce(jsonResponse(200, setupPaths))
       .mockResolvedValueOnce(jsonResponse(201, { username: 'owner', is_admin: true }))
 
-    expect(wrapper.text()).toContain('验证部署者身份')
+    expect(wrapper.text()).not.toContain('验证部署者身份')
     expect(wrapper.text()).not.toContain('构建机')
     expect(wrapper.text()).not.toContain('全部跳过')
     await wrapper.get('input[name="setup-token"]').setValue('secret-setup-token')
-    await button(wrapper, '验证 Token').trigger('click')
-    await vi.waitFor(() => expect(wrapper.find('input[name="admin-username"]').exists()).toBe(true))
+    await button(wrapper, '验证').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('.setup-paths').exists()).toBe(true))
+    expect(wrapper.find('input[name="admin-username"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('/data/artifacts')
     expect(wrapper.text()).toContain('/keys/master.key')
     expect(wrapper.text()).toContain('环境变量')
     expect(wrapper.text()).toContain('只读')
     expect(wrapper.text()).toContain('重启 Server')
+    await button(wrapper, '下一步').trigger('click')
     expect((wrapper.get('input[name="setup-retention-days"]').element as HTMLInputElement).value).toBe('30')
     expect((wrapper.get('input[name="setup-log-retention-days"]').element as HTMLInputElement).value).toBe('30')
     expect(wrapper.text()).not.toContain('注册 Agent')
@@ -94,10 +128,11 @@ describe('first-run Setup', () => {
     expect(verifyInit.credentials).toBe('include')
     expect(fetchMock.mock.calls[1]?.[0]).toBe('/api/v1/auth/setup/config')
 
-    await wrapper.get('input[name="admin-username"]').setValue('owner')
-    await wrapper.get('input[name="admin-password"]').setValue('owner-password')
     await wrapper.get('input[name="setup-retention-days"]').setValue('14')
     await wrapper.get('input[name="setup-log-retention-days"]').setValue('21')
+    await button(wrapper, '下一步').trigger('click')
+    await wrapper.get('input[name="admin-username"]').setValue('owner')
+    await wrapper.get('input[name="admin-password"]').setValue('owner-password')
     await button(wrapper, '创建管理员').trigger('click')
     await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('login'))
     const [completeUrl, completeInit] = fetchMock.mock.calls[2] as [string, RequestInit]
@@ -117,11 +152,11 @@ describe('first-run Setup', () => {
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
       .mockResolvedValueOnce(jsonResponse(200, setupPaths))
     await wrapper.get('input[name="setup-token"]').setValue('wrong')
-    await button(wrapper, '验证 Token').trigger('click')
+    await button(wrapper, '验证').trigger('click')
     await vi.waitFor(() => expect(wrapper.get('[role="alert"]').text()).toContain('Token 无效'))
     await wrapper.get('input[name="setup-token"]').setValue('correct')
-    await button(wrapper, '验证 Token').trigger('click')
-    await vi.waitFor(() => expect(wrapper.find('input[name="admin-username"]').exists()).toBe(true))
+    await button(wrapper, '验证').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('.setup-paths').exists()).toBe(true))
   })
 
   it('returns to token entry when the short-lived Setup authorization expires', async () => {
@@ -130,11 +165,11 @@ describe('first-run Setup', () => {
       .mockResolvedValueOnce(jsonResponse(200, setupPaths))
       .mockResolvedValueOnce(jsonResponse(401, { code: 'UNAUTHORIZED', message: 'expired' }))
     await wrapper.get('input[name="setup-token"]').setValue('token')
-    await button(wrapper, '验证 Token').trigger('click')
-    await vi.waitFor(() => expect(wrapper.find('input[name="admin-username"]').exists()).toBe(true))
+    await button(wrapper, '验证').trigger('click')
+    await advanceToAdmin(wrapper)
     await wrapper.get('input[name="admin-password"]').setValue('long-password')
     await button(wrapper, '创建管理员').trigger('click')
-    await vi.waitFor(() => expect(wrapper.text()).toContain('验证部署者身份'))
+    await vi.waitFor(() => expect(wrapper.find('input[name="setup-token"]').exists()).toBe(true))
     expect(wrapper.get('[role="alert"]').text()).toContain('授权已过期')
   })
 
@@ -143,14 +178,31 @@ describe('first-run Setup', () => {
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
       .mockResolvedValueOnce(jsonResponse(200, setupPaths))
     await wrapper.get('input[name="setup-token"]').setValue('token')
-    await button(wrapper, '验证 Token').trigger('click')
-    await vi.waitFor(() => expect(wrapper.find('input[name="admin-username"]').exists()).toBe(true))
+    await button(wrapper, '验证').trigger('click')
+    await advanceToStorage(wrapper)
     await wrapper.get('input[name="setup-retention-days"]').setValue('0')
-    await wrapper.get('input[name="admin-password"]').setValue('long-password')
-    await button(wrapper, '创建管理员').trigger('click')
+    await button(wrapper, '下一步').trigger('click')
     expect((wrapper.get('input[name="setup-retention-days"]').element as HTMLInputElement).value).toBe('0')
     expect(wrapper.get('[role="alert"]').text()).toContain('保留期必须')
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('skips optional storage changes before creating the admin', async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(jsonResponse(200, setupPaths))
+      .mockResolvedValueOnce(jsonResponse(201, { username: 'admin', is_admin: true, restart_required: false }))
+    await wrapper.get('input[name="setup-token"]').setValue('token')
+    await button(wrapper, '验证').trigger('click')
+    await advanceToStorage(wrapper)
+    await wrapper.get('input[name="setup-retention-days"]').setValue('14')
+    await button(wrapper, '跳过此步').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('input[name="admin-password"]').exists()).toBe(true))
+    await wrapper.get('input[name="admin-password"]').setValue('owner-password')
+    await button(wrapper, '创建管理员').trigger('click')
+    await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('login'))
+    const payload = JSON.parse((fetchMock.mock.calls[2]?.[1] as RequestInit).body as string)
+    expect(payload).toEqual({ username: 'admin', password: 'owner-password' })
   })
 
   it('submits a new S3 backend and holds the restart instruction after completion', async () => {
@@ -159,14 +211,15 @@ describe('first-run Setup', () => {
       .mockResolvedValueOnce(jsonResponse(200, setupPaths))
       .mockResolvedValueOnce(jsonResponse(201, { username: 'admin', is_admin: true, restart_required: true }))
     await wrapper.get('input[name="setup-token"]').setValue('token')
-    await button(wrapper, '验证 Token').trigger('click')
-    await vi.waitFor(() => expect(wrapper.find('input[name="admin-username"]').exists()).toBe(true))
+    await button(wrapper, '验证').trigger('click')
+    await advanceToStorage(wrapper)
     await wrapper.get('input[name="setup-s3-enabled"]').setValue(true)
     await wrapper.get('input[name="setup-s3-endpoint"]').setValue('https://s3.example.test')
     await wrapper.get('input[name="setup-s3-region"]').setValue('us-east-1')
     await wrapper.get('input[name="setup-s3-bucket"]').setValue('artifacts')
     await wrapper.get('input[name="setup-s3-access-key-id"]').setValue('key')
     await wrapper.get('input[name="setup-s3-secret-access-key"]').setValue('secret')
+    await button(wrapper, '下一步').trigger('click')
     await wrapper.get('input[name="admin-password"]').setValue('owner-password')
     await button(wrapper, '创建管理员').trigger('click')
     await vi.waitFor(() => expect(wrapper.text()).toContain('初始化完成，请重启 Server'))
@@ -190,18 +243,20 @@ describe('first-run Setup', () => {
       .mockResolvedValueOnce(jsonResponse(200, configured))
       .mockResolvedValueOnce(jsonResponse(422, { code: 'VALIDATION_FAILED', message: '连接失败' }))
     await wrapper.get('input[name="setup-token"]').setValue('token')
-    await button(wrapper, '验证 Token').trigger('click')
-    await vi.waitFor(() => expect(wrapper.find('input[name="setup-s3-region"]').exists()).toBe(true))
+    await button(wrapper, '验证').trigger('click')
+    await advanceToStorage(wrapper)
     expect((wrapper.get('input[name="setup-s3-endpoint"]').element as HTMLInputElement).disabled).toBe(true)
     expect((wrapper.get('input[name="setup-s3-secret-access-key"]').element as HTMLInputElement).disabled).toBe(true)
     expect(wrapper.text()).toContain('已配置')
     expect(wrapper.html()).not.toContain('env-secret')
     await wrapper.get('input[name="setup-s3-region"]').setValue('eu-west-1')
+    await button(wrapper, '下一步').trigger('click')
     await wrapper.get('input[name="admin-password"]').setValue('owner-password')
     await button(wrapper, '创建管理员').trigger('click')
     await vi.waitFor(() => expect(wrapper.get('[role="alert"]').text()).toContain('连接失败'))
     const payload = JSON.parse((fetchMock.mock.calls[2]?.[1] as RequestInit).body as string)
     expect(payload.s3).toEqual({ region: 'eu-west-1' })
+    await button(wrapper, '上一步').trigger('click')
     expect((wrapper.get('input[name="setup-s3-region"]').element as HTMLInputElement).value).toBe('eu-west-1')
   })
 
@@ -215,10 +270,11 @@ describe('first-run Setup', () => {
       .mockResolvedValueOnce(jsonResponse(201, { username: 'admin', is_admin: true, restart_required: true }))
 
     await wrapper.get('input[name="setup-token"]').setValue('token')
-    await button(wrapper, '验证 Token').trigger('click')
-    await vi.waitFor(() => expect(wrapper.find('select[name="setup-log-backend"]').exists()).toBe(true))
+    await button(wrapper, '验证').trigger('click')
+    await advanceToStorage(wrapper)
     expect(wrapper.text()).toContain('S3 当前生效')
     await wrapper.get('select[name="setup-log-backend"]').setValue('local')
+    await button(wrapper, '下一步').trigger('click')
     await wrapper.get('input[name="admin-password"]').setValue('owner-password')
     await button(wrapper, '创建管理员').trigger('click')
     await vi.waitFor(() => expect(wrapper.text()).toContain('初始化完成，请重启 Server'))
@@ -236,12 +292,13 @@ describe('first-run Setup', () => {
       .mockResolvedValueOnce(jsonResponse(201, { username: 'admin', is_admin: true, restart_required: true }))
 
     await wrapper.get('input[name="setup-token"]').setValue('token')
-    await button(wrapper, '验证 Token').trigger('click')
-    await vi.waitFor(() => expect(wrapper.find('select[name="setup-log-backend"]').exists()).toBe(true))
+    await button(wrapper, '验证').trigger('click')
+    await advanceToStorage(wrapper)
     expect((wrapper.get('select[name="setup-log-backend"]').element as HTMLSelectElement).disabled).toBe(true)
     expect(wrapper.text()).toContain('local 当前生效')
-    await wrapper.get('input[name="admin-password"]').setValue('owner-password')
     await wrapper.get('input[name="setup-log-retention-days"]').setValue('21')
+    await button(wrapper, '下一步').trigger('click')
+    await wrapper.get('input[name="admin-password"]').setValue('owner-password')
     await button(wrapper, '创建管理员').trigger('click')
     await vi.waitFor(() => expect(wrapper.text()).toContain('初始化完成，请重启 Server'))
     const payload = JSON.parse((fetchMock.mock.calls[2]?.[1] as RequestInit).body as string)
