@@ -585,6 +585,9 @@ pub async fn setup_complete(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
+    // Lock before checking the grant: once one request claims Setup, a queued
+    // request must observe the completed state before it can persist config.
+    let _completion_guard = state.setup_completion.lock().await;
     require_setup_grant(&state, &headers).await?;
     require_setup_origin(&headers)?;
     let req: SetupCompleteRequest = parse_body(&body)?;

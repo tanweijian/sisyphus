@@ -495,6 +495,57 @@ async fn concurrent_setup_creates_one_admin_and_one_audit_event() {
 }
 
 #[tokio::test]
+async fn concurrent_setup_persists_only_the_winning_request_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = common::test_app_at(dir.path()).await;
+    let cookie = setup_cookie(&app).await;
+    let first_body = r#"{
+        "username": "first",
+        "password": "first-password-1",
+        "retention_days": 11
+    }"#;
+    let second_body = r#"{
+        "username": "second",
+        "password": "second-password-1",
+        "retention_days": 22
+    }"#;
+
+    let (first, second) = tokio::join!(
+        req_with_cookie(
+            &app,
+            "POST",
+            "/api/v1/auth/setup/complete",
+            Some(first_body.into()),
+            Some(&cookie),
+        ),
+        req_with_cookie(
+            &app,
+            "POST",
+            "/api/v1/auth/setup/complete",
+            Some(second_body.into()),
+            Some(&cookie),
+        )
+    );
+    let first_won = first.status() == StatusCode::CREATED;
+    assert_ne!(first_won, second.status() == StatusCode::CREATED);
+    assert_eq!(
+        if first_won {
+            second.status()
+        } else {
+            first.status()
+        },
+        StatusCode::NOT_FOUND
+    );
+
+    let persisted = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    let document: toml::Value = toml::from_str(&persisted).unwrap();
+    assert_eq!(
+        document["retention"]["retention_days"].as_integer(),
+        Some(if first_won { 11 } else { 22 })
+    );
+}
+
+#[tokio::test]
 async fn audit_failure_rolls_back_admin_and_setup_state() {
     let app = test_app().await;
     sqlx::query("CREATE TRIGGER reject_setup_audit BEFORE INSERT ON audit_log BEGIN SELECT RAISE(FAIL, 'audit unavailable'); END")

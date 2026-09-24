@@ -187,6 +187,9 @@ pub struct AppState {
     pub login_limiter: LoginRateLimiter,
     /// Short-lived first-run authority, generated only for an uninitialized run.
     pub setup_access: Option<SetupAccess>,
+    /// Serialize Setup completion so a losing request cannot persist settings
+    /// after another request has claimed initialization.
+    pub(crate) setup_completion: Arc<tokio::sync::Mutex<()>>,
     /// 用户自注册开关（config `[auth] registration_enabled`，默认关；
     /// register 端点的门，票 B2b-T4）。
     pub registration_enabled: bool,
@@ -285,6 +288,7 @@ impl AppState {
             master_key,
             login_limiter: LoginRateLimiter::new(),
             setup_access,
+            setup_completion: Arc::new(tokio::sync::Mutex::new(())),
             registration_enabled,
             poll_interval_minutes,
             retention_days,
