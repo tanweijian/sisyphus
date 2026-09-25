@@ -1,7 +1,7 @@
 # 0004 - v1 存储用 SQLite（WAL）+ sqlx，产物存本地磁盘
 
 日期：2026-08-15
-状态：已接受
+状态：部分被 ADR-0030 取代
 
 ## 背景
 
@@ -28,3 +28,7 @@ Server 端存储选型受产品第一承诺约束：**单二进制、零依赖�
 - **部署文档必须警告**：WAL 不支持网络文件系统，数据目录必须本地盘；备份需连 `-wal`/`-shm` 一起或走 backup API。
 - **v2 升级路径**：元数据先支持 PostgreSQL（两套 SQL/迁移，sqlx 同套 API，Gitness 同做法）；产物/日志经 `object_store` crate（Apache Arrow 治理，LocalFileSystem/S3/MinIO 统一 trait，运行时配置切换）；产物键用正斜杠无盘符风格，为迁移留缝。rust-s3（维护间歇）排除。
 - **避免长读事务**（防 checkpoint 饥饿、WAL 无限增长）：实时日志查看按 step blob + 偏移量拉取。
+
+## 后续修订
+
+[ADR-0030](0030-sqlite-or-postgresql-database-backend.md) 保留 SQLite 作为 v1 内置后端，同时增加 PostgreSQL 作为首版可选后端；本 ADR 中“v1 仅 SQLite”及“PostgreSQL 留待 v2”的决定不再适用。WAL 基线、SQLite 部署约束及日志/产物独立存储的决定继续有效。

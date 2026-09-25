@@ -23,6 +23,7 @@
 - 兼容窗口 **N-1**：1.x Server 支持上一个 minor 的 Agent（ADR-0007 proto 仅加字段是技术基础）。
   > 修订：版本窗口边角经 [ADR-0017](0017-agent-self-upgrade.md) 补齐——Agent 过旧（< N-1）时任务面拒连（不派任务、UI 显示「版本不兼容」）但升级面保留（版本握手、升级指令、包下载始终开放），窗口滑动不切断自升级通道。
 - 升级 = 替换二进制重启；启动时自动跑前向迁移（`sqlx::migrate!` 已编译期内嵌，ADR-0009），**迁移前自动复制 db 文件备份**；不支持降级。
+  > 修订：自动复制单文件备份只适用于 SQLite。PostgreSQL 仍自动前向迁移，但迁移前备份由部署者负责；后端选择、首次连接及迁移失败行为见 [ADR-0030](0030-sqlite-or-postgresql-database-backend.md)。
 
 ### 数据与配置布局
 
@@ -33,6 +34,7 @@
 ### 安装引导（Setup Wizard）
 
 - 仅在**实例尚未初始化**时进入 Setup（初始化判定由 ADR-0029 修订）。部署者从 Server 专用启动输出获取本次启动的 Setup Token，经 Web 验证后创建首位超级管理员；此操作不可跳过。原三步可跳过引导与 Server `admin create` 初始化命令由 #161 废止。
+- 全新实例的 Web Setup 在业务数据库初始化前选择 SQLite 或 PostgreSQL；既有 SQLite 实例升级时继续使用 SQLite。该后端选择与连接规则由 [ADR-0030](0030-sqlite-or-postgresql-database-backend.md) 定义。
 - Agent 注册与项目创建在登录后的常规管理页面进行；Agent 注册命令继续保留。
 - Token 授权后的 Setup 展示本次启动的数据目录、本地产物目录、主密钥路径及其配置来源。启动路径只读；部署者在启动前修改 CLI、环境变量或主密钥文件配置并重启，Web 不迁移已有数据，也不把环境变量写入 `config.toml`。
 - Token 授权后的 Setup 同时展示本地产物 `retention_days` 与日志归档
