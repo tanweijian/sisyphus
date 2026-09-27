@@ -13,5 +13,7 @@ pub use contract::{
     ArtifactBackend, ArtifactMeta, ArtifactMetaRepo, ArtifactState, ArtifactStore, ByteStream,
 };
 pub use repository::{
-    ARTIFACT_NAME_MAX, LocalDiskArtifactStore, SqliteArtifactMetaRepo, validate_artifact_name,
+    ARTIFACT_NAME_MAX, ArtifactMetadataRepo, LocalDiskArtifactStore, validate_artifact_name,
 };
+/// SQLite-era name kept for callers outside the REST storage boundary.
+pub type SqliteArtifactMetaRepo = ArtifactMetadataRepo;

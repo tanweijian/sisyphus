@@ -6,6 +6,7 @@
 
 pub mod pipeline;
 pub mod role;
+pub mod trigger;
 pub mod validate;
 pub mod variables;
 pub mod when;

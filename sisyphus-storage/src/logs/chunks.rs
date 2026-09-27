@@ -27,7 +27,7 @@ const READ_POOL_MAX: u32 = 2;
 
 /// SQLite 日志存储（`LogStore` 的生产实现）。
 #[derive(Debug, Clone)]
-pub struct SqliteLogStore {
+pub struct BuildLogStore {
     /// 写路径（grpc 落库）：共享组合根池。
     write: SqlitePool,
     /// 读路径（SSE 回放/尾随、整份下载）：独立小池（ADR-0004）。
@@ -35,7 +35,7 @@ pub struct SqliteLogStore {
     archive: Option<Arc<super::log_archives::LocalLogArchiveStore>>,
 }
 
-impl SqliteLogStore {
+impl BuildLogStore {
     /// 从既有池装配：共享池作写路径，另开独立小池（同连接选项——同库
     /// 文件、同 PRAGMA 基线）作读路径。库已由 [`crate::database::bootstrap`] 迁移。
     pub async fn open(pool: &SqlitePool) -> Result<Self, StoreError> {
@@ -57,7 +57,7 @@ impl SqliteLogStore {
     }
 }
 
-impl LogStore for SqliteLogStore {
+impl LogStore for BuildLogStore {
     async fn append(&self, loc: LogLocation, chunks: Vec<LogChunk>) -> Result<(), StoreError> {
         if chunks.is_empty() {
             return Ok(());
@@ -154,8 +154,8 @@ mod tests {
     use super::*;
     use crate::logs::{LogStream, LogStreamEvent};
 
-    /// 临时库装配：bootstrap（迁移含 0011 logs 表）+ SqliteLogStore。
-    async fn fixture() -> (tempfile::TempDir, SqliteLogStore) {
+    /// 临时库装配：bootstrap（迁移含 0011 logs 表）+ BuildLogStore。
+    async fn fixture() -> (tempfile::TempDir, BuildLogStore) {
         let dir = tempfile::tempdir().expect("临时数据目录");
         crate::test_support::prepare_layout(dir.path()).expect("目录布局");
         let pool = crate::database::bootstrap(dir.path())
@@ -174,7 +174,7 @@ mod tests {
             .execute(&pool)
             .await
             .expect("建任务");
-        let store = SqliteLogStore::open(&pool).await.expect("开日志存储");
+        let store = BuildLogStore::open(&pool).await.expect("开日志存储");
         (dir, store)
     }
 

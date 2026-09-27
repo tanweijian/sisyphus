@@ -34,14 +34,14 @@ pub mod store {
         UpgradePackageBytes, UpgradePackageMeta, UpgradePackageRepo, validate_package_name,
     };
     pub use sisyphus_storage::artifacts::{
-        ARTIFACT_NAME_MAX, ArtifactBackend, ArtifactMeta, ArtifactMetaRepo, ArtifactState,
-        ArtifactStore, ByteStream, LocalDiskArtifactStore, SqliteArtifactMetaRepo,
+        ARTIFACT_NAME_MAX, ArtifactBackend, ArtifactMeta, ArtifactMetaRepo, ArtifactMetadataRepo,
+        ArtifactState, ArtifactStore, ByteStream, LocalDiskArtifactStore, SqliteArtifactMetaRepo,
         validate_artifact_name,
     };
     pub use sisyphus_storage::database::{StoreError, bootstrap, now_ms};
     pub use sisyphus_storage::logs::{
-        ArchiveIndex, ArchiveStatus, LocalLogArchiveStore, LogChunk, LogLocation, LogStore,
-        SqliteLogStore,
+        ArchiveIndex, ArchiveStatus, BuildLogStore, LocalLogArchiveStore, LogChunk, LogLocation,
+        LogStore, SqliteLogStore,
     };
     pub use sisyphus_storage::maintenance::{
         CLEANUP_INTERVAL, CleanupReport, ConsistencyBacklog, ConsistencyFinding, ConsistencyReport,

@@ -30,8 +30,8 @@ pub(crate) use spec::{AssembleError, ResolvedJobSpec, ResolvedStep, Vcs, eval_wh
 
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
 use sisyphus_model::pipeline::{Job, Pipeline, Revision, Stage};
+pub use sisyphus_model::trigger::{ParameterOverride, TriggerDetail, trigger_by};
 use sisyphus_model::validate::BuildSnapshot;
 use sisyphus_storage::bundle::StoreBundle;
 use sqlx::SqlitePool;
@@ -44,42 +44,6 @@ use crate::store::pipelines::PipelineRepo;
 use crate::store::projects::{Project, ProjectRepo};
 use crate::store::secrets::SecretRepo;
 use crate::store::{StoreError, now_ms};
-
-/// 触发上下文（builds.trigger_detail 的 JSON 形态）。三来源各自产出：
-/// 手动 = 触发人 + 可选分支/commit/revision + 参数覆盖；cron = 默认值 +
-/// 默认分支 head；poll = 轮询到的提交。参数覆盖以「名 + 字符串值」呈现
-/// （与 `${}` 插值同型；类型转换由触发端点按参数定义校验）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TriggerDetail {
-    /// 触发人（业务表实名；审计不双重记账，ADR-0015）。
-    pub by: String,
-    /// git 分支（手动可选；缺省项目默认分支；svn 无分支概念为空）。
-    pub branch: Option<String>,
-    /// git commit sha（手动未钉为空；poll 为轮询到的提交）。
-    pub commit: Option<String>,
-    /// svn revision（手动可选；git 为空）。
-    pub revision: Option<String>,
-    /// 参数覆盖（手动触发；默认值之上叠加）。
-    pub params: Vec<ParameterOverride>,
-}
-
-/// 触发人：解析 builds.trigger_detail 的 JSON 取 [`TriggerDetail::by`]（损坏按
-/// 空串，不 500——与 REST 视图同纪律）。notify 终态通知与 builds REST 视图共用，
-/// 避免两处各写一遍 JSON 解析。
-pub fn trigger_by(detail: &str) -> String {
-    serde_json::from_str::<TriggerDetail>(detail)
-        .map(|d| d.by)
-        .unwrap_or_default()
-}
-
-/// 参数覆盖（「默认值，手动触发可覆盖」，ADR-0006）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ParameterOverride {
-    /// 参数名。
-    pub name: String,
-    /// 覆盖值（字符串形式，与 `${}` 插值同型）。
-    pub value: String,
-}
 
 /// `start_build` 统一入口的输入。
 #[derive(Debug, Clone)]

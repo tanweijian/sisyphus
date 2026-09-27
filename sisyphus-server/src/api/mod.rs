@@ -76,10 +76,10 @@ use crate::grpc::SessionRegistry;
 use crate::secrets::MasterKey;
 use crate::setup_access::SetupAccess;
 use crate::storage::S3Client;
+use crate::store::BuildLogStore;
 use crate::store::LocalLogArchiveStore;
-use crate::store::SqliteLogStore;
 use crate::store::agents::AgentRepo;
-use crate::store::artifacts::{LocalDiskArtifactStore, SqliteArtifactMetaRepo};
+use crate::store::artifacts::{ArtifactMetadataRepo, LocalDiskArtifactStore};
 use crate::store::audit::AuditRepo;
 use crate::store::favorites::FavoriteRepo;
 use crate::store::members::MemberRepo;
@@ -152,7 +152,7 @@ pub struct AppState {
     pub audit: AuditRepo,
     /// 构建日志存储（票 #73，ADR-0013）：grpc 落库（写）与 SSE 回放/下载
     /// （读，独立连接）两消费面。
-    pub logs: SqliteLogStore,
+    pub logs: BuildLogStore,
     /// 任务终态日志归档（本地后端；旧 SQLite logs 仍并行可读）。
     pub(crate) log_archives: LocalLogArchiveStore,
     /// 仅控制新归档写入目标；历史行仍按自身 backend 读取。
@@ -161,7 +161,7 @@ pub struct AppState {
     /// （读）两消费面，布局 data/artifacts/<build_id>/<name>。
     pub artifacts: LocalDiskArtifactStore,
     /// 产物元数据仓储（票 #74，ADR-0004）：上传完成记行、列表/下载查询。
-    pub artifact_meta: SqliteArtifactMetaRepo,
+    pub artifact_meta: ArtifactMetadataRepo,
     /// 产物/项目异步删除任务：持久化 deleting 标记、失败与重试状态。
     pub deletions: crate::store::deletions::DeletionRepo,
     /// 升级包字节存储（票 #76，ADR-0017）：管理员上传 agent 发行包落盘、

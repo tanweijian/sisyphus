@@ -6,11 +6,11 @@ use sqlx::SqlitePool;
 
 use crate::{
     agents::{registry::AgentRepo, upgrade_packages::UpgradePackageRepo},
-    artifacts::{SqliteArtifactMetaRepo, deletions::DeletionRepo},
+    artifacts::{ArtifactMetadataRepo, deletions::DeletionRepo},
     database::{self, StoreError},
     execution::{builds::BuildRepo, jobs::JobRepo},
     logs::{
-        LocalLogArchiveStore, SqliteLogStore,
+        BuildLogStore, LocalLogArchiveStore,
         agent_log_buffers::{self, LogBufferReport},
     },
     maintenance::{cleanup, consistency},
@@ -224,17 +224,17 @@ impl StoreBundle {
     pub async fn open_log_stores(
         &self,
         data_dir: &Path,
-    ) -> Result<(SqliteLogStore, LocalLogArchiveStore), StoreError> {
+    ) -> Result<(BuildLogStore, LocalLogArchiveStore), StoreError> {
         let archives = LocalLogArchiveStore::new(self.pool.clone(), data_dir.join("log-archives"));
-        let logs = SqliteLogStore::open(&self.pool)
+        let logs = BuildLogStore::open(&self.pool)
             .await?
             .with_archive(archives.clone());
         Ok((logs, archives))
     }
 
     /// 装配沿用当前保留策略的产物元数据能力。
-    pub fn artifact_metadata(&self, retention_days: i64) -> SqliteArtifactMetaRepo {
-        SqliteArtifactMetaRepo::new(self.pool.clone(), retention_days)
+    pub fn artifact_metadata(&self, retention_days: i64) -> ArtifactMetadataRepo {
+        ArtifactMetadataRepo::new(self.pool.clone(), retention_days)
     }
 
     /// 尚未迁移的调度、维护和测试代码使用的 SQLite 兼容入口。

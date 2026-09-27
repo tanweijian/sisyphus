@@ -17,7 +17,6 @@
 use std::collections::BTreeMap;
 
 use chrono::{Local, TimeZone};
-use serde::Deserialize;
 use sqlx::SqlitePool;
 
 use crate::database::StoreError;
@@ -95,25 +94,6 @@ pub struct RecentBuild {
     pub finished_at: Option<i64>,
 }
 
-// Keep the complete persisted trigger shape validation used by the old REST
-// view: malformed details display an empty actor.
-#[allow(dead_code)]
-#[derive(Deserialize)]
-struct StoredTriggerDetail {
-    by: String,
-    branch: Option<String>,
-    commit: Option<String>,
-    revision: Option<String>,
-    params: Vec<StoredParameterOverride>,
-}
-
-#[allow(dead_code)]
-#[derive(Deserialize)]
-struct StoredParameterOverride {
-    name: String,
-    value: String,
-}
-
 impl RecentBuild {
     fn from_row(project_name: &str, row: &BuildRow) -> Self {
         Self {
@@ -122,10 +102,7 @@ impl RecentBuild {
             number: row.number,
             status: row.status.as_str(),
             trigger: row.trigger.as_str(),
-            trigger_by: serde_json::from_str::<StoredTriggerDetail>(&row.trigger_detail)
-                .ok()
-                .map(|detail| detail.by)
-                .unwrap_or_default(),
+            trigger_by: sisyphus_model::trigger::trigger_by(&row.trigger_detail),
             started_at: row.started_at,
             finished_at: row.finished_at,
         }

@@ -7,7 +7,7 @@
 //!   块流式回放（HTTP 下载响应体）。产物名即磁盘路径段：含路径分隔符或
 //!   `..` 的名在 [`validate_artifact_name`] 拒绝（API 层同规则 422，此处
 //!   防御性兜底）。
-//! - **元数据层**（[`SqliteArtifactMetaRepo`]）：`artifacts` 表记录后端、
+//! - **元数据层**（[`ArtifactMetadataRepo`]）：`artifacts` 表记录后端、
 //!   build/job/attempt 归属、正文状态、路径、大小和校验和。历史行迁移为
 //!   `local/ready` 且保留原 30 天清理；旧 schema 无法恢复的 job/attempt
 //!   保持空。带任务归属的行按 `(build, job, attempt, name)` 隔离；无归属的
@@ -262,7 +262,7 @@ fn now_part_suffix() -> String {
 
 /// SQLite 产物元数据仓储（[`ArtifactMetaRepo`] 的生产实现）。
 #[derive(Debug, Clone)]
-pub struct SqliteArtifactMetaRepo {
+pub struct ArtifactMetadataRepo {
     pool: SqlitePool,
     /// 保留期天数（config `[retention]` 合并后的全局值，默认 30，ADR-0013；
     /// 上传完成记行的 `retention_until = 落库时刻 + 保留期`，每日清理扫描消费）。
@@ -282,7 +282,7 @@ pub struct ArtifactMetaEntry {
 ///
 /// 产物集的目录条目与旧式单文件产物统一成同一查询面，调用方再根据
 /// `kind` 组装下载链接。查询只返回 ready 的 S3 正文；历史本地产物由
-/// [`SqliteArtifactMetaRepo::count_local_artifacts`] 单独统计，用于 UI 的兼容提示。
+/// [`ArtifactMetadataRepo::count_local_artifacts`] 单独统计，用于 UI 的兼容提示。
 #[allow(missing_docs)]
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ArtifactRepositoryItemRow {
@@ -483,7 +483,7 @@ impl ArtifactRow {
     }
 }
 
-impl SqliteArtifactMetaRepo {
+impl ArtifactMetadataRepo {
     /// 按任务 attempt 查询 pending/ready 元数据，避免同名产物跨任务串读。
     pub async fn find_including_pending_for_job(
         &self,
@@ -1052,7 +1052,7 @@ impl From<MultipartUploadDbRow> for MultipartUploadRow {
     }
 }
 
-impl ArtifactMetaRepo for SqliteArtifactMetaRepo {
+impl ArtifactMetaRepo for ArtifactMetadataRepo {
     async fn record(&self, meta: &ArtifactMeta) -> Result<(), StoreError> {
         // 带任务归属的行按 (build, job, attempt, name) 唯一；legacy 行继续
         // 保持 (build, name) 覆盖兼容。retention 自落库时刻起保留期（全局
@@ -1253,7 +1253,7 @@ mod tests {
     async fn fixture() -> (
         tempfile::TempDir,
         LocalDiskArtifactStore,
-        SqliteArtifactMetaRepo,
+        ArtifactMetadataRepo,
     ) {
         let dir = tempfile::tempdir().expect("临时数据目录");
         crate::test_support::prepare_layout(dir.path()).expect("目录布局");
@@ -1269,7 +1269,7 @@ mod tests {
             .await
             .expect("建构建");
         let store = LocalDiskArtifactStore::new(dir.path().join("artifacts"));
-        let repo = SqliteArtifactMetaRepo::new(pool, crate::maintenance::DEFAULT_RETENTION_DAYS);
+        let repo = ArtifactMetadataRepo::new(pool, crate::maintenance::DEFAULT_RETENTION_DAYS);
         (dir, store, repo)
     }
 
