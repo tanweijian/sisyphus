@@ -20,6 +20,8 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use cron::Schedule;
 use serde::{Deserialize, Serialize};
+use sisyphus_storage::bundle::StoreBundle;
+#[cfg(test)]
 use sqlx::SqlitePool;
 
 use crate::engine::{Engine, StartBuildInput, TriggerDetail};
@@ -178,14 +180,19 @@ pub struct TriggerEngine {
 }
 
 impl TriggerEngine {
-    /// 装配：engine（编排推进）+ 探测端口（trait 缝）。
-    pub fn new(engine: Engine, pool: SqlitePool, probe: Arc<dyn ScmProbe>) -> Self {
+    /// 装配：engine（编排推进）+ 同后端仓储 + 探测端口。
+    pub fn from_bundle(engine: Engine, stores: &StoreBundle, probe: Arc<dyn ScmProbe>) -> Self {
         Self {
             engine,
-            triggers: TriggerRepo::new(pool.clone()),
-            projects: ProjectRepo::new(pool),
+            triggers: stores.triggers.clone(),
+            projects: stores.projects.clone(),
             probe,
         }
+    }
+
+    #[cfg(test)]
+    fn new(engine: Engine, pool: SqlitePool, probe: Arc<dyn ScmProbe>) -> Self {
+        Self::from_bundle(engine, &StoreBundle::from_sqlite_pool(pool), probe)
     }
 
     /// 单次扫描：处理全部启用触发器。`now` 注入（测试假时钟；生产

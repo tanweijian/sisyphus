@@ -272,7 +272,7 @@ async fn harness() -> Harness {
     // 仅因其不测 REST 通道面；本票串升级往返，须同源。
     let sessions = state.agent_sessions.clone();
     let dispatcher = Arc::new(grpc::GrpcDispatcher::new(sessions.clone()));
-    let scheduler = sched::Scheduler::new(state.engine.clone(), pool.clone(), dispatcher, 10);
+    let scheduler = sched::Scheduler::new(state.engine.clone(), &state.stores, dispatcher, 10);
     let scheduler_handle = scheduler.handle();
     let bus = state.bus.clone();
     let sched_task = tokio::spawn(async move {
@@ -298,9 +298,9 @@ async fn harness() -> Harness {
 
     // 触发引擎：FakeProbe 注入，测试侧直接调 tick(now) 推进 poll。
     let probe = Arc::new(FakeProbe::new());
-    let trigger = Arc::new(TriggerEngine::new(
+    let trigger = Arc::new(TriggerEngine::from_bundle(
         state.engine.clone(),
-        pool.clone(),
+        &state.stores,
         probe.clone() as Arc<dyn ScmProbe>,
     ));
 

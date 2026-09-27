@@ -73,7 +73,7 @@ async fn harness() -> Harness {
 
     let sessions = Arc::new(grpc::SessionRegistry::new());
     let dispatcher = Arc::new(grpc::GrpcDispatcher::new(sessions.clone()));
-    let scheduler = sched::Scheduler::new(state.engine.clone(), pool.clone(), dispatcher, 10);
+    let scheduler = sched::Scheduler::new(state.engine.clone(), &state.stores, dispatcher, 10);
     let scheduler_handle = scheduler.handle();
     let bus = state.bus.clone();
     let sched_task = tokio::spawn(async move {

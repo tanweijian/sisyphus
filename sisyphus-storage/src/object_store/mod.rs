@@ -109,12 +109,20 @@ pub async fn prepare_s3(
     pool: &SqlitePool,
     cfg: Option<&S3Config>,
 ) -> Result<Option<S3Client>, StorageError> {
+    prepare_s3_with_identity(&S3IdentityRepo::new(pool.clone()), cfg).await
+}
+
+/// 从同一存储组合根取得身份仓储后装配 S3。
+pub async fn prepare_s3_with_identity(
+    identity: &S3IdentityRepo,
+    cfg: Option<&S3Config>,
+) -> Result<Option<S3Client>, StorageError> {
     let Some(cfg) = cfg else {
         return Ok(None);
     };
     let client = S3Client::new(cfg)?;
     client.head_bucket().await?;
-    S3IdentityRepo::new(pool.clone())
+    identity
         .ensure_compatible(&S3BackendIdentity::from_config(cfg))
         .await?;
     Ok(Some(client))

@@ -109,7 +109,6 @@ async fn main() {
             std::process::exit(2);
         }
     };
-    let pool = stores.sqlite_pool_compat().clone();
     // 主密钥文件（票 B2b-T6，ADR-0015）：首启自动生成、已有文件不重生成；
     // 路径经 config 可改到独立卷。机密加密链的唯一锚点，启动失败即退出
     // （不带病运行——静默换钥 = 全部机密不可解）。
@@ -145,7 +144,7 @@ async fn main() {
             std::process::exit(2);
         }
     };
-    let state = match sisyphus_server::storage::prepare_s3(&pool, config.s3.as_ref()).await {
+    let state = match state.stores.prepare_s3(config.s3.as_ref()).await {
         Ok(s3) => {
             if let Some(client) = s3.as_ref() {
                 let view = client.public_view();
@@ -190,7 +189,7 @@ async fn main() {
     let dispatcher = Arc::new(grpc::GrpcDispatcher::new(sessions.clone()));
     let scheduler = sched::Scheduler::new(
         state.engine.clone(),
-        pool.clone(),
+        &state.stores,
         dispatcher,
         config.orphan_grace_minutes,
     );
@@ -219,9 +218,9 @@ async fn main() {
     // trait 缝隔离——B5-T3 换入 [`scm::SystemScmProbe`]（真实 `git ls-remote` /
     // `svn info`，凭据解密后经 ASKPASS/递送、缺二进制清晰报错、错误不回显
     // 凭据），cron 不经探测照常工作。与 server 进程同生命周期（单实例纪律）。
-    let trigger_engine = sisyphus_server::trigger::TriggerEngine::new(
+    let trigger_engine = sisyphus_server::trigger::TriggerEngine::from_bundle(
         state.engine.clone(),
-        pool.clone(),
+        &state.stores,
         Arc::new(sisyphus_server::scm::SystemScmProbe::new(
             state.scm_credentials.clone(),
             state.master_key,
@@ -239,20 +238,20 @@ async fn main() {
     // 过期构建的日志 chunk 与产物文件 + 元数据（空目录回收）；构建记录永久
     // 保留。删产物不碰 backups/（与迁移备份协同，ADR-0010）。与 trigger/心跳
     // 扫描同生命周期（server 进程即清理进程，单实例纪律）。
-    let cleanup_pool = pool.clone();
+    let cleanup_stores = state.stores.clone();
     let cleanup_artifacts = config.data_dir.join(sisyphus_server::config::ARTIFACTS_DIR);
     let cleanup_retention = config.retention_days;
     let cleanup_log_retention = config.log_retention_days;
     let cleanup_s3 = state.s3.clone();
     let cleanup_task = tokio::spawn(async move {
-        sisyphus_server::store::cleanup::run_daily_cleanup_with_log_retention(
-            cleanup_pool,
-            cleanup_artifacts,
-            cleanup_retention,
-            cleanup_log_retention,
-            cleanup_s3,
-        )
-        .await;
+        cleanup_stores
+            .run_daily_cleanup(
+                cleanup_artifacts,
+                cleanup_retention,
+                cleanup_log_retention,
+                cleanup_s3,
+            )
+            .await;
     });
 
     // 双端口先绑定再 serve（ADR-0005 端口合并策略推迟，各自独立监听）：

@@ -14,7 +14,7 @@ use crate::{
         agent_log_buffers::{self, LogBufferReport},
     },
     maintenance::{cleanup, consistency},
-    object_store::{S3BackendIdentity, S3Client, S3IdentityRepo},
+    object_store::{S3BackendIdentity, S3Client, S3Config, S3IdentityRepo, StorageError},
     projects::{
         favorites::FavoriteRepo, members::MemberRepo, pipelines::PipelineRepo,
         repository::ProjectRepo, scm_credentials::ScmCredentialRepo, secrets::SecretRepo,
@@ -220,6 +220,32 @@ impl StoreBundle {
         cleanup::cleanup_lost_archives(&self.pool, s3).await
     }
 
+    /// 启动可选 S3 并检查与已持久化对象身份相容。
+    pub async fn prepare_s3(
+        &self,
+        config: Option<&S3Config>,
+    ) -> Result<Option<S3Client>, StorageError> {
+        crate::object_store::prepare_s3_with_identity(&self.s3_identity, config).await
+    }
+
+    /// 后台定期清理过期构建数据与日志归档。
+    pub async fn run_daily_cleanup(
+        &self,
+        artifacts_root: std::path::PathBuf,
+        retention_days: i64,
+        log_retention_days: i64,
+        s3: Option<Arc<S3Client>>,
+    ) {
+        cleanup::run_daily_cleanup_with_log_retention(
+            self.pool.clone(),
+            artifacts_root,
+            retention_days,
+            log_retention_days,
+            s3,
+        )
+        .await;
+    }
+
     /// 装配共享同一后端的旧日志存储与终态归档。
     pub async fn open_log_stores(
         &self,
@@ -237,7 +263,7 @@ impl StoreBundle {
         ArtifactMetadataRepo::new(self.pool.clone(), retention_days)
     }
 
-    /// 尚未迁移的调度、维护和测试代码使用的 SQLite 兼容入口。
+    /// 尚未迁移的 API 和测试代码使用的 SQLite 兼容入口。
     pub fn sqlite_pool_compat(&self) -> &SqlitePool {
         &self.pool
     }

@@ -163,10 +163,88 @@ pub struct JobRepo {
     pool: SqlitePool,
 }
 
+/// 调度任务所需产物的持久化状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DependencyState {
+    /// 已有成功来源任务发布的产物。
+    Ready,
+    /// 来源任务仍在执行或等待执行。
+    Pending,
+    /// 来源任务不存在，或均已结束但产物未发布。
+    Failed(String),
+}
+
 impl JobRepo {
     /// 以连接池构造。
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
+    }
+
+    /// 检查任务快照声明的每个依赖产物是否可供调度。
+    pub async fn artifact_dependency_state(
+        &self,
+        job: &JobRow,
+    ) -> Result<DependencyState, StoreError> {
+        let Some(spec_json) = job.spec_json.as_deref() else {
+            return Ok(DependencyState::Ready);
+        };
+        let Some(downloads) = serde_json::from_str::<serde_json::Value>(spec_json)
+            .ok()
+            .and_then(|v| v.get("artifact_downloads").cloned())
+            .and_then(|v| v.as_array().cloned())
+        else {
+            return Ok(DependencyState::Ready);
+        };
+        for download in downloads {
+            let Some(source_name) = download.get("job").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Some(name) = download.get("name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let sources = sqlx::query_as::<_, (i64, i32, String)>(
+                "SELECT id, attempt, status FROM jobs WHERE build_id = ? AND name = ? ORDER BY attempt DESC",
+            )
+            .bind(job.build_id)
+            .bind(source_name)
+            .fetch_all(&self.pool)
+            .await?;
+            if sources.is_empty() {
+                return Ok(DependencyState::Failed(format!(
+                    "来源任务 {source_name} 不存在"
+                )));
+            }
+            let mut pending = false;
+            let mut terminal = true;
+            for (source_id, attempt, status) in &sources {
+                let exists: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM artifacts WHERE build_id = ? AND job_id = ? AND attempt = ? AND name = ? AND state = 'ready')
+                     OR EXISTS(SELECT 1 FROM artifact_sets WHERE build_id = ? AND job_id = ? AND attempt = ? AND name = ? AND state = 'ready')",
+                )
+                .bind(job.build_id).bind(source_id).bind(attempt).bind(name)
+                .bind(job.build_id).bind(source_id).bind(attempt).bind(name)
+                .fetch_one(&self.pool)
+                .await?;
+                if *status == "succeeded" && exists {
+                    pending = false;
+                    terminal = false;
+                    break;
+                }
+                if status == "queued" || status == "running" || status == "unknown" {
+                    pending = true;
+                    terminal = false;
+                }
+            }
+            if pending {
+                return Ok(DependencyState::Pending);
+            }
+            if terminal {
+                return Ok(DependencyState::Failed(format!(
+                    "依赖产物尚未 ready：任务 {source_name} 的产物 {name}"
+                )));
+            }
+        }
+        Ok(DependencyState::Ready)
     }
 
     /// 新建任务行（初始 queued，无时间戳）。`labels` 序列化为 JSON 数组。

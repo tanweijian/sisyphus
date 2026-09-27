@@ -36,14 +36,14 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use sqlx::SqlitePool;
+use sisyphus_storage::bundle::StoreBundle;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::engine::Engine;
 use crate::events::{Event, EventBus};
 use crate::store::agents::{AgentRepo, AgentRow};
 use crate::store::builds::{BuildRepo, BuildStatus};
-use crate::store::jobs::{JobRepo, JobRow, JobStatus};
+use crate::store::jobs::{DependencyState, JobRepo, JobRow, JobStatus};
 use crate::store::projects::ProjectRepo;
 use crate::store::{StoreError, now_ms};
 
@@ -62,12 +62,6 @@ pub enum SchedError {
     Dispatch(String),
     /// 调度循环已退出（取消请求无法完成）。
     Shutdown,
-}
-
-enum DependencyState {
-    Ready,
-    Pending,
-    Failed(String),
 }
 
 impl std::fmt::Display for SchedError {
@@ -221,8 +215,8 @@ pub struct Scheduler {
     jobs: JobRepo,
     agents: AgentRepo,
     projects: ProjectRepo,
-    /// 共享池（指标快照的真相源；repo 共池，句柄克隆零成本）。
-    pool: SqlitePool,
+    /// 同一组合根提供调度所需的仓储和指标快照。
+    stores: StoreBundle,
     dispatcher: Arc<dyn JobDispatcher>,
     /// orphan 宽限时长（毫秒）。
     orphan_grace_ms: i64,
@@ -235,18 +229,18 @@ impl Scheduler {
     /// 装配：engine（编排推进）+ 下发端口（grpc 会话面）+ orphan 宽限分钟。
     pub fn new(
         engine: Engine,
-        pool: SqlitePool,
+        stores: &StoreBundle,
         dispatcher: Arc<dyn JobDispatcher>,
         orphan_grace_minutes: i64,
     ) -> Self {
         let (tx, rx) = mpsc::channel(LOOP_CAPACITY);
         Self {
             engine,
-            builds: BuildRepo::new(pool.clone()),
-            jobs: JobRepo::new(pool.clone()),
-            agents: AgentRepo::new(pool.clone()),
-            projects: ProjectRepo::new(pool.clone()),
-            pool,
+            builds: stores.builds.clone(),
+            jobs: stores.jobs.clone(),
+            agents: stores.agents.clone(),
+            projects: stores.projects.clone(),
+            stores: stores.clone(),
             dispatcher,
             orphan_grace_ms: orphan_grace_minutes.max(0) * 60_000,
             tx,
@@ -400,7 +394,7 @@ impl Scheduler {
         // 磁盘占用 gauge），保 /metrics 无 UI 轮询时也新鲜；同时记「最后调度
         // 活动时间」（只进 /metrics，不进 healthz，ADR-0019）。灌入失败不
         // 影响调度（指标是旁路）。
-        match crate::snapshot::compute(&self.pool).await {
+        match self.stores.snapshot().await {
             Ok(snap) => crate::metrics::report_snapshot(&snap),
             Err(e) => tracing::warn!(error = %e, "指标快照灌入失败"),
         }
@@ -459,7 +453,7 @@ impl Scheduler {
     /// 无槽位）。幂等：行状态条件更新保证单实例循环下不重复下发。
     pub async fn match_pass(&self, now: i64) -> Result<(), StoreError> {
         for job in self.jobs.pending_pool().await? {
-            match self.artifact_dependency_state(&job).await? {
+            match self.jobs.artifact_dependency_state(&job).await? {
                 DependencyState::Pending => {
                     self.jobs
                         .set_waiting(job.id, Some("等待依赖产物 ready"))
@@ -516,72 +510,6 @@ impl Scheduler {
             }
         }
         Ok(())
-    }
-
-    /// 依赖产物门控：消费者只有在同构建来源任务的某个成功 attempt 已发布
-    /// ready 产物集/文件后才进入 Agent 匹配。来源仍在执行时保持 queued；来源
-    /// 已终态但正文被删除或上传失败则把消费者置为明确失败，避免派发后才发现。
-    async fn artifact_dependency_state(&self, job: &JobRow) -> Result<DependencyState, StoreError> {
-        let Some(spec_json) = job.spec_json.as_deref() else {
-            return Ok(DependencyState::Ready);
-        };
-        let Some(downloads) = serde_json::from_str::<serde_json::Value>(spec_json)
-            .ok()
-            .and_then(|v| v.get("artifact_downloads").cloned())
-            .and_then(|v| v.as_array().cloned())
-        else {
-            return Ok(DependencyState::Ready);
-        };
-        for download in downloads {
-            let Some(source_name) = download.get("job").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let Some(name) = download.get("name").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let sources = sqlx::query_as::<_, (i64, i32, String)>(
-                "SELECT id, attempt, status FROM jobs WHERE build_id = ? AND name = ? ORDER BY attempt DESC",
-            )
-            .bind(job.build_id)
-            .bind(source_name)
-            .fetch_all(&self.pool)
-            .await?;
-            if sources.is_empty() {
-                return Ok(DependencyState::Failed(format!(
-                    "来源任务 {source_name} 不存在"
-                )));
-            }
-            let mut pending = false;
-            let mut terminal = true;
-            for (source_id, attempt, status) in &sources {
-                let exists: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM artifacts WHERE build_id = ? AND job_id = ? AND attempt = ? AND name = ? AND state = 'ready')
-                     OR EXISTS(SELECT 1 FROM artifact_sets WHERE build_id = ? AND job_id = ? AND attempt = ? AND name = ? AND state = 'ready')",
-                )
-                .bind(job.build_id).bind(source_id).bind(attempt).bind(name)
-                .bind(job.build_id).bind(source_id).bind(attempt).bind(name)
-                .fetch_one(&self.pool)
-                .await?;
-                if *status == "succeeded" && exists {
-                    pending = false;
-                    terminal = false;
-                    break;
-                }
-                if status == "queued" || status == "running" || status == "unknown" {
-                    pending = true;
-                    terminal = false;
-                }
-            }
-            if pending {
-                return Ok(DependencyState::Pending);
-            }
-            if terminal {
-                return Ok(DependencyState::Failed(format!(
-                    "依赖产物尚未 ready：任务 {source_name} 的产物 {name}"
-                )));
-            }
-        }
-        Ok(DependencyState::Ready)
     }
 
     /// 等待原因标注：缺标签 / 无在线 Agent / 在线 Agent 无空槽（ADR-0019
@@ -1009,7 +937,12 @@ mod tests {
             crate::secrets::MasterKey::generate(),
             EventBus::new(),
         );
-        let sched = Scheduler::new(engine, pool.clone(), dispatcher.clone(), 10);
+        let sched = Scheduler::new(
+            engine,
+            &StoreBundle::from_sqlite_pool(pool.clone()),
+            dispatcher.clone(),
+            10,
+        );
 
         if !agent_labels.is_empty() {
             let agent_json = serde_json::to_string(&agent_labels).expect("json");
@@ -1151,7 +1084,11 @@ mod tests {
             .expect("消费任务");
 
         assert!(matches!(
-            t.sched.artifact_dependency_state(&consumer).await.unwrap(),
+            t.sched
+                .jobs
+                .artifact_dependency_state(&consumer)
+                .await
+                .unwrap(),
             DependencyState::Pending
         ));
         t.sched
@@ -1160,7 +1097,11 @@ mod tests {
             .await
             .expect("生产成功");
         assert!(matches!(
-            t.sched.artifact_dependency_state(&consumer).await.unwrap(),
+            t.sched
+                .jobs
+                .artifact_dependency_state(&consumer)
+                .await
+                .unwrap(),
             DependencyState::Failed(_)
         ));
         sqlx::query(
@@ -1173,7 +1114,11 @@ mod tests {
         .await
         .expect("发布产物");
         assert!(matches!(
-            t.sched.artifact_dependency_state(&consumer).await.unwrap(),
+            t.sched
+                .jobs
+                .artifact_dependency_state(&consumer)
+                .await
+                .unwrap(),
             DependencyState::Ready
         ));
     }

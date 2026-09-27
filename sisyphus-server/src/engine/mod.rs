@@ -34,6 +34,7 @@ use sisyphus_model::pipeline::{Job, Pipeline, Revision, Stage};
 pub use sisyphus_model::trigger::{ParameterOverride, TriggerDetail, trigger_by};
 use sisyphus_model::validate::BuildSnapshot;
 use sisyphus_storage::bundle::StoreBundle;
+#[cfg(test)]
 use sqlx::SqlitePool;
 
 use crate::events::{Event, EventBus};
@@ -58,7 +59,7 @@ pub struct StartBuildInput {
     pub detail: TriggerDetail,
 }
 
-/// 构建编排状态机（组合根装配：pool → repo → engine，API/sched/grpc 共享）。
+/// 构建编排状态机（组合根装配：StoreBundle → repo → engine，API/sched/grpc 共享）。
 #[derive(Debug, Clone)]
 pub struct Engine {
     builds: BuildRepo,
@@ -71,7 +72,8 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// 由连接池装配（与 `AppState` 同组合根形态）。
+    /// 测试兼容入口；运行时从 StoreBundle 装配。
+    #[cfg(test)]
     pub fn new(pool: SqlitePool, master_key: MasterKey, bus: EventBus) -> Self {
         Self::from_bundle(&StoreBundle::from_sqlite_pool(pool), master_key, bus)
     }
