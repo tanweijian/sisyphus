@@ -62,7 +62,7 @@ use axum::http::Uri;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
-use sisyphus_storage::bundle::StoreBundle;
+use sisyphus_storage::bundle::{SetupRepository, StoreBundle};
 use sqlx::SqlitePool;
 
 pub use docs::ApiDoc;
@@ -99,8 +99,8 @@ use crate::store::users::UserRepo;
 /// 随状态存留——repo 共池，句柄克隆零成本）。
 #[derive(Debug, Clone)]
 pub struct AppState {
-    /// 由启动组合根注入的同后端存储能力。
-    pub stores: StoreBundle,
+    /// 首次初始化的后端中立仓储与事务能力。
+    pub setup: Arc<dyn SetupRepository>,
     /// 底层连接池（组合根持有；repo 共池，供跨 repo 复用——如 Agent
     /// 详情在途任务数经 jobs repo 计数）。
     pub pool: SqlitePool,
@@ -267,7 +267,7 @@ impl AppState {
         crate::metrics::install();
         let log_archives = LocalLogArchiveStore::new(pool.clone(), data_dir.join("log-archives"));
         Ok(Self {
-            stores: stores.clone(),
+            setup: stores.setup.clone(),
             pool: pool.clone(),
             data_dir: data_dir.clone(),
             setup_data_dir_source: crate::config::ConfigSource::Default,
