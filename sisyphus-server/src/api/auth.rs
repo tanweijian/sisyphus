@@ -158,7 +158,7 @@ pub async fn setup_status(
     State(state): State<AppState>,
 ) -> Result<Json<SetupStatusResponse>, ApiError> {
     Ok(Json(SetupStatusResponse {
-        setup_needed: state.users.setup_needed().await?,
+        setup_needed: state.stores.setup.setup_needed().await?,
     }))
 }
 
@@ -187,7 +187,7 @@ pub async fn setup_verify(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    if !state.users.setup_needed().await? {
+    if !state.stores.setup.setup_needed().await? {
         return Err(ApiError::not_found());
     }
     require_setup_origin(&headers)?;
@@ -242,7 +242,7 @@ fn require_setup_origin(headers: &HeaderMap) -> Result<(), ApiError> {
 }
 
 async fn require_setup_grant(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
-    if !state.users.setup_needed().await? {
+    if !state.stores.setup.setup_needed().await? {
         return Err(ApiError::not_found());
     }
     let grant = cookie_value(headers, SETUP_COOKIE_NAME).unwrap_or_default();
@@ -612,7 +612,8 @@ pub async fn setup_complete(
 
     let hash = hash_password(&req.password).await;
     let user = state
-        .users
+        .stores
+        .setup
         .create_first_admin(req.username.trim(), &hash)
         .await?
         .ok_or_else(ApiError::not_found)?;

@@ -33,6 +33,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use sisyphus_model::pipeline::{Job, Pipeline, Revision, Stage};
 use sisyphus_model::validate::BuildSnapshot;
+use sisyphus_storage::bundle::StoreBundle;
 use sqlx::SqlitePool;
 
 use crate::events::{Event, EventBus};
@@ -108,12 +109,17 @@ pub struct Engine {
 impl Engine {
     /// 由连接池装配（与 `AppState` 同组合根形态）。
     pub fn new(pool: SqlitePool, master_key: MasterKey, bus: EventBus) -> Self {
+        Self::from_bundle(&StoreBundle::from_sqlite_pool(pool), master_key, bus)
+    }
+
+    /// 从 Server 组合根注入同一组存储能力。
+    pub fn from_bundle(stores: &StoreBundle, master_key: MasterKey, bus: EventBus) -> Self {
         Self {
-            builds: BuildRepo::new(pool.clone()),
-            jobs: JobRepo::new(pool.clone()),
-            pipelines: PipelineRepo::new(pool.clone()),
-            projects: ProjectRepo::new(pool.clone()),
-            secrets: SecretRepo::new(pool.clone()),
+            builds: stores.builds.clone(),
+            jobs: stores.jobs.clone(),
+            pipelines: stores.pipelines.clone(),
+            projects: stores.projects.clone(),
+            secrets: stores.secrets.clone(),
             master_key,
             bus,
         }

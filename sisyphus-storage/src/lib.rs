@@ -4,6 +4,7 @@
 
 pub mod agents;
 pub mod artifacts;
+pub mod bundle;
 pub mod database;
 pub mod execution;
 pub mod logs;

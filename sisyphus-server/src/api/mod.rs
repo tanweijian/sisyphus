@@ -62,6 +62,7 @@ use axum::http::Uri;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
+use sisyphus_storage::bundle::StoreBundle;
 use sqlx::SqlitePool;
 
 pub use docs::ApiDoc;
@@ -98,6 +99,8 @@ use crate::store::users::UserRepo;
 /// 随状态存留——repo 共池，句柄克隆零成本）。
 #[derive(Debug, Clone)]
 pub struct AppState {
+    /// 由启动组合根注入的同后端存储能力。
+    pub stores: StoreBundle,
     /// 底层连接池（组合根持有；repo 共池，供跨 repo 复用——如 Agent
     /// 详情在途任务数经 jobs repo 计数）。
     pub pool: SqlitePool,
@@ -229,8 +232,31 @@ impl AppState {
         retention_days: i64,
         metrics_auth: bool,
     ) -> Result<Self, crate::store::StoreError> {
+        Self::from_bundle(
+            StoreBundle::from_sqlite_pool(pool),
+            data_dir,
+            registration_enabled,
+            master_key,
+            poll_interval_minutes,
+            retention_days,
+            metrics_auth,
+        )
+        .await
+    }
+
+    /// 生产组合根入口；API 与 Engine 共享同一组仓储。
+    pub async fn from_bundle(
+        stores: StoreBundle,
+        data_dir: PathBuf,
+        registration_enabled: bool,
+        master_key: MasterKey,
+        poll_interval_minutes: i64,
+        retention_days: i64,
+        metrics_auth: bool,
+    ) -> Result<Self, crate::store::StoreError> {
+        let pool = stores.sqlite_pool_compat().clone();
         let bus = EventBus::new();
-        let setup_access = if UserRepo::new(pool.clone()).setup_needed().await? {
+        let setup_access = if stores.setup.setup_needed().await? {
             Some(SetupAccess::new())
         } else {
             None
@@ -241,6 +267,7 @@ impl AppState {
         crate::metrics::install();
         let log_archives = LocalLogArchiveStore::new(pool.clone(), data_dir.join("log-archives"));
         Ok(Self {
+            stores: stores.clone(),
             pool: pool.clone(),
             data_dir: data_dir.clone(),
             setup_data_dir_source: crate::config::ConfigSource::Default,
@@ -257,19 +284,19 @@ impl AppState {
                 &crate::config::FileConfig::default(),
             )
             .expect("default startup configuration"),
-            projects: ProjectRepo::new(pool.clone()),
-            pipelines: PipelineRepo::new(pool.clone()),
-            users: UserRepo::new(pool.clone()),
-            sessions: SessionRepo::new(pool.clone()),
-            pats: PatRepo::new(pool.clone()),
-            favorites: FavoriteRepo::new(pool.clone()),
-            members: MemberRepo::new(pool.clone()),
-            secrets: SecretRepo::new(pool.clone()),
-            scm_credentials: ScmCredentialRepo::new(pool.clone()),
-            smtp_config: SmtpConfigRepo::new(pool.clone()),
-            agents: AgentRepo::new(pool.clone()),
-            triggers: TriggerRepo::new(pool.clone()),
-            audit: AuditRepo::new(pool.clone()),
+            projects: stores.projects.clone(),
+            pipelines: stores.pipelines.clone(),
+            users: stores.users.clone(),
+            sessions: stores.sessions.clone(),
+            pats: stores.pats.clone(),
+            favorites: stores.favorites.clone(),
+            members: stores.members.clone(),
+            secrets: stores.secrets.clone(),
+            scm_credentials: stores.scm_credentials.clone(),
+            smtp_config: stores.smtp_config.clone(),
+            agents: stores.agents.clone(),
+            triggers: stores.triggers.clone(),
+            audit: stores.audit.clone(),
             logs: SqliteLogStore::open(&pool)
                 .await?
                 .with_archive(log_archives.clone()),
@@ -277,13 +304,13 @@ impl AppState {
             log_archive_backend: LogArchiveBackend::Local,
             artifacts: LocalDiskArtifactStore::new(data_dir.join(crate::config::ARTIFACTS_DIR)),
             artifact_meta: SqliteArtifactMetaRepo::new(pool.clone(), retention_days),
-            deletions: crate::store::deletions::DeletionRepo::new(pool.clone()),
+            deletions: stores.deletions.clone(),
             upgrade_packages: LocalDiskUpgradePackageStore::new(
                 data_dir.join(crate::config::UPGRADE_PACKAGES_DIR),
             ),
-            upgrade_package_meta: UpgradePackageRepo::new(pool.clone()),
+            upgrade_package_meta: stores.upgrade_packages.clone(),
             agent_sessions: Arc::new(SessionRegistry::new()),
-            engine: Engine::new(pool.clone(), master_key, bus.clone()),
+            engine: Engine::from_bundle(&stores, master_key, bus.clone()),
             bus,
             master_key,
             login_limiter: LoginRateLimiter::new(),

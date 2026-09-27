@@ -9,7 +9,8 @@ use std::sync::Arc;
 use clap::Parser;
 
 use sisyphus_server::config::{Config, LogFormat, Overrides, resolve_data_dir};
-use sisyphus_server::{api, grpc, sched, store};
+use sisyphus_server::{api, grpc, sched};
+use sisyphus_storage::bundle::StoreBundle;
 
 /// sisyphus Server
 #[derive(Parser, Debug)]
@@ -101,13 +102,14 @@ async fn main() {
     init_tracing(&config);
 
     // 存储底座（B2a-T2）：开池+PRAGMA，有待应用迁移时先备份再前向迁移。
-    let pool = match store::bootstrap(&config.data_dir).await {
-        Ok(pool) => pool,
+    let stores = match StoreBundle::open_sqlite(&config.data_dir).await {
+        Ok(stores) => stores,
         Err(e) => {
             tracing::error!("存储初始化失败：{e}");
             std::process::exit(2);
         }
     };
+    let pool = stores.sqlite_pool_compat().clone();
     // 主密钥文件（票 B2b-T6，ADR-0015）：首启自动生成、已有文件不重生成；
     // 路径经 config 可改到独立卷。机密加密链的唯一锚点，启动失败即退出
     // （不带病运行——静默换钥 = 全部机密不可解）。
@@ -124,8 +126,8 @@ async fn main() {
     // REST 组合根（B2a-T4）：池注入 repo，端点面见 api::router；注册开关
     // 随配置注入（票 B2b-T4）、主密钥随配置注入（票 B2b-T6）。日志存储
     // 随组合根装配（票 #73：读路径独立连接，ADR-0004）。
-    let state = match api::AppState::new(
-        pool.clone(),
+    let state = match api::AppState::from_bundle(
+        stores,
         config.data_dir.clone(),
         config.registration_enabled,
         master_key,
