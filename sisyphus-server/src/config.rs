@@ -4,6 +4,10 @@
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+pub use sisyphus_storage::artifacts::ARTIFACTS_DIR;
+pub use sisyphus_storage::database::{BACKUPS_DIR, DB_FILE_NAME};
+pub use sisyphus_storage::maintenance::DEFAULT_RETENTION_DAYS;
+pub use sisyphus_storage::object_store::S3Config;
 
 /// REST API 监听地址默认值（ADR-0010：默认端口 8080）。
 pub const DEFAULT_REST_ADDR: &str = "0.0.0.0:8080";
@@ -22,10 +26,6 @@ pub const DEFAULT_ORPHAN_GRACE_MINUTES: i64 = 10;
 /// 分钟）。新建 poll 触发器未显式给节奏时取此默认值，进触发器 spec；config
 /// `[triggers]` 可覆盖。
 pub const DEFAULT_POLL_INTERVAL_MINUTES: i64 = 5;
-/// 日志与产物共享的 per-build 保留期默认值（天，ADR-0013/0004：默认 30
-/// 天，Server 全局配置，config `[retention]` 可覆盖；每日低频扫描清理
-/// 过期构建的日志 chunk 与产物，构建记录永久保留，B5-T6）。
-pub const DEFAULT_RETENTION_DAYS: i64 = 30;
 /// `/metrics` 端点鉴权默认值（ADR-0019：默认开——Bearer PAT 任意登录角色，
 /// 运维可为 Prometheus 专建 viewer 用户；config `[metrics] auth = false` 可
 /// 关，文档注明仅限可信内网。与业务路由同端口，不单开）。
@@ -77,17 +77,11 @@ impl Default for ArtifactTransferLimits {
 
 /// 数据目录内的配置文件名。
 pub const CONFIG_FILE_NAME: &str = "config.toml";
-/// 数据目录内的 SQLite 数据库文件名（ADR-0010）。
-pub const DB_FILE_NAME: &str = "sisyphus.db";
 /// 数据目录内的主密钥文件名（ADR-0015：默认落数据目录，路径可经 config
 /// 改到独立卷；首启自动生成 32 字节随机文件）。
 pub const MASTER_KEY_FILE_NAME: &str = "master.key";
-/// 数据目录内的产物存储子目录名（ADR-0004）。
-pub const ARTIFACTS_DIR: &str = "artifacts";
 /// 数据目录内的升级包存储子目录名（ADR-0017：管理员上传的 agent 发行包）。
 pub const UPGRADE_PACKAGES_DIR: &str = "upgrade-packages";
-/// 数据目录内的迁移前备份子目录名（ADR-0010）。
-pub const BACKUPS_DIR: &str = "backups";
 
 /// Source of an effective startup setting shown during first-run Setup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -650,42 +644,6 @@ pub struct S3File {
     pub path_style: Option<bool>,
     /// 可选 TLS CA 路径（相对路径按相对数据目录解析）。
     pub ca_path: Option<PathBuf>,
-}
-
-/// 合并后的可选 S3 后端配置（凭据在 Debug 中脱敏）。
-#[derive(Clone, PartialEq, Eq)]
-pub struct S3Config {
-    /// S3 兼容 endpoint（无尾斜杠）。
-    pub endpoint: String,
-    /// 签名用 region。
-    pub region: String,
-    /// bucket 名。
-    pub bucket: String,
-    /// 规范化后的根前缀（可空，无首尾 `/`）。
-    pub prefix: String,
-    /// Access key。
-    pub access_key_id: String,
-    /// Secret key。
-    pub secret_access_key: String,
-    /// path-style 寻址。
-    pub path_style: bool,
-    /// 可选额外 CA。
-    pub ca_path: Option<PathBuf>,
-}
-
-impl std::fmt::Debug for S3Config {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("S3Config")
-            .field("endpoint", &self.endpoint)
-            .field("region", &self.region)
-            .field("bucket", &self.bucket)
-            .field("prefix", &self.prefix)
-            .field("access_key_id", &"***")
-            .field("secret_access_key", &"***")
-            .field("path_style", &self.path_style)
-            .field("ca_path", &self.ca_path)
-            .finish()
-    }
 }
 
 /// 配置加载/合并错误。

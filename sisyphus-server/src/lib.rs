@@ -9,6 +9,7 @@
 
 pub mod api;
 pub mod auth;
+pub(crate) mod build_transition;
 pub mod config;
 pub mod deletion;
 pub mod engine;
@@ -22,6 +23,45 @@ pub mod scm;
 pub mod secrets;
 pub mod setup_access;
 pub mod snapshot;
-pub mod storage;
-pub mod store;
+/// 持久化接口的兼容导出；实现位于 `sisyphus-storage`。
+pub mod storage {
+    pub use sisyphus_storage::object_store::*;
+}
+/// 仓储接口的兼容导出；实现位于 `sisyphus-storage`。
+pub mod store {
+    pub use sisyphus_storage::agents::{
+        AgentVersion, LocalDiskUpgradePackageStore, PACKAGE_NAME_MAX, PendingUpgrade,
+        UpgradePackageBytes, UpgradePackageMeta, UpgradePackageRepo, validate_package_name,
+    };
+    pub use sisyphus_storage::artifacts::{
+        ARTIFACT_NAME_MAX, ArtifactBackend, ArtifactMeta, ArtifactMetaRepo, ArtifactState,
+        ArtifactStore, ByteStream, LocalDiskArtifactStore, SqliteArtifactMetaRepo,
+        validate_artifact_name,
+    };
+    pub use sisyphus_storage::database::{StoreError, bootstrap, now_ms};
+    pub use sisyphus_storage::logs::{
+        ArchiveIndex, ArchiveStatus, LocalLogArchiveStore, LogChunk, LogLocation, LogStore,
+        SqliteLogStore,
+    };
+    pub use sisyphus_storage::maintenance::{
+        CLEANUP_INTERVAL, CleanupReport, ConsistencyBacklog, ConsistencyFinding, ConsistencyReport,
+        delete_build_data, delete_build_data_with_s3, run_daily_cleanup, run_daily_cleanup_with_s3,
+        sweep,
+    };
+    pub use sisyphus_storage::object_store::s3_identity::{S3BackendIdentity, S3IdentityRepo};
+    pub use sisyphus_storage::projects::ScmCredentialRepo;
+    pub use sisyphus_storage::smtp_config::{SmtpConfigRepo, SmtpTls};
+
+    pub use sisyphus_storage::agents::{registry as agents, upgrade_packages};
+    pub use sisyphus_storage::artifacts::{deletions, repository as artifacts};
+    pub use sisyphus_storage::execution::{builds, jobs};
+    pub use sisyphus_storage::logs::{agent_log_buffers, chunks as logs};
+    pub use sisyphus_storage::maintenance::{cleanup, consistency};
+    pub use sisyphus_storage::object_store::s3_identity;
+    pub use sisyphus_storage::projects::{
+        favorites, members, pipelines, repository as projects, scm_credentials, secrets, triggers,
+    };
+    pub use sisyphus_storage::security::{audit, sessions, tokens, users};
+    pub use sisyphus_storage::smtp_config;
+}
 pub mod trigger;

@@ -1,5 +1,7 @@
 # 0009 - cargo workspace 结构与 Server/Agent 模块划分
 
+> 2026-09-27 修订：存储实现已按 [ADR-0031](0031-storage-crate-boundary.md) 拆为 `sisyphus-storage`；下文的四 crate 拓扑与 server 内 `store/`、`storage/` 位置保留为当时决策记录。
+
 日期：2026-08-15
 状态：已接受
 

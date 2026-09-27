@@ -154,6 +154,7 @@ async fn resolve(
             .role_of(project.id, auth.user_id)
             .await?
             .ok_or_else(not_visible)?
+            .into()
     };
     if !role.satisfies(permission) {
         return Err(ApiError::forbidden(format!(

@@ -810,8 +810,7 @@ impl Scheduler {
             return Ok(()); // 已终态：幂等
         }
         let was_running = build.status == BuildStatus::Running;
-        self.builds
-            .transition(build_id, BuildStatus::Cancelled, now)
+        crate::build_transition::transition(&self.builds, build_id, BuildStatus::Cancelled, now)
             .await?;
         self.jobs.cancel_queued_by_build(build_id, now).await?;
         if was_running {

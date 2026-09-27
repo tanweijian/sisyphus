@@ -27,6 +27,19 @@ use std::sync::OnceLock;
 
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 
+/// 构建终态计数器名称。
+pub const BUILDS_TERMINAL: &str = "sisyphus_builds_terminal_total";
+/// 构建耗时直方图名称。
+pub const BUILD_DURATION_SECONDS: &str = "sisyphus_build_duration_seconds";
+
+/// Server 收到持久化层确认的终态迁移后记录构建指标。
+pub fn record_build_terminal(result: &'static str, duration_ms: i64) {
+    metrics::counter!(BUILDS_TERMINAL, "result" => result).increment(1);
+    if duration_ms > 0 {
+        metrics::histogram!(BUILD_DURATION_SECONDS).record(duration_ms as f64 / 1000.0);
+    }
+}
+
 /// 全局安装守卫（`metrics` crate 全局 recorder 只能装一次；Once 保证进程内
 /// 恰好一次 build + set，且 [`HANDLE`] 永远指向真正装上的 recorder）。
 static ONCE: std::sync::Once = std::sync::Once::new();
@@ -43,10 +56,6 @@ pub const AGENTS_TOTAL: &str = "sisyphus_agents_total";
 pub const SLOTS_USED: &str = "sisyphus_slots_used";
 /// 槽位总量（当前值 gauge；全部在线 Agent 的 max_concurrency 之和）。
 pub const SLOTS_TOTAL: &str = "sisyphus_slots_total";
-/// 构建终态计数（counter；`result` 标签 = succeeded/failed/cancelled/timeout）。
-pub const BUILDS_TERMINAL: &str = "sisyphus_builds_terminal_total";
-/// 构建时长（直方图；秒，从 queued→running 到终态）。
-pub const BUILD_DURATION_SECONDS: &str = "sisyphus_build_duration_seconds";
 /// 产物 + 日志磁盘占用字节（当前值 gauge；`kind` 标签 = artifacts/logs）。
 pub const STORAGE_BYTES: &str = "sisyphus_storage_bytes";
 /// gRPC 流断连计数（counter；`reason` 标签 = handshake_fail/disconnect/read_error/disabled）。
@@ -89,17 +98,6 @@ pub fn install() -> PrometheusHandle {
 /// （含 `# HELP`/`# TYPE`）。recorder 未安装时返回空串（早期路径/未装配）。
 pub fn render() -> String {
     HANDLE.get().map_or_else(String::new, |h| h.render())
-}
-
-/// 构建终态计数 + 时长直方图（engine/sched 构建终态点埋点）。
-/// `result` 为固定标签值（`succeeded`/`failed`/`cancelled`/`timeout`）；
-/// `duration_ms` 为终态时刻 - started_at（无 started_at 的不记时长——排队中
-/// 直接取消的构建无从计时）。
-pub fn record_build_terminal(result: &'static str, duration_ms: i64) {
-    metrics::counter!(BUILDS_TERMINAL, "result" => result).increment(1);
-    if duration_ms > 0 {
-        metrics::histogram!(BUILD_DURATION_SECONDS).record(duration_ms as f64 / 1000.0);
-    }
 }
 
 /// gRPC 流断连计数（`session_loop` 各断开臂埋点：对端关流 / 读帧失败 /

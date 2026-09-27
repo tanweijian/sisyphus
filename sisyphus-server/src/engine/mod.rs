@@ -305,11 +305,16 @@ impl Engine {
                     .min();
                 if let Some(stage) = failed_stage {
                     // 兜底：正常路径级联已置 failed；此处自愈（级联幂等）。
-                    self.builds.fail_fast_cascade(build.id, stage, now).await?;
-                } else {
-                    self.builds
-                        .transition(build.id, BuildStatus::Succeeded, now)
+                    crate::build_transition::fail_fast_cascade(&self.builds, build.id, stage, now)
                         .await?;
+                } else {
+                    crate::build_transition::transition(
+                        &self.builds,
+                        build.id,
+                        BuildStatus::Succeeded,
+                        now,
+                    )
+                    .await?;
                 }
                 return self.finish_build_event(&build, &project_name).await;
             };
@@ -553,8 +558,7 @@ impl Engine {
         }
         let failed = self.jobs.get(job.id).await?.expect("行必存在");
         self.publish_job_status(&failed);
-        self.builds
-            .fail_fast_cascade(build.id, job.stage_index, now)
+        crate::build_transition::fail_fast_cascade(&self.builds, build.id, job.stage_index, now)
             .await?;
         let failed_build = self.builds.get(build.id).await?.expect("构建必存在");
         self.publish_build_status(&failed_build, project_name);
@@ -568,8 +572,7 @@ impl Engine {
         reason: &str,
     ) -> Result<(), StoreError> {
         tracing::error!(build_id = build.id, "构建数据损坏：{reason}");
-        self.builds
-            .transition(build.id, BuildStatus::Failed, now_ms())
+        crate::build_transition::transition(&self.builds, build.id, BuildStatus::Failed, now_ms())
             .await?;
         let failed = self.builds.get(build.id).await?.expect("构建必存在");
         let project_name = self.project_name(build.project_id).await?;
@@ -584,7 +587,7 @@ impl Engine {
         project_name: &str,
         status: BuildStatus,
     ) -> Result<(), StoreError> {
-        self.builds.transition(build.id, status, now_ms()).await?;
+        crate::build_transition::transition(&self.builds, build.id, status, now_ms()).await?;
         self.finish_build_event(build, project_name).await
     }
 
@@ -659,8 +662,7 @@ impl Engine {
         if build.status.is_terminal() {
             return Ok(Some(build));
         }
-        self.builds
-            .transition(build_id, BuildStatus::Cancelled, now)
+        crate::build_transition::transition(&self.builds, build_id, BuildStatus::Cancelled, now)
             .await?;
         self.jobs.cancel_queued_by_build(build_id, now).await?;
         let cancelled = self

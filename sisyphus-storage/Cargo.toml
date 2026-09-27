@@ -1,0 +1,34 @@
+[package]
+name = "sisyphus-storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "sisyphus 关系数据、日志归档、本地文件和 S3 持久化"
+
+[lints]
+workspace = true
+
+[dependencies]
+sisyphus-model = { path = "../sisyphus-model" }
+sisyphus-proto = { path = "../sisyphus-proto" }
+tokio.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+futures.workspace = true
+sha2.workspace = true
+base64ct.workspace = true
+rand_core.workspace = true
+flate2.workspace = true
+utoipa.workspace = true
+chrono.workspace = true
+reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "stream"] }
+argon2.workspace = true
+chacha20poly1305.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

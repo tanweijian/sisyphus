@@ -17,7 +17,7 @@ sisyphus Server 二进制：单进程承载 web UI、REST API、编排调度与 
 | 模块 | 说明 |
 | --- | --- |
 | `api` | REST API 组合根：router、`AppState`、业务端点、认证/CSRF/授权中间件 |
-| `auth` | 认证域逻辑（纯逻辑可单测）：argon2id 密码、session id 原语、登录限流器、API token 基座、项目三档角色权限矩阵（ADR-0014） |
+| `auth` | 登录限流与认证装配；密码/token 原语来自 `sisyphus-storage`，项目角色与动作档位来自 `sisyphus-model`（ADR-0014/0031） |
 | `config` | 启动配置：CLI flag > `SISYPHUS_` env > config.toml > 内置默认（ADR-0010） |
 | `engine` | 构建编排状态机：统一触发入口 `start_build`、推进 `drive`、任务终态 `on_job_terminal`、`ResolvedJobSpec` 组装（ADR-0006） |
 | `events` | 进程内事件总线：热通知、可丢、DB 重放兜底（build/job/agent 三类，容量 64 broadcast） |
@@ -25,8 +25,8 @@ sisyphus Server 二进制：单进程承载 web UI、REST API、编排调度与 
 | `notify` | 构建终态通知钩子（留位点，SMTP 发送随 notify 批次接） |
 | `sched` | 调度与下发：事件驱动单循环、全局 FIFO pending 池、在线+空槽+标签 AND 匹配、per-Agent 槽位、job 超时、build 级取消、fail-fast 级联、Agent 离线 orphan 宽限（ADR-0008） |
 | `scm` | SCM 集成 trait 缝：poll 触发源探测隔离（真实 `git ls-remote`/`svn info` 随 scm 批次换入） |
-| `secrets` | 机密加密域逻辑（纯逻辑）：主密钥文件 + XChaCha20-Poly1305（ADR-0015） |
-| `store` | SQLite 池 + PRAGMA + 编译期嵌入迁移（迁移前自动备份）+ repo 层（ADR-0004/0010） |
+| `secrets` | `sisyphus-storage` 的机密加密和主密钥接口重导出（ADR-0015/0031） |
+| `store` / `storage` | `sisyphus-storage` 的兼容重导出；仓储、迁移、本地文件与 S3 实现位于独立 crate（ADR-0031） |
 | `trigger` | cron + poll 触发源：cron 按表达式节奏扫表、poll 按项目节奏轮询（ADR-0016） |
 
 ### `api/` 子模块
@@ -43,14 +43,15 @@ sisyphus Server 二进制：单进程承载 web UI、REST API、编排调度与 
 | `web` | 静态资源：本地覆盖目录 → 内嵌产物（rust-embed） |
 | `projects` / `pipelines` / `members` / `secrets` / `triggers` / `builds` / `agents` / `audit` / `users` / `tokens` | 各业务域端点 |
 
-### `store/` 子模块
+### `sisyphus-storage/src/` 模块
 
-| 文件 | 说明 |
+| 模块 | 说明 |
 | --- | --- |
-| `mod` | `bootstrap`：开池 + PRAGMA + 校验待应用迁移 + 备份 db（连 `-wal`/`-shm`）+ 前向迁移 |
-| `projects` / `pipelines` / `builds` / `jobs` / `agents` / `triggers` | 元数据与调度状态 repo |
-| `users` / `sessions` / `tokens` / `members` / `secrets` / `audit` | 认证与安全 repo |
-| `traits` | `LogStore` / `ArtifactStore` 契约缝（只定形，随消费批次落实现） |
+| `database` | `bootstrap`：开池 + PRAGMA + 待迁移检查 + `VACUUM INTO` 备份 + 前向迁移 |
+| `projects` / `execution` / `agents` | 项目、构建任务、Agent 与升级包的持久化 |
+| `artifacts` / `logs` | 元数据、正文及各自的持久化接口 |
+| `security` / `maintenance` | 身份与加密、跨产物和日志的维护任务 |
+| `object_store` | S3 配置、对象键、客户端与后端身份 |
 
 ### `engine/` 子模块
 
@@ -77,7 +78,7 @@ cargo clippy -p sisyphus-server -- -D warnings
 
 ### 数据库迁移工作流
 
-迁移 SQL 在 `src/store/migrations/`，经 `sqlx::migrate!` 编译期嵌入。新增迁移后若改了 `sqlx::query!` 宏，跑 `cargo sqlx prepare --workspace`（需 sqlx-cli + `DATABASE_URL`）生成 `.sqlx/` 离线校验文件，连 `.sqlx/` 一起提交——CI 构建免 `DATABASE_URL`。启动时自动前向迁移、迁移前自动备份，不支持降级。
+迁移 SQL 在 `../sisyphus-storage/src/database/migrations/`，经 `sqlx::migrate!` 编译期嵌入。查询使用运行时 `sqlx::query()` 与绑定参数，CI 构建无需 `DATABASE_URL` 或 `.sqlx/` 离线缓存。启动时自动前向迁移、迁移前自动备份，不支持降级。
 
 ### REST 契约与 OpenAPI snapshot 守护
 
@@ -93,7 +94,7 @@ REST 端点经 `tower::ServiceExt::oneshot` 进程内驱动 `api::router`，不�
 
 ## 与其它 crate 的关系
 
-- 依赖 `sisyphus-proto`（gRPC 契约）+ `sisyphus-model`（定义模型与保存校验）。
+- 依赖 `sisyphus-proto`（gRPC 契约）、`sisyphus-model`（定义模型与保存校验）及 `sisyphus-storage`（持久化实现）。
 - 经 gRPC 通道（proto）与 `sisyphus-agent` 交互：下发 `JobSpec`、收 `JobAck`/`JobStatus`/`JobReported`/日志流、下发 `CancelBuild`/升级/工作区/缓存指令。
 
 ## 参见

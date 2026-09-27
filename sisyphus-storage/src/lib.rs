@@ -1,0 +1,28 @@
+//! 关系数据、日志和对象字节存储的实现。
+//!
+//! Server 负责配置合并、授权和编排；本 crate 持有持久化实现与迁移。
+
+pub mod agents;
+pub mod artifacts;
+pub mod database;
+pub mod execution;
+pub mod logs;
+pub mod maintenance;
+pub mod object_store;
+pub mod projects;
+pub mod security;
+pub mod smtp_config;
+
+pub use object_store::S3Config;
+
+#[cfg(test)]
+mod test_support {
+    use std::path::Path;
+
+    pub fn prepare_layout(root: &Path) -> std::io::Result<()> {
+        for sub in ["artifacts", "upgrade-packages", "backups"] {
+            std::fs::create_dir_all(root.join(sub))?;
+        }
+        Ok(())
+    }
+}

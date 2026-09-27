@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Pipeline 定义 JSON 模型、when 表达式 AST、变量解析与保存校验（纯逻辑叶子 crate）"
+description = "Pipeline 模型、校验和项目角色值域（纯逻辑叶子 crate）"
 
 [lints]
 workspace = true

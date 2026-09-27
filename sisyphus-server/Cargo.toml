@@ -18,6 +18,7 @@ path = "src/main.rs"
 [dependencies]
 sisyphus-proto = { path = "../sisyphus-proto" }
 sisyphus-model = { path = "../sisyphus-model" }
+sisyphus-storage = { path = "../sisyphus-storage" }
 tokio.workspace = true
 tokio-stream = "0.1"
 tonic.workspace = true
@@ -34,14 +35,9 @@ utoipa.workspace = true
 utoipa-swagger-ui.workspace = true
 rust-embed.workspace = true
 percent-encoding.workspace = true
-argon2.workspace = true
 sha2.workspace = true
-base64ct.workspace = true
-rand_core.workspace = true
-chacha20poly1305.workspace = true
 cron.workspace = true
 chrono.workspace = true
-flate2.workspace = true
 # SMTP 发送（票 B5-T5，ADR-0006）：lettre + rustls TLS。lettre 本体纯 Rust；TLS
 # 后端 rustls 的加密提供方为 ring（含 C/asm）——纯 Rust TLS 实现不存在，ring 是
 # openssl/native-tls 之外最交叉编译友好的唯一选择。这是 SMTP 传输 TLS 对仓库
@@ -54,9 +50,6 @@ lettre = { version = "0.11", default-features = false, features = ["tokio1-rustl
 # 指标（ADR-0019，票 B5-T7）：facade 埋点双消费（概览快照 + /metrics）。
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
-# S3 兼容后端 HTTP（票 #122，ADR-0026）：reqwest + rustls，与 SMTP 同走 rustls/ring
-# 例外，不引入 native-tls/openssl。SigV4 HMAC-SHA256 用已有 sha2，不另引 hmac。
-reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "stream"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
@@ -65,3 +58,5 @@ windows-sys.workspace = true
 tempfile = "3"
 tower.workspace = true
 http-body-util.workspace = true
+flate2.workspace = true
+reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "stream"] }

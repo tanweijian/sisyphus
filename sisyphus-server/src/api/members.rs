@@ -40,6 +40,12 @@ impl From<RoleDto> for Role {
     }
 }
 
+impl From<RoleDto> for sisyphus_model::role::Role {
+    fn from(dto: RoleDto) -> Self {
+        Role::from(dto).into()
+    }
+}
+
 impl From<Role> for RoleDto {
     fn from(role: Role) -> Self {
         match role {
@@ -75,7 +81,7 @@ impl From<MemberRow> for MemberResponse {
         Self {
             user_id: row.user_id,
             username: row.username,
-            role: row.role.into(),
+            role: Role::from(row.role).into(),
         }
     }
 }
@@ -170,7 +176,8 @@ pub async fn replace(
     // 落定清单（用户名 + 角色），回放可还原「谁在何时被配成什么」。
     let detail = serde_json::json!({
         "members": rows.iter().map(|row| {
-            serde_json::json!({ "username": row.username, "role": RoleDto::from(row.role) })
+            let role = RoleDto::from(Role::from(row.role));
+            serde_json::json!({ "username": row.username, "role": role })
         }).collect::<Vec<_>>()
     })
     .to_string();

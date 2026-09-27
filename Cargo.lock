@@ -2741,10 +2741,7 @@ dependencies = [
 name = "sisyphus-server"
 version = "0.1.0"
 dependencies = [
- "argon2",
  "axum",
- "base64ct",
- "chacha20poly1305",
  "chrono",
  "clap",
  "cron",
@@ -2755,7 +2752,6 @@ dependencies = [
  "metrics",
  "metrics-exporter-prometheus",
  "percent-encoding",
- "rand_core 0.6.4",
  "reqwest",
  "rust-embed",
  "serde",
@@ -2763,6 +2759,7 @@ dependencies = [
  "sha2 0.10.9",
  "sisyphus-model",
  "sisyphus-proto",
+ "sisyphus-storage",
  "sqlx",
  "tempfile",
  "tokio",
@@ -2775,6 +2772,30 @@ dependencies = [
  "utoipa",
  "utoipa-swagger-ui",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sisyphus-storage"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "base64ct",
+ "chacha20poly1305",
+ "chrono",
+ "flate2",
+ "futures",
+ "rand_core 0.6.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sisyphus-model",
+ "sisyphus-proto",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "utoipa",
 ]
 
 [[package]]
