@@ -9,13 +9,13 @@
 
 ## 决策
 
-**用户与全局管理员**
+**用户与超级管理员**
 
-- 用户表加 `is_admin` 布尔标志。全局资源（建/删项目、Agent 管理、用户管理、全局 SMTP 与注册开关配置）只认它；setup wizard 创建的第一个用户即全局 admin。
-- 全局 admin **隐含全部项目的项目 admin 权限**（无需逐项目配成员；成员列表不显示，避免噪声，仍可显式分配以显式化）。
-- 全局管理员必须始终至少有一位处于启用状态；用户管理 API 禁用最后一位启用管理员时返回前置条件失败，状态更新与计数条件在同一事务中裁决，以便并发禁用也不会把启用管理员数降为零。
+- 用户表加 `is_admin` 布尔标志；产品和运维界面将此全局权限称为**超级管理员**。超级管理员可管理全局资源（建/删项目、Agent、用户、全局 SMTP 与注册开关），首位超级管理员只能通过 [ADR-0029](0029-persistent-setup-state.md) 规定的首次 Setup 建立。
+- 超级管理员 **隐含全部项目的项目 admin 权限**（无需逐项目配成员；成员列表不显示，避免噪声，仍可显式分配以显式化）。
+- 必须始终至少有一位启用的超级管理员；用户管理 API 禁用最后一位启用超级管理员时返回前置条件失败，状态更新与计数条件在同一事务中裁决，以便并发禁用也不会把启用超级管理员数降为零。
 - 只禁用不物理删除：禁用即时删其全部 session、PAT，历史操作人字段永久保留、外键永不悬空。
-- 注册开关进 config（默认关）：关闭时由全局 admin 建号；用户自改密码；重置密码 = 管理员代办（v1 无邮件自助重置）。
+- 注册开关进 config（默认关）：关闭时由超级管理员建号；用户自改密码；重置密码 = 超级管理员代办（v1 无邮件自助重置）。
 
 **会话与密码**
 
@@ -34,7 +34,8 @@
 - 两层：认证（cookie/Bearer -> 用户，失败 401）做全局 middleware；授权（403）做每端点声明的自定义 extractor（从路径解析 project -> 查角色 -> 判档位）。
 - 权限矩阵本体集中在一个 policy 模块，extractor 引用之；端点只声明（如 `Require(ProjectAdmin)`）不实现。
 - 未认证可达面包括 login、只读 Setup 状态查询（ADR-0029）、Setup Token 验证（仅实例尚未初始化时）、register（开关限定，B2b-T4 增补）、Agent 注册码兑换与健康检查。Setup 配置读取和完成接口需要独立的短时 Setup cookie，不能使用普通用户会话代替。原匿名 `POST /auth/setup` 首建契约由 #161 废止。
-- 未初始化 Server 每次启动生成 256 位随机 Setup Token，仅在专用启动输出显示一次，进程内保存验证材料；重启前旧 Token 失效，完成后撤销 Token 和全部 Setup 授权。验证失败按直连 IP 限流；Setup 写入要求同源 Origin 或 `Sec-Fetch-Site`，Setup cookie 为 HttpOnly、SameSite=Strict，十分钟后过期。
+- 未初始化 Server 每次启动生成 256 位随机 Setup Token，仅在专用启动输出显示一次，进程内保存验证材料；不得通过公开 API 响应或普通应用日志暴露。重启前旧 Token 失效，完成后撤销 Token 和全部 Setup 授权。验证失败按直连 IP 限流；Setup 写入要求同源 Origin 或 `Sec-Fetch-Site`，Setup cookie 为 HttpOnly、SameSite=Strict，十分钟后过期。
+- Setup 是否开放由数据库中的单向初始化状态决定，而非用户数量。升级时已有用户的实例保持已初始化；首位超级管理员、`user_created` 审计事件和初始化标记在同一事务中提交。初始化完成后，即使用户全部禁用或移除，也不会重新开放 Setup；不提供公开重置路径。详细迁移与并发语义见 [ADR-0029](0029-persistent-setup-state.md)。
 
 **三档权限矩阵**
 
@@ -64,5 +65,6 @@
 
 - `auth` 模块（ADR-0009 已列）承载：session、PAT、policy、登录限流；middleware/extractor 挂 axum 面。
 - 用户、session、PAT 三张表迁移随首个迁移批次进 SQLite。
+- `is_admin` 的存储字段名为兼容既有模型而保留；“超级管理员”是该权限在产品语义中的正式名称。
 - 每端点必须声明授权 extractor，漏声明即无权限保护（裸 401 后全放行）--CI 用 OpenAPI snapshot + code review 兜底，v1 不做静态扫描。
 - 解锁下游：任务机密与审计日志票（迷雾 graduate）。
