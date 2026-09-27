@@ -38,7 +38,11 @@ pub async fn list(
     RequireAdmin(access): RequireAdmin,
 ) -> Result<Json<DeletionJobsResponse>, ApiError> {
     Ok(Json(DeletionJobsResponse {
-        items: state.deletions.list_by_project(access.project.id).await?,
+        items: state
+            .stores
+            .deletions
+            .list_by_project(access.project.id)
+            .await?,
     }))
 }
 
@@ -59,6 +63,7 @@ pub async fn retry(
     Path((_project, id)): Path<(String, i64)>,
 ) -> Result<(StatusCode, Json<DeletionJob>), ApiError> {
     let job = state
+        .stores
         .deletions
         .retry(access.project.id, id)
         .await?
@@ -81,7 +86,7 @@ pub async fn list_projects(
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
 ) -> Result<Json<DeletionJobsResponse>, ApiError> {
     Ok(Json(DeletionJobsResponse {
-        items: state.deletions.list_project_deletions().await?,
+        items: state.stores.deletions.list_project_deletions().await?,
     }))
 }
 
@@ -102,6 +107,7 @@ pub async fn retry_project(
     Path(id): Path<i64>,
 ) -> Result<(StatusCode, Json<DeletionJob>), ApiError> {
     let job = state
+        .stores
         .deletions
         .retry_project(id)
         .await?

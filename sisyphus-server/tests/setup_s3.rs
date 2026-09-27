@@ -117,8 +117,8 @@ async fn cli_and_environment_log_settings_are_read_only_and_never_persisted_by_s
     let config = Config::load(dir.path().to_path_buf(), cli, env).unwrap();
     let pool = sisyphus_server::store::bootstrap(dir.path()).await.unwrap();
     let key = sisyphus_server::secrets::ensure_master_key(&config.master_key_path).unwrap();
-    let state = AppState::new(
-        pool,
+    let state = AppState::from_bundle(
+        sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool),
         dir.path().to_path_buf(),
         false,
         key,
@@ -293,8 +293,8 @@ async fn partial_environment_override_is_redacted_and_read_only() {
     let config = Config::load(dir.path().to_path_buf(), Overrides::default(), env).unwrap();
     let pool = sisyphus_server::store::bootstrap(dir.path()).await.unwrap();
     let key = sisyphus_server::secrets::ensure_master_key(&config.master_key_path).unwrap();
-    let state = AppState::new(
-        pool,
+    let state = AppState::from_bundle(
+        sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool),
         dir.path().to_path_buf(),
         false,
         key,

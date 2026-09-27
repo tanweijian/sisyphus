@@ -44,8 +44,6 @@ use super::policy::{RequireAdmin, RequireViewer};
 use crate::auth::{TokenFamily, token_family, token_hash};
 use crate::storage::{ObjectClass, ObjectPhase, artifact_blob_name, object_key};
 use crate::store::artifacts::{ArtifactSetEntry, ArtifactSetRow, MultipartUploadRow};
-use crate::store::builds::BuildRepo;
-use crate::store::jobs::JobRepo;
 use crate::store::{ArtifactBackend, ArtifactMeta, ArtifactMetaRepo, ArtifactState, ArtifactStore};
 
 /// Agent 面认证通过的上下文（中间件注入请求扩展）。
@@ -483,6 +481,7 @@ pub async fn delete_set(
         )));
     }
     let job = state
+        .stores
         .deletions
         .enqueue_set(access.project.id, build.id, set_id, &access.operator)
         .await
@@ -612,7 +611,7 @@ pub async fn require_agent_auth(
         return ApiError::unauthorized().into_response();
     }
     let hash = token_hash(&token);
-    let agent = match state.agents.find_active_by_hash(&hash).await {
+    let agent = match state.stores.agents.find_active_by_hash(&hash).await {
         Ok(Some(agent)) => agent,
         Ok(None) => return ApiError::unauthorized().into_response(),
         Err(e) => return ApiError::internal("agent token lookup", &e).into_response(),
@@ -1271,9 +1270,7 @@ pub async fn agent_download(
     let build_id = job.build_id;
 
     // 来源任务名校验（清晰报错定位：声明错名与产物未上传是两种失败）。
-    let jobs = JobRepo::new(state.pool.clone())
-        .list_by_build(build_id)
-        .await?;
+    let jobs = state.stores.jobs.list_by_build(build_id).await?;
     if !jobs.iter().any(|j| j.name == source_job) {
         return Err(ApiError::resource_not_found(format!(
             "来源任务 {source_job} 在本次构建内不存在"
@@ -1487,21 +1484,14 @@ async fn load_own_job(
     agent: &AgentAuth,
     job_id: i64,
 ) -> Result<crate::store::jobs::JobRow, ApiError> {
-    let job = JobRepo::new(state.pool.clone())
+    let job = state
+        .stores
+        .jobs
         .get(job_id)
         .await?
         .filter(|j| j.agent_id == Some(agent.agent_id))
         .ok_or_else(|| ApiError::resource_not_found(format!("任务 {job_id} 不存在")))?;
-    let project_active: bool = sqlx::query_scalar(
-        "SELECT EXISTS(
-            SELECT 1 FROM builds b JOIN projects p ON p.id = b.project_id
-            WHERE b.id = ? AND p.lifecycle = 'active'
-        )",
-    )
-    .bind(job.build_id)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(|error| ApiError::internal("项目生命周期查询", &error))?;
+    let project_active = state.stores.build_project_active(job.build_id).await?;
     if !project_active {
         return Err(ApiError::resource_not_found(format!(
             "任务 {job_id} 不存在"
@@ -1530,7 +1520,9 @@ async fn ensure_declared_upload(
     if declared_uploads(job).contains(&name.to_string()) {
         return Ok(());
     }
-    let build = BuildRepo::new(state.pool.clone())
+    let build = state
+        .stores
+        .builds
         .get(job.build_id)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("构建 {} 不存在", job.build_id)))?;
@@ -1602,7 +1594,9 @@ async fn ensure_declared_download(
     if from_spec {
         return Ok(());
     }
-    let build = BuildRepo::new(state.pool.clone())
+    let build = state
+        .stores
+        .builds
         .get(job.build_id)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("构建 {} 不存在", job.build_id)))?;
@@ -1729,7 +1723,9 @@ pub async fn agent_set_file(
                 && s.state == crate::store::artifacts::ArtifactSetState::Ready
         })
         .ok_or_else(|| ApiError::resource_not_found("产物集不存在"))?;
-    let source = JobRepo::new(state.pool.clone())
+    let source = state
+        .stores
+        .jobs
         .get(set.job_id)
         .await?
         .ok_or_else(|| ApiError::resource_not_found("来源任务不存在"))?;

@@ -63,8 +63,8 @@ async fn harness() -> Harness {
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = api::AppState::new(
-        pool.clone(),
+    let state = api::AppState::from_bundle(
+        sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool.clone()),
         dir.path().to_path_buf(),
         false,
         master_key,
@@ -127,7 +127,7 @@ where
 
 /// 建项目 + 存 pipeline 定义 + 建 Agent（不连接）。返回 (token 明文, agent 行 id)。
 async fn seed_project_pipeline_agent(h: &Harness) -> (String, i64) {
-    let _project = ProjectRepo::new(h.app.state.pool.clone())
+    let _project = ProjectRepo::new(h.app.state.stores.sqlite_pool_compat().clone())
         .create(NewProject {
             name: "demo".into(),
             scm_type: ScmType::Git,
@@ -445,7 +445,9 @@ async fn overview_and_metrics_report_true_state() {
     }
 
     // 构建终态 succeeded；概览终态计数 / 警示态 / 最近构建更新。
-    let builds = sisyphus_server::store::builds::BuildRepo::new(h.app.state.pool.clone());
+    let builds = sisyphus_server::store::builds::BuildRepo::new(
+        h.app.state.stores.sqlite_pool_compat().clone(),
+    );
     wait_until(|| async {
         builds
             .get(build.id)
@@ -516,8 +518,8 @@ async fn metrics_public_when_auth_disabled() {
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = api::AppState::new(
-        pool.clone(),
+    let state = api::AppState::from_bundle(
+        sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool.clone()),
         dir.path().to_path_buf(),
         false,
         master_key,

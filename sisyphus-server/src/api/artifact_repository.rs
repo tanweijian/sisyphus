@@ -177,6 +177,7 @@ pub async fn list(
         ));
     }
     let projects = state
+        .stores
         .projects
         .list_visible(auth.is_admin, auth.user_id)
         .await?;

@@ -13,6 +13,7 @@ pub mod object_store;
 pub mod projects;
 pub mod security;
 pub mod smtp_config;
+pub mod snapshot;
 
 pub use object_store::S3Config;
 

@@ -34,13 +34,14 @@ pub async fn get(
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
     Query(query): Query<ConsistencyQuery>,
 ) -> Result<Json<ConsistencyReport>, ApiError> {
-    let report = crate::store::consistency::run(
-        &state.pool,
-        state.artifacts.root(),
-        state.s3.as_deref(),
-        query.deep_hash.unwrap_or(false),
-    )
-    .await?;
+    let report = state
+        .stores
+        .check_consistency(
+            state.artifacts.root(),
+            state.s3.as_deref(),
+            query.deep_hash.unwrap_or(false),
+        )
+        .await?;
     crate::metrics::report_consistency(&report);
     Ok(Json(report))
 }

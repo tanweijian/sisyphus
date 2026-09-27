@@ -36,8 +36,8 @@ use super::AppState;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::{RequireAdmin, RequireRunner, RequireViewer};
 use crate::engine::{ParameterOverride, StartBuildInput, TriggerDetail};
-use crate::store::builds::{BuildRepo, BuildRow, BuildStatus, TriggerSource};
-use crate::store::jobs::{JobRepo, JobStatus};
+use crate::store::builds::{BuildRow, BuildStatus, TriggerSource};
+use crate::store::jobs::JobStatus;
 use crate::store::now_ms;
 
 /// 列表单页条数上限（防拖全表；页大小由调用侧在 limit 内自选）。
@@ -480,7 +480,7 @@ pub async fn rerun(
         }
         RerunModeDto::FromFailed => {
             // 从失败任务重跑：同号 attempt+1（成功任务保留），再 drive 重开失败任务。
-            let rerun = BuildRepo::new(state.pool.clone())
+            let rerun = state.stores.builds
                 .rerun_from_failed(build.id)
                 .await?
                 .ok_or_else(|| {
@@ -489,7 +489,9 @@ pub async fn rerun(
                     ))
                 })?;
             state.engine.drive(rerun.id).await?;
-            let row = BuildRepo::new(state.pool.clone())
+            let row = state
+                .stores
+                .builds
                 .get(rerun.id)
                 .await?
                 .expect("刚重跑的构建必存在");
@@ -525,7 +527,7 @@ pub async fn list(
     let (limit, page) = parse_paging(&query)?;
     let status = parse_status_filter(&query)?;
     let offset = (page - 1) * limit;
-    let repo = BuildRepo::new(state.pool.clone());
+    let repo = &state.stores.builds;
     let rows = repo
         .list_page(access.project.id, &pipeline, status, limit, offset)
         .await?;
@@ -580,7 +582,7 @@ pub async fn list_project(
             }],
         )
     })?;
-    let repo = BuildRepo::new(state.pool.clone());
+    let repo = &state.stores.builds;
     let rows = repo
         .list_project_page(access.project.id, pipeline, status, limit, offset)
         .await?;
@@ -618,9 +620,7 @@ pub async fn detail(
     Path((_project, pipeline, number)): Path<(String, String, i64)>,
 ) -> Result<Json<BuildDetailResponse>, ApiError> {
     let build = load_build(&state, &access.project.id, &pipeline, number).await?;
-    let jobs = JobRepo::new(state.pool.clone())
-        .list_by_build(build.id)
-        .await?;
+    let jobs = state.stores.jobs.list_by_build(build.id).await?;
     let now = now_ms();
     let elapsed_ms = elapsed(&build, now);
     let stages = stage_views(&build, &jobs);
@@ -678,18 +678,16 @@ pub async fn remove(
     // 数据裁剪（日志 + 本地产物文件/元数据 + 空目录回收；其它后端与
     // builds/jobs 记录保留）。
     let artifacts_root = state.artifacts.root().to_path_buf();
-    crate::store::delete_build_data_with_s3(
-        &state.pool,
-        &artifacts_root,
-        build.id,
-        state.s3.as_deref(),
-    )
-    .await
-    .map_err(|e| ApiError::internal("构建数据清理", &e))?;
+    state
+        .stores
+        .delete_build_data(&artifacts_root, build.id, state.s3.as_deref())
+        .await
+        .map_err(|e| ApiError::internal("构建数据清理", &e))?;
     if !query.delete_s3_artifacts {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
     let job = state
+        .stores
         .deletions
         .enqueue_build(access.project.id, build.id, &access.operator)
         .await?;
@@ -717,7 +715,9 @@ pub(crate) async fn load_build(
     pipeline: &str,
     number: i64,
 ) -> Result<BuildRow, ApiError> {
-    BuildRepo::new(state.pool.clone())
+    state
+        .stores
+        .builds
         .get_by_number(*project_id, pipeline, number)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("构建 #{number} 不存在")))

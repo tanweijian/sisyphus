@@ -155,6 +155,7 @@ pub async fn list(
     Path((_project, pipeline)): Path<(String, String)>,
 ) -> Result<Json<Vec<TriggerResponse>>, ApiError> {
     let rows = state
+        .stores
         .triggers
         .list_by_pipeline(access.project.id, &pipeline)
         .await?;
@@ -204,6 +205,7 @@ pub async fn create(
     }
     // pipeline 须存在（触发器绑定 pipeline；不存在即 404，不建孤儿触发器）。
     if state
+        .stores
         .pipelines
         .get(&access.project.name, &pipeline)
         .await?
@@ -216,6 +218,7 @@ pub async fn create(
     let (kind, spec) = build_spec_for_create(&state, &req)?;
     let enabled = req.enabled.unwrap_or(true);
     let row = state
+        .stores
         .triggers
         .create(TriggerInput {
             project_id: access.project.id,
@@ -309,15 +312,17 @@ pub async fn patch(
     let new_enabled = req.enabled.unwrap_or(old_enabled);
     // update 返回是否命中行；行刚由 load_one 确认存在，此处只看错误。
     state
+        .stores
         .triggers
         .update(row.id, new_spec.as_deref(), req.enabled)
         .await?;
     if !old_enabled && new_enabled && kind == TriggerKindDto::Poll {
         // poll 启用：清基线 → 下次探测记当前 head 作基线、不触发（禁用期间
         // 落地的提交随基线一并吸收）。
-        state.triggers.reset_baseline(row.id).await?;
+        state.stores.triggers.reset_baseline(row.id).await?;
     }
     let fresh = state
+        .stores
         .triggers
         .get(row.id)
         .await?
@@ -337,6 +342,7 @@ async fn load_one(
     kind: TriggerKindDto,
 ) -> Result<TriggerRow, ApiError> {
     state
+        .stores
         .triggers
         .get_by_key(*project_id, pipeline, kind.to_store())
         .await?
@@ -507,8 +513,8 @@ mod tests {
         let pool = crate::store::bootstrap(dir.path())
             .await
             .expect("bootstrap");
-        let state = AppState::new(
-            pool,
+        let state = AppState::from_bundle(
+            sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool),
             dir.path().to_path_buf(),
             false,
             MasterKey::generate(),

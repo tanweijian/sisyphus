@@ -38,7 +38,9 @@ pub async fn run_once(state: &AppState) -> Result<bool, StoreError> {
                 .await
                 .map_err(|error| error.to_string())?
             {
-                crate::store::delete_build_data(&state.pool, state.artifacts.root(), build_id)
+                state
+                    .stores
+                    .delete_build_data(state.artifacts.root(), build_id, None)
                     .await
                     .map_err(|error| error.to_string())?;
             }

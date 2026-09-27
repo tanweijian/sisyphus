@@ -92,7 +92,7 @@ pub async fn list(
     let filter = parse_filter(&params)?;
     let (limit, offset) = parse_paging(&params)?;
 
-    let entries = state.audit.query(&filter, limit, offset).await?;
+    let entries = state.stores.audit.query(&filter, limit, offset).await?;
     let mut out = Vec::with_capacity(entries.len());
     for entry in entries {
         let detail = match entry.detail.as_deref() {

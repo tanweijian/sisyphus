@@ -63,7 +63,6 @@ use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use sisyphus_storage::bundle::{SetupRepository, StoreBundle};
-use sqlx::SqlitePool;
 
 pub use docs::ApiDoc;
 
@@ -95,15 +94,13 @@ use crate::store::triggers::TriggerRepo;
 use crate::store::upgrade_packages::{LocalDiskUpgradePackageStore, UpgradePackageRepo};
 use crate::store::users::UserRepo;
 
-/// REST 层共享状态：repo 组合注入（池在 [`AppState::new`] 处消费一次后
-/// 随状态存留——repo 共池，句柄克隆零成本）。
+/// REST 层共享状态：从同一存储组合根注入业务能力。
 #[derive(Debug, Clone)]
 pub struct AppState {
+    /// 同一后端的业务存储能力。
+    pub stores: StoreBundle,
     /// 首次初始化的后端中立仓储与事务能力。
     pub setup: Arc<dyn SetupRepository>,
-    /// 底层连接池（组合根持有；repo 共池，供跨 repo 复用——如 Agent
-    /// 详情在途任务数经 jobs repo 计数）。
-    pub pool: SqlitePool,
     /// Effective data directory, available to the Setup configuration view.
     pub data_dir: PathBuf,
     /// Effective startup paths and their origins for the authorized Setup view.
@@ -215,36 +212,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// 由连接池装配（组合根：开池+迁移在 [`crate::store::bootstrap`]）。
-    /// `data_dir` 为数据目录（产物字节存储根 artifacts/ 由 config 布局
-    /// 保证存在，票 #74）；`registration_enabled` 来自合并后的启动配置
-    /// （CLI > env > toml > 默认，ADR-0010）；`master_key` 为机密加密主密钥
-    /// （ADR-0015，票 B2b-T6：启动路径已生成/读回密钥文件）；
-    /// `poll_interval_minutes` 为 poll 触发器节奏默认（ADR-0016，票
-    /// B2c-T6）。日志存储另开独立读连接（ADR-0004：读独立于 gRPC 写路径），
-    /// 开池失败折组合根装配失败。
-    pub async fn new(
-        pool: SqlitePool,
-        data_dir: PathBuf,
-        registration_enabled: bool,
-        master_key: MasterKey,
-        poll_interval_minutes: i64,
-        retention_days: i64,
-        metrics_auth: bool,
-    ) -> Result<Self, crate::store::StoreError> {
-        Self::from_bundle(
-            StoreBundle::from_sqlite_pool(pool),
-            data_dir,
-            registration_enabled,
-            master_key,
-            poll_interval_minutes,
-            retention_days,
-            metrics_auth,
-        )
-        .await
-    }
-
-    /// 生产组合根入口；API 与 Engine 共享同一组仓储。
+    /// 由存储组合根装配；API 与 Engine 共享同一组仓储。
     pub async fn from_bundle(
         stores: StoreBundle,
         data_dir: PathBuf,
@@ -254,7 +222,6 @@ impl AppState {
         retention_days: i64,
         metrics_auth: bool,
     ) -> Result<Self, crate::store::StoreError> {
-        let pool = stores.sqlite_pool_compat().clone();
         let bus = EventBus::new();
         let setup_access = if stores.setup.setup_needed().await? {
             Some(SetupAccess::new())
@@ -265,10 +232,10 @@ impl AppState {
         // recorder（进程内只装一次）。装配后事件埋点与快照灌入即被记录，
         // `/metrics` 端点渲染同一 recorder。
         crate::metrics::install();
-        let log_archives = LocalLogArchiveStore::new(pool.clone(), data_dir.join("log-archives"));
+        let (logs, log_archives) = stores.open_log_stores(&data_dir).await?;
         Ok(Self {
+            stores: stores.clone(),
             setup: stores.setup.clone(),
-            pool: pool.clone(),
             data_dir: data_dir.clone(),
             setup_data_dir_source: crate::config::ConfigSource::Default,
             setup_master_key_path: data_dir.join(crate::config::MASTER_KEY_FILE_NAME),
@@ -297,13 +264,11 @@ impl AppState {
             agents: stores.agents.clone(),
             triggers: stores.triggers.clone(),
             audit: stores.audit.clone(),
-            logs: SqliteLogStore::open(&pool)
-                .await?
-                .with_archive(log_archives.clone()),
+            logs,
             log_archives,
             log_archive_backend: LogArchiveBackend::Local,
             artifacts: LocalDiskArtifactStore::new(data_dir.join(crate::config::ARTIFACTS_DIR)),
-            artifact_meta: SqliteArtifactMetaRepo::new(pool.clone(), retention_days),
+            artifact_meta: stores.artifact_metadata(retention_days),
             deletions: stores.deletions.clone(),
             upgrade_packages: LocalDiskUpgradePackageStore::new(
                 data_dir.join(crate::config::UPGRADE_PACKAGES_DIR),

@@ -114,7 +114,7 @@ pub async fn test_app_at_with(data_dir: &Path, registration_enabled: bool) -> Te
 /// fake Agent 经真实 tonic 通道收 JobSpec）。调用侧持有 TempDir。
 pub fn test_app_from_state(state: AppState, data_dir: &Path) -> TestApp {
     let web = data_dir.join(WEB_DIR);
-    let pool = state.pool.clone();
+    let pool = state.stores.sqlite_pool_compat().clone();
     TestApp {
         setup_token: state
             .setup_access

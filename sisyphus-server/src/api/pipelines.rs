@@ -21,7 +21,7 @@ use super::auth::AuthContext;
 use super::builds::{BuildStatusDto, TriggerSourceDto};
 use super::error::{ApiError, ErrorBody, parse_body};
 use super::policy::{RequireAdmin, RequireViewer};
-use crate::store::builds::{BuildRepo, BuildRow, BuildStatus};
+use crate::store::builds::{BuildRow, BuildStatus};
 use crate::store::pipelines::PipelineListItem;
 use sisyphus_model::pipeline::Pipeline;
 
@@ -216,6 +216,7 @@ pub async fn list(
     axum::Extension(auth): axum::Extension<AuthContext>,
 ) -> Result<Json<PipelineListResponse>, ApiError> {
     let items = state
+        .stores
         .pipelines
         .list_visible(auth.is_admin, auth.user_id)
         .await?
@@ -255,6 +256,7 @@ pub async fn stats(
     // RequireViewer 只裁决项目可见性；pipeline 不存在必须单独裁决，避免
     // 与构建列表的空列表形态混淆。
     if state
+        .stores
         .pipelines
         .get(&access.project.name, &pipeline)
         .await?
@@ -267,7 +269,7 @@ pub async fn stats(
     }
 
     let requested_window = parse_stats_window(query.window.as_deref());
-    let builds = BuildRepo::new(state.pool.clone());
+    let builds = &state.stores.builds;
     let total_builds = builds
         .count_by_project(access.project.id, &pipeline, None)
         .await?;
@@ -310,6 +312,7 @@ pub async fn get_definition(
     Path((name, pipeline)): Path<(String, String)>,
 ) -> Result<Json<PipelineDefinitionResponse>, ApiError> {
     let stored = state
+        .stores
         .pipelines
         .get(&name, &pipeline)
         .await?
@@ -366,11 +369,13 @@ pub async fn put_definition(
         .is_some_and(|value| value.trim() == "*")
     {
         state
+            .stores
             .pipelines
             .create_if_absent(&access.project.name, &pipeline, &definition, &auth.username)
             .await?
     } else {
         state
+            .stores
             .pipelines
             .save(&access.project.name, &pipeline, &definition, &auth.username)
             .await?

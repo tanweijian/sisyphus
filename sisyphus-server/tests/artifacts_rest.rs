@@ -44,8 +44,8 @@ async fn harness() -> Harness {
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = api::AppState::new(
-        pool.clone(),
+    let state = api::AppState::from_bundle(
+        sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool.clone()),
         dir.path().to_path_buf(),
         false,
         master_key,
@@ -386,7 +386,7 @@ async fn legacy_local_artifact_remains_downloadable() {
     .bind(bytes.len() as i64)
     .bind(sha256_hex(bytes))
     .bind(30_i64 * 24 * 60 * 60 * 1000)
-    .execute(&h.app.state.pool)
+    .execute(h.app.state.stores.sqlite_pool_compat())
     .await
     .expect("插旧产物行");
     let dir = h._dir.path().join("artifacts").join(h.build.id.to_string());
@@ -612,7 +612,7 @@ async fn s3_artifact_is_unavailable_when_backend_unconfigured() {
          VALUES (?, 'remote.bin', 'objects/remote.bin', 3, 'abc', 0, 1, 's3', 'ready')",
     )
     .bind(h.build.id)
-    .execute(&h.app.state.pool)
+    .execute(h.app.state.stores.sqlite_pool_compat())
     .await
     .expect("插 S3 产物行");
 

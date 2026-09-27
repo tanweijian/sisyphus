@@ -252,8 +252,8 @@ async fn harness() -> Harness {
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = sisyphus_server::api::AppState::new(
-        pool.clone(),
+    let state = sisyphus_server::api::AppState::from_bundle(
+        sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool.clone()),
         dir.path().to_path_buf(),
         false,
         master_key,

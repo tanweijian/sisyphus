@@ -383,8 +383,8 @@ async fn harness_with_setup_mode(
             sisyphus_server::config::Overrides::default(),
         )
         .unwrap();
-        let initial_state = api::AppState::new(
-            pool.clone(),
+        let initial_state = api::AppState::from_bundle(
+            sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool.clone()),
             dir.path().to_path_buf(),
             false,
             master_key,
@@ -437,8 +437,8 @@ async fn harness_with_setup_mode(
     .await
     .expect("S3 启动校验")
     .expect("已配置");
-    let mut state = api::AppState::new(
-        pool.clone(),
+    let mut state = api::AppState::from_bundle(
+        sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool.clone()),
         dir.path().to_path_buf(),
         false,
         master_key,

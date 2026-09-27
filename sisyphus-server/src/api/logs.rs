@@ -40,7 +40,7 @@ use crate::store::ArchiveIndex;
 use crate::store::LogLocation;
 use crate::store::LogStore;
 use crate::store::builds::BuildRow;
-use crate::store::jobs::{JobRepo, JobRow};
+use crate::store::jobs::JobRow;
 use futures::StreamExt;
 use sisyphus_proto::agent::LogBatch;
 use tokio::io::AsyncWriteExt;
@@ -162,10 +162,7 @@ impl LogTail {
 
     /// 复核任务终态：终态即合成 job_end 入队、置 done（队列发完关流）。
     async fn check_terminal(&mut self) {
-        let job = match JobRepo::new(self.state.pool.clone())
-            .get(self.loc.job_id)
-            .await
-        {
+        let job = match self.state.stores.jobs.get(self.loc.job_id).await {
             Ok(Some(job)) => job,
             _ => return, // 行不存在/查库失败：不合成终态（下一轮再试）
         };
@@ -203,7 +200,9 @@ pub(crate) async fn agent_archive_grant(
     Path((job_id, attempt)): Path<(i64, i32)>,
     Json(request): Json<ArchiveGrantRequest>,
 ) -> Result<Json<ArchiveGrantResponse>, ApiError> {
-    crate::store::jobs::JobRepo::new(state.pool.clone())
+    state
+        .stores
+        .jobs
         .get(job_id)
         .await?
         .filter(|job| job.agent_id == Some(agent.agent_id) && job.attempt == attempt)
@@ -261,7 +260,9 @@ pub(crate) async fn agent_archive_complete(
     Extension(agent): Extension<AgentAuth>,
     Path((job_id, attempt)): Path<(i64, i32)>,
 ) -> Result<Json<ArchiveUploadResponse>, ApiError> {
-    crate::store::jobs::JobRepo::new(state.pool.clone())
+    state
+        .stores
+        .jobs
         .get(job_id)
         .await?
         .filter(|job| job.agent_id == Some(agent.agent_id) && job.attempt == attempt)
@@ -310,7 +311,9 @@ pub(crate) async fn agent_archive_upload(
     if state.log_archive_backend != LogArchiveBackend::Local {
         return Err(ApiError::conflict("当前日志归档后端为 S3，请使用直传许可"));
     }
-    crate::store::jobs::JobRepo::new(state.pool.clone())
+    state
+        .stores
+        .jobs
         .get(job_id)
         .await?
         .filter(|job| job.agent_id == Some(agent.agent_id) && job.attempt == attempt)
@@ -708,9 +711,7 @@ pub(super) async fn load_job(
     job_name: &str,
     attempt: i32,
 ) -> Result<JobRow, ApiError> {
-    let jobs = JobRepo::new(state.pool.clone())
-        .list_by_build(build.id)
-        .await?;
+    let jobs = state.stores.jobs.list_by_build(build.id).await?;
     jobs.into_iter()
         .find(|j| j.name == job_name && j.attempt == attempt)
         .ok_or_else(|| {

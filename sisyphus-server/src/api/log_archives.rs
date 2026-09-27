@@ -68,8 +68,10 @@ pub async fn mark_lost(
         .log_archives
         .mark_lost(job, attempt, reason, &auth.username)
         .await?;
-    if let Err(error) =
-        crate::store::cleanup::cleanup_lost_archives(&state.pool, state.s3.as_deref()).await
+    if let Err(error) = state
+        .stores
+        .cleanup_lost_archives(state.s3.as_deref())
+        .await
     {
         tracing::warn!(job, attempt, error = %error, "丢失日志正文清理失败，日常扫描重试");
     }

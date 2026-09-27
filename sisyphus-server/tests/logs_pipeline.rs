@@ -63,8 +63,8 @@ async fn harness() -> Harness {
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = api::AppState::new(
-        pool.clone(),
+    let state = api::AppState::from_bundle(
+        sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool.clone()),
         dir.path().to_path_buf(),
         false,
         master_key,
@@ -489,7 +489,7 @@ async fn log_pipeline_full_chain() {
     );
 
     // 终态关流：任务迁移 succeeded + 广播 JobStatus（sched 同形路径）。
-    JobRepo::new(h.state.pool.clone())
+    JobRepo::new(h.state.stores.sqlite_pool_compat().clone())
         .transition(
             h.job_id,
             JobStatus::Succeeded,

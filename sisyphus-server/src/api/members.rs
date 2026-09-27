@@ -104,7 +104,11 @@ pub async fn list(
     State(state): State<AppState>,
     RequireAdmin(access): RequireAdmin,
 ) -> Result<Json<Vec<MemberResponse>>, ApiError> {
-    let rows = state.members.list_by_project(access.project.id).await?;
+    let rows = state
+        .stores
+        .members
+        .list_by_project(access.project.id)
+        .await?;
     Ok(Json(rows.into_iter().map(Into::into).collect()))
 }
 
@@ -155,7 +159,7 @@ pub async fn replace(
         if username.is_empty() {
             continue; // 空名已在上面记过 issue
         }
-        match state.users.get_by_username(username).await? {
+        match state.stores.users.get_by_username(username).await? {
             Some(user) => resolved.push((user.id, assignment.role.into())),
             None => issues.push(ValidationIssue {
                 path: format!("members[{i}].username"),
@@ -168,10 +172,15 @@ pub async fn replace(
     }
 
     state
+        .stores
         .members
         .replace_all(access.project.id, &resolved)
         .await?;
-    let rows = state.members.list_by_project(access.project.id).await?;
+    let rows = state
+        .stores
+        .members
+        .list_by_project(access.project.id)
+        .await?;
     // 审计（票 B2b-T7，ADR-0015）：成员角色变更（整组分配）——detail 记
     // 落定清单（用户名 + 角色），回放可还原「谁在何时被配成什么」。
     let detail = serde_json::json!({
@@ -182,6 +191,7 @@ pub async fn replace(
     })
     .to_string();
     state
+        .stores
         .audit
         .insert(
             crate::store::now_ms(),

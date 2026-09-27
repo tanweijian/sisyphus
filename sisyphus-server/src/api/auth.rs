@@ -765,11 +765,7 @@ async fn validate_setup_storage(
             ApiError::validation("S3 后端不可用，请检查连接、凭据和 bucket", vec![])
         })?;
         let identity = crate::store::S3BackendIdentity::from_config(s3);
-        let repo = crate::store::S3IdentityRepo::new(state.pool.clone());
-        if let Some(recorded) = repo.get().await?
-            && recorded != identity
-            && repo.has_object_refs().await?
-        {
+        if state.stores.s3_identity_conflicts(&identity).await? {
             return Err(ApiError::validation(
                 "S3 后端身份与已有对象引用不一致",
                 vec![],
@@ -816,7 +812,7 @@ pub async fn register(
     if !state.registration_enabled {
         return Err(ApiError::forbidden("注册开关未开启：账号由全局管理员创建"));
     }
-    if state.users.count().await? == 0 {
+    if state.stores.users.count().await? == 0 {
         return Err(ApiError::forbidden(
             "注册不可用：请先完成初始化引导（创建全局管理员）",
         ));
@@ -826,12 +822,14 @@ pub async fn register(
 
     let hash = hash_password(&req.password).await;
     let user = state
+        .stores
         .users
         .create(req.username.trim(), &hash, false)
         .await?;
     // 审计（票 B2b-T7）：自注册建号与全局 admin 建号同为 user_created
     // （detail 同形态：记目标用户名）。
     state
+        .stores
         .audit
         .insert(
             now_ms(),
@@ -886,7 +884,7 @@ pub async fn login(
         return Ok(rate_limited(retry_after_ms));
     }
 
-    let user = match state.users.get_by_username(&username).await? {
+    let user = match state.stores.users.get_by_username(&username).await? {
         Some(user) => user,
         None => {
             // 防用户枚举的时间侧信道：用户不存在时也跑一次真哈希校验，
@@ -920,6 +918,7 @@ pub async fn login(
     for _ in 0..SESSION_ID_ATTEMPTS {
         let id = generate_session_id();
         match state
+            .stores
             .sessions
             .insert(
                 &session_id_hash(&id),
@@ -973,11 +972,12 @@ pub async fn logout(
 ) -> Result<Response, ApiError> {
     let mut resp = StatusCode::NO_CONTENT.into_response();
     if let AuthChannel::Session { id_hash } = &auth.channel {
-        state.sessions.delete(id_hash).await?;
+        state.stores.sessions.delete(id_hash).await?;
         clear_session_cookie(&mut resp);
         // 审计（票 B2b-T7）：只记真正结束了会话的登出（cookie 通道）；
         // Bearer 通道无事可做，不制造空事件。
         state
+            .stores
             .audit
             .insert(
                 now_ms(),
@@ -1043,6 +1043,7 @@ pub async fn change_password(
     // 认证中间件刚核过用户行，这里按 id 再取一次（拿哈希做核验）；行缺失
     // 兜 401 与中间件同形。
     let user = state
+        .stores
         .users
         .get_by_id(auth.user_id)
         .await?
@@ -1051,7 +1052,7 @@ pub async fn change_password(
         return Err(ApiError::forbidden("当前密码不正确"));
     }
     let hash = hash_password(&req.new_password).await;
-    state.users.set_password(auth.user_id, &hash).await?;
+    state.stores.users.set_password(auth.user_id, &hash).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1074,7 +1075,7 @@ pub async fn require_auth(State(state): State<AppState>, mut req: Request, next:
             return ApiError::unauthorized().into_response();
         }
         let hash = token_hash(&token);
-        let pat = match state.pats.find_valid_by_hash(&hash, now).await {
+        let pat = match state.stores.pats.find_valid_by_hash(&hash, now).await {
             Ok(Some(pat)) => pat,
             Ok(None) => return ApiError::unauthorized().into_response(),
             Err(e) => return ApiError::internal("token lookup", &e).into_response(),
@@ -1099,7 +1100,7 @@ pub async fn require_auth(State(state): State<AppState>, mut req: Request, next:
     };
     let hash = session_id_hash(&session_id);
 
-    let session = match state.sessions.get_valid(&hash, now).await {
+    let session = match state.stores.sessions.get_valid(&hash, now).await {
         Ok(Some(session)) => session,
         Ok(None) => return ApiError::unauthorized().into_response(),
         Err(e) => return ApiError::internal("session lookup", &e).into_response(),
@@ -1113,7 +1114,7 @@ pub async fn require_auth(State(state): State<AppState>, mut req: Request, next:
         Err(e) => return e.into_response(),
     };
     let ttl_ms = session_ttl_ms(remember_me);
-    if let Err(e) = state.sessions.touch(&hash, now + ttl_ms).await {
+    if let Err(e) = state.stores.sessions.touch(&hash, now + ttl_ms).await {
         return ApiError::internal("session touch", &e).into_response();
     }
 
@@ -1147,7 +1148,7 @@ async fn active_user_or_reject(
     state: &AppState,
     user_id: i64,
 ) -> Result<crate::store::users::User, ApiError> {
-    match state.users.get_by_id(user_id).await {
+    match state.stores.users.get_by_id(user_id).await {
         Ok(Some(user)) if !user.disabled => Ok(user),
         Ok(_) => Err(ApiError::unauthorized()),
         Err(e) => Err(ApiError::internal("user lookup", &e)),
@@ -1271,6 +1272,7 @@ fn insert_set_cookie(resp: &mut Response, cookie: &str) {
 /// 登录成功审计事件（login handler 记账；时间取业务写入同一取值）。
 async fn record_login_success(state: &AppState, username: &str, now: i64) -> Result<(), ApiError> {
     state
+        .stores
         .audit
         .insert(
             now,
@@ -1287,6 +1289,7 @@ async fn record_login_success(state: &AppState, username: &str, now: i64) -> Res
 /// 区分——与 401 响应形态一致）。
 async fn record_login_failure(state: &AppState, username: &str, now: i64) -> Result<(), ApiError> {
     state
+        .stores
         .audit
         .insert(
             now,

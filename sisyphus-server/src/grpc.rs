@@ -49,7 +49,7 @@ use crate::events::Event;
 use crate::sched::{JobDispatcher, SchedError, SchedulerHandle};
 use crate::store::LogStore;
 use crate::store::agents::{AgentDiskUsage, AgentVersion, VolumeUsage};
-use crate::store::jobs::{JobRepo, JobRow};
+use crate::store::jobs::JobRow;
 use crate::store::now_ms;
 
 /// 心跳间隔语义（ADR-0007）：Agent 15s 一报。
@@ -821,9 +821,10 @@ async fn session_loop(
                         last_error: (!usage.last_error.is_empty()).then_some(usage.last_error),
                         reported_at: now_ms(),
                     };
-                    if let Err(error) =
-                        crate::store::agent_log_buffers::report(&state.pool, agent_id, &report)
-                            .await
+                    if let Err(error) = state
+                        .stores
+                        .report_agent_log_buffer(agent_id, &report)
+                        .await
                     {
                         tracing::warn!(agent_id, error = %error, "日志缓冲报告落库失败");
                     }
@@ -849,7 +850,7 @@ async fn session_loop(
                     // 的归档 HTTP 上传在 DNS/连接层失败，也先登记 pending，
                     // 让执行结果与归档状态保持分离，后续上传可继续收敛 ready。
                     if phase.is_terminal()
-                        && let Ok(Some(job)) = JobRepo::new(state.pool.clone()).get(job_id).await
+                        && let Ok(Some(job)) = state.stores.jobs.get(job_id).await
                         && job.agent_id == Some(agent_id)
                         && let Err(e) = state
                             .log_archives
@@ -1091,10 +1092,7 @@ async fn handle_log_batch(
         tracing::warn!(agent_id, job = %batch.job_id, "LogBatch job_id 非数字，丢弃");
         return Ok(());
     };
-    let Some(job) = crate::store::jobs::JobRepo::new(state.pool.clone())
-        .get(job_id)
-        .await?
-    else {
+    let Some(job) = state.stores.jobs.get(job_id).await? else {
         tracing::warn!(agent_id, job_id, "LogBatch 任务行不存在，丢弃");
         return Ok(());
     };

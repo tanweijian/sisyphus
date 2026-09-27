@@ -59,8 +59,8 @@ async fn harness() -> Harness {
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = api::AppState::new(
-        pool.clone(),
+    let state = api::AppState::from_bundle(
+        sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool.clone()),
         dir.path().to_path_buf(),
         false,
         master_key,
@@ -319,7 +319,8 @@ async fn full_duplex_dispatch_and_terminal() {
     }
 
     // 构建推进到 succeeded。
-    let builds = sisyphus_server::store::builds::BuildRepo::new(h.state.pool.clone());
+    let builds =
+        sisyphus_server::store::builds::BuildRepo::new(h.state.stores.sqlite_pool_compat().clone());
     wait_until(|| async {
         let row = builds.get(build.id).await.expect("查").expect("应存在");
         row.status == BuildStatus::Succeeded
@@ -334,7 +335,7 @@ async fn full_duplex_dispatch_and_terminal() {
     assert!(row.finished_at.is_some());
 
     // 槽位释放：两个任务终态后 Agent 无在途任务。
-    let jobs = JobRepo::new(h.state.pool.clone());
+    let jobs = JobRepo::new(h.state.stores.sqlite_pool_compat().clone());
     assert_eq!(
         jobs.active_by_agent(_agent_id).await.expect("在途"),
         0,
@@ -347,7 +348,7 @@ async fn full_duplex_dispatch_and_terminal() {
 /// seed 的带 token 版本：建条目时返回明文 token（仅此一次）。同时建一份
 /// 机密（DEPLOY_KEY）供任务引用——闭环测试验证机密解密注入随规格下发。
 async fn seed_with_token(h: &Harness) -> (String, i64) {
-    let project = ProjectRepo::new(h.state.pool.clone())
+    let project = ProjectRepo::new(h.state.stores.sqlite_pool_compat().clone())
         .create(NewProject {
             name: "demo".into(),
             scm_type: ScmType::Git,
