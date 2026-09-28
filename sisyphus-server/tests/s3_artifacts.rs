@@ -24,7 +24,6 @@ use sisyphus_model::pipeline::{Job, Pipeline, Revision, Stage};
 use sisyphus_model::validate::BuildSnapshot;
 use sisyphus_server::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
 use sisyphus_server::config::S3Config;
-use sisyphus_server::storage::prepare_s3;
 use sisyphus_server::store::agents::NewAgent;
 use sisyphus_server::store::builds::{BuildRepo, BuildRow, StartBuild, TriggerSource};
 use sisyphus_server::store::jobs::{JobRepo, NewJob};
@@ -429,16 +428,16 @@ async fn harness_with_setup_mode(
     } else {
         None
     };
-    let client = prepare_s3(
-        &pool,
-        restarted_config
-            .as_ref()
-            .and_then(|config| config.s3.as_ref())
-            .or(Some(&cfg)),
-    )
-    .await
-    .expect("S3 启动校验")
-    .expect("已配置");
+    let client = sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool.clone())
+        .prepare_s3(
+            restarted_config
+                .as_ref()
+                .and_then(|config| config.s3.as_ref())
+                .or(Some(&cfg)),
+        )
+        .await
+        .expect("S3 启动校验")
+        .expect("已配置");
     let mut state = api::AppState::from_bundle(
         sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool.clone()),
         dir.path().to_path_buf(),

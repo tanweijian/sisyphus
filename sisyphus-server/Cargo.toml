@@ -28,7 +28,6 @@ clap.workspace = true
 toml.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sqlx.workspace = true
 futures.workspace = true
 axum.workspace = true
 utoipa.workspace = true
@@ -55,6 +54,7 @@ metrics-exporter-prometheus.workspace = true
 windows-sys.workspace = true
 
 [dev-dependencies]
+sqlx.workspace = true
 tempfile = "3"
 tower.workspace = true
 http-body-util.workspace = true

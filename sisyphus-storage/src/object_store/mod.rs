@@ -6,8 +6,6 @@ pub mod s3;
 #[path = "../sqlite/object_store/s3_identity.rs"]
 pub mod s3_identity;
 
-use sqlx::SqlitePool;
-
 use crate::database::StoreError;
 pub use config::S3Config;
 pub use s3_identity::{S3BackendIdentity, S3IdentityRepo};
@@ -103,14 +101,6 @@ pub struct ConnectionTestReport {
     pub ok: bool,
     /// 逐步结果。
     pub checks: Vec<ConnectionCheck>,
-}
-
-/// 启动时装配可选 S3：未配置返回 None；已配置则非破坏性校验 bucket 并核对身份。
-pub async fn prepare_s3(
-    pool: &SqlitePool,
-    cfg: Option<&S3Config>,
-) -> Result<Option<S3Client>, StorageError> {
-    prepare_s3_with_identity(&S3IdentityRepo::new(pool.clone()), cfg).await
 }
 
 /// 从同一存储组合根取得身份仓储后装配 S3。

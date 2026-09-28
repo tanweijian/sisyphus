@@ -78,7 +78,7 @@ cargo clippy -p sisyphus-server -- -D warnings
 
 ### 数据库迁移工作流
 
-迁移 SQL 在 `../sisyphus-storage/src/database/migrations/`，经 `sqlx::migrate!` 编译期嵌入。查询使用运行时 `sqlx::query()` 与绑定参数，CI 构建无需 `DATABASE_URL` 或 `.sqlx/` 离线缓存。启动时自动前向迁移、迁移前自动备份，不支持降级。
+迁移 SQL 在 `../sisyphus-storage/src/sqlite/migrations/`，经 `sqlx::migrate!` 编译期嵌入。查询使用运行时 `sqlx::query()` 与绑定参数，CI 构建无需 `DATABASE_URL` 或 `.sqlx/` 离线缓存。启动时自动前向迁移、迁移前自动备份，不支持降级。
 
 ### REST 契约与 OpenAPI snapshot 守护
 

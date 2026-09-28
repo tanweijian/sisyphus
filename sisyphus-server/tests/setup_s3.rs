@@ -266,7 +266,8 @@ async fn invalid_s3_can_be_retried_then_activates_after_restart() {
         .await
         .unwrap();
     assert!(
-        sisyphus_server::storage::prepare_s3(&pool, restarted.s3.as_ref())
+        sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool.clone())
+            .prepare_s3(restarted.s3.as_ref())
             .await
             .unwrap()
             .is_some()

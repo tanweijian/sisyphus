@@ -16,3 +16,7 @@ Server 保留 Cookie/密码输入策略、仅用于 SSE 的 `job_end` 响应类�
 ## 后续分阶段决定（票 #167）
 
 数据库后端实施计划要求先建立 `StoreBundle`，再逐步迁移调用方。因此在只有 SQLite 实现的阶段，Server 启动组合根已经统一装配仓储，并先把首次初始化路径迁到后端中立的 `SetupRepository`：接口以业务操作表达读取和原子完成首建，不暴露 SQLite 连接或事务类型。其余仓储及 API、Engine 的旧构造入口仍可暂用 SQLite 类型，供后续批次逐步替换。这修订了上文「等实现 PostgreSQL 时才引入接口」的时点；不改变拆分阶段没有为所有仓储建立空壳抽象的理由。
+
+## SQLite 适配器收口（票 #170）
+
+API 与运行时改由 `StoreBundle` 装配后，SQLite 的池配置、SQL 查询实现与迁移脚本集中到 `sisyphus-storage/src/sqlite/`。`database/` 暂保留错误与时间工具的兼容导出；业务模块通过原有路径导出仓储类型，以保持现有调用方和部署兼容。生产 Server 不再直接接收 SQLite 池；仍需准备或检查数据库状态的测试使用 SQLite 专有入口。这修订了上文将共用 SQLite 连接与迁移放在 `database/` 的位置决定，后续 PostgreSQL 适配器按 ADR-0030 使用独立的查询和迁移集合。
