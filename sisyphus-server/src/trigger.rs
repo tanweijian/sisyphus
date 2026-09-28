@@ -127,7 +127,7 @@ impl PollSpec {
     }
 
     /// 节奏毫秒（>= 60_000）。
-    fn interval_ms(&self) -> i64 {
+    pub(crate) fn interval_ms(&self) -> i64 {
         self.interval_minutes.max(1) * 60_000
     }
 }
@@ -143,6 +143,19 @@ pub(crate) fn parse_cron_schedule(expr: &str) -> Result<Schedule, String> {
     }
     let six = format!("0 {expr}");
     Schedule::from_str(&six).map_err(|e| format!("cron 表达式解析失败：{e}"))
+}
+
+pub(crate) fn latest_cron_fire(schedule: &Schedule, last: i64, now: i64) -> Option<i64> {
+    let now_dt = DateTime::<Utc>::from_timestamp_millis(now)?;
+    let last_dt = DateTime::<Utc>::from_timestamp_millis(last)?;
+    let mut due = None;
+    for fire in schedule.after(&last_dt).take(MAX_CRON_CATCHUP) {
+        if fire > now_dt {
+            break;
+        }
+        due = Some(fire.timestamp_millis());
+    }
+    due
 }
 
 /// 单次扫描报告（测试断言用：各类触发/探测计数）。
@@ -231,26 +244,7 @@ impl TriggerEngine {
         // 命中锚点：上次命中点（去重用），缺省回溯到创建时刻（不追溯建表前
         // 的命中——从下一个命中点起触发）。
         let last = t.last_probe_at.unwrap_or(t.created_at);
-        let Some(now_dt) = DateTime::<Utc>::from_timestamp_millis(now) else {
-            return Ok(());
-        };
-        let Some(last_dt) = DateTime::<Utc>::from_timestamp_millis(last) else {
-            return Ok(());
-        };
-        let mut due: Option<DateTime<Utc>> = None;
-        let mut count = 0usize;
-        for fire in schedule.after(&last_dt) {
-            if fire <= now_dt {
-                due = Some(fire);
-            } else {
-                break;
-            }
-            count += 1;
-            if count >= MAX_CRON_CATCHUP {
-                break;
-            }
-        }
-        let Some(due) = due else {
+        let Some(due) = latest_cron_fire(&schedule, last, now) else {
             return Ok(());
         };
         let Some(project) = self.projects.get_by_id(t.project_id).await? else {
@@ -271,9 +265,7 @@ impl TriggerEngine {
             })
             .await?;
         // 记命中点去重（同命中点不重触发）。
-        self.triggers
-            .record_probe(t.id, due.timestamp_millis(), None)
-            .await?;
+        self.triggers.record_probe(t.id, due, None).await?;
         report.cron_fired += 1;
         Ok(())
     }

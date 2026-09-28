@@ -973,7 +973,7 @@ async fn session_loop(
 /// `None` = UNSPECIFIED/未知（复位：清升级态）。fallback 不在「升级中」集合
 /// （[`crate::store::agents::AgentRow::mid_upgrade`]）→ 落 fallback 后 Agent
 /// 仍可派发（退回旧版本继续跑），UI 显示「退回」+ error。
-fn map_upgrade_phase(phase: i32) -> Option<&'static str> {
+pub(crate) fn map_upgrade_phase(phase: i32) -> Option<&'static str> {
     use sisyphus_proto::agent::UpgradePhase as P;
     match P::try_from(phase) {
         Ok(P::UpgradeDraining) => Some("draining"),
@@ -987,7 +987,7 @@ fn map_upgrade_phase(phase: i32) -> Option<&'static str> {
 
 /// proto JobPhase → 任务状态。`None` = 契约未知阶段（契约演进只加字段，
 /// 旧 Server 忽略新阶段——不落库、不误标 unknown、不启动宽限计时）。
-fn map_job_phase(phase: i32) -> Option<crate::store::jobs::JobStatus> {
+pub(crate) fn map_job_phase(phase: i32) -> Option<crate::store::jobs::JobStatus> {
     use sisyphus_proto::agent::JobPhase as P;
     match P::try_from(phase) {
         Ok(P::JobRunning) => Some(crate::store::jobs::JobStatus::Running),
@@ -1072,7 +1072,7 @@ fn bearer_token(metadata: &MetadataMap) -> Result<String, Status> {
 
 /// 系统标签（连接面事实）：`x-sisyphus-os/arch/container` metadata → JSON
 /// 数组（`sisyphus/key=value`）。缺省/空值不置（无该事实）。
-fn system_labels_from_metadata(metadata: &MetadataMap) -> String {
+pub(crate) fn system_labels_from_metadata(metadata: &MetadataMap) -> String {
     let mut labels = Vec::new();
     for (header, key) in [
         (META_OS, "sisyphus/os"),
@@ -1187,7 +1187,7 @@ pub(crate) fn log_events_from_proto(
 }
 
 /// proto `DiskUsage` → 落库形态 JSON（store 不依赖 proto，转换收在调用侧）。
-fn disk_usage_json(disk: DiskUsage) -> String {
+pub(crate) fn disk_usage_json(disk: DiskUsage) -> String {
     let usage = AgentDiskUsage {
         volumes: disk
             .volumes

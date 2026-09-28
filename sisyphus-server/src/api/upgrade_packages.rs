@@ -265,7 +265,9 @@ pub async fn download(
 // ---------------------------------------------------------------------------
 
 /// `UpgradePackageMeta` → 响应 DTO。
-fn to_response(meta: crate::store::upgrade_packages::UpgradePackageMeta) -> UpgradePackageResponse {
+pub(crate) fn to_response(
+    meta: crate::store::upgrade_packages::UpgradePackageMeta,
+) -> UpgradePackageResponse {
     UpgradePackageResponse {
         package_name: meta.package_name,
         version: VersionDto {
@@ -285,7 +287,7 @@ fn to_response(meta: crate::store::upgrade_packages::UpgradePackageMeta) -> Upgr
 const FILENAME_HEADER: &str = "x-sisyphus-filename";
 
 /// 从 `X-Sisyphus-Filename` 头取包名（缺头/空 422）。
-fn filename_from_headers(headers: &HeaderMap) -> Result<String, ApiError> {
+pub(crate) fn filename_from_headers(headers: &HeaderMap) -> Result<String, ApiError> {
     let value = headers.get(FILENAME_HEADER).ok_or_else(|| {
         ApiError::validation(
             "升级包上传校验失败",
@@ -393,7 +395,7 @@ fn filename_issue(message: &str) -> ApiError {
 }
 
 /// store 包名校验失败 → 422。
-fn name_invalid(e: crate::store::StoreError) -> ApiError {
+pub(crate) fn name_invalid(e: crate::store::StoreError) -> ApiError {
     ApiError::validation(
         "升级包名非法",
         vec![ValidationIssue {

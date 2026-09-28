@@ -36,7 +36,11 @@ use crate::{
     store::now_ms,
 };
 
+mod execution_api;
+mod execution_grpc;
 mod management_api;
+mod postgres_engine;
+mod postgres_trigger;
 
 const INSTALLATION_ID_FILE: &str = "installation.id";
 const INSTALLATION_COMPLETE_FILE: &str = "installation.complete";
@@ -49,6 +53,7 @@ struct Runtime {
     setup_access: Option<SetupAccess>,
     completion: Arc<tokio::sync::Mutex<()>>,
     login_limiter: LoginRateLimiter,
+    sessions: execution_grpc::PgSessions,
 }
 
 impl Runtime {
@@ -87,6 +92,7 @@ impl Runtime {
             setup_access: setup_needed.then(SetupAccess::new),
             completion: Arc::new(tokio::sync::Mutex::new(())),
             login_limiter: LoginRateLimiter::new(),
+            sessions: execution_grpc::PgSessions::default(),
         })
     }
 
@@ -168,11 +174,25 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
         eprintln!("\nSisyphus Setup Token (本次启动有效): {token}\n");
     }
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(
+    let grpc_addr: SocketAddr = runtime.config.grpc_addr.parse()?;
+    let sessions = runtime.sessions.clone();
+    tokio::spawn(execution_grpc::scheduler_loop(
+        runtime.clone(),
+        sessions.clone(),
+    ));
+    tokio::spawn(postgres_trigger::run(runtime.clone()));
+    let rest = axum::serve(
         listener,
-        router(runtime, web_dir).into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await?;
+        router(runtime.clone(), web_dir).into_make_service_with_connect_info::<SocketAddr>(),
+    );
+    let grpc = tonic::transport::Server::builder()
+        .add_service(execution_grpc::PgAgentChannel::service(runtime, sessions))
+        .serve(grpc_addr);
+    let result: Result<(), Box<dyn std::error::Error + Send + Sync>> = tokio::select! {
+        result = rest => result.map_err(Into::into),
+        result = grpc => result.map_err(Into::into),
+    };
+    result?;
     Ok(())
 }
 
@@ -186,6 +206,7 @@ fn router(runtime: Runtime, web_dir: PathBuf) -> Router {
         .route("/auth/logout", post(logout))
         .route("/auth/me", get(me))
         .merge(management_api::router())
+        .merge(execution_api::router())
         .fallback(|| async { ApiError::not_found() });
     Router::new()
         .nest("/api/v1", v1)
@@ -1215,5 +1236,442 @@ mod tests {
             Runtime::new(config).await,
             Err(PgError::Identity(_))
         ));
+    }
+
+    /// Run against an empty disposable database, serially with the setup test.
+    #[tokio::test]
+    #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields"]
+    async fn postgres_agent_api_scheduler_and_grpc_complete_build() {
+        use sisyphus_proto::agent::{
+            ChannelMessage, Handshake, JobPhase, JobStatus,
+            agent_channel_client::AgentChannelClient, channel_message::Kind,
+        };
+        use sisyphus_storage::execution::{
+            builds::BuildStatus, jobs::JobStatus as StoredJobStatus,
+        };
+        use std::time::Duration;
+        use tower::ServiceExt;
+
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/postgres-tests");
+        std::fs::create_dir_all(&root).unwrap();
+        let dir = tempfile::tempdir_in(root).unwrap();
+        let read = |name: &str| std::env::var(format!("SISYPHUS_TEST_POSTGRES_{name}")).unwrap();
+        let env = crate::config::Overrides {
+            database: crate::database_config::DatabaseOverrides {
+                backend: Some("postgresql".into()),
+                host: Some(read("HOST")),
+                port: Some(read("PORT")),
+                database: Some(read("DATABASE")),
+                username: Some(read("USERNAME")),
+                password: Some(read("PASSWORD")),
+                tls: Some(read("TLS")),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let config = Config::load(dir.path().to_path_buf(), Default::default(), env).unwrap();
+        let runtime = Runtime::new(config).await.expect("PostgreSQL migration");
+        setup_complete(State(runtime.clone()), authorized_headers(&runtime), Bytes::from_static(
+            br#"{"username":"owner","password":"owner-password","database_backend":"postgresql"}"#,
+        )).await.expect("setup");
+        let login_response = login(
+            State(runtime.clone()),
+            ConnectInfo("127.0.0.1:12347".parse().unwrap()),
+            Bytes::from_static(br#"{"username":"owner","password":"owner-password"}"#),
+        )
+        .await
+        .unwrap();
+        let cookie = login_response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, cookie.parse().unwrap());
+        headers.insert("sec-fetch-site", "same-origin".parse().unwrap());
+
+        let api = |method, path: &str, body: &str| {
+            let mut request = axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(body.to_owned()))
+                .unwrap();
+            request.headers_mut().extend(headers.clone());
+            request
+        };
+        assert_eq!(
+            management_request(
+                &runtime,
+                &headers,
+                axum::http::Method::POST,
+                "/projects",
+                r#"{"name":"sample","scm_type":"none","scm_url":""}"#
+            )
+            .await
+            .status(),
+            StatusCode::CREATED
+        );
+        let mut pipeline = sample_pipeline();
+        pipeline.stages[0].jobs[0].retry_count = 1;
+        assert_eq!(
+            management_request(
+                &runtime,
+                &headers,
+                axum::http::Method::PUT,
+                "/projects/sample/pipelines/build",
+                &serde_json::to_string(&pipeline).unwrap()
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+
+        let created = execution_api::router()
+            .with_state(runtime.clone())
+            .oneshot(api(
+                axum::http::Method::POST,
+                "/agents",
+                r#"{"name":"runner","max_concurrency":1}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let bytes = axum::body::to_bytes(created.into_body(), 100_000)
+            .await
+            .unwrap();
+        let created: Value = serde_json::from_slice(&bytes).unwrap();
+        let code = created["register_code"].as_str().unwrap();
+        let registered = execution_api::router()
+            .with_state(runtime.clone())
+            .oneshot(api(
+                axum::http::Method::POST,
+                "/agent/register",
+                &serde_json::json!({"register_code":code}).to_string(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(registered.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(registered.into_body(), 100_000)
+            .await
+            .unwrap();
+        let registered: Value = serde_json::from_slice(&bytes).unwrap();
+        let token = registered["token"].as_str().unwrap();
+        let replay = execution_api::router()
+            .with_state(runtime.clone())
+            .oneshot(api(
+                axum::http::Method::POST,
+                "/agent/register",
+                &serde_json::json!({"register_code":code}).to_string(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), StatusCode::CONFLICT);
+        let execution = runtime.postgres.read().await.as_ref().unwrap().execution();
+        assert!(
+            execution
+                .agent_by_token(&crate::auth::token_hash(token))
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        let sessions = runtime.sessions.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let service = execution_grpc::PgAgentChannel::service(runtime.clone(), sessions.clone());
+        let server = tokio::spawn(async move {
+            tonic::transport::Server::builder()
+                .add_service(service)
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+                .await
+                .unwrap();
+        });
+        let channel = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(channel) =
+                    tonic::transport::Endpoint::from_shared(format!("http://{address}"))
+                        .unwrap()
+                        .connect()
+                        .await
+                {
+                    break channel;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let mut client = AgentChannelClient::new(channel);
+        let (sender, receiver) = tokio::sync::mpsc::channel(8);
+        sender
+            .send(ChannelMessage {
+                kind: Some(Kind::Handshake(Handshake {
+                    agent_version: Some(sisyphus_proto::version::VERSION),
+                    agent_name: "runner".into(),
+                })),
+            })
+            .await
+            .unwrap();
+        let mut request =
+            tonic::Request::new(tokio_stream::wrappers::ReceiverStream::new(receiver));
+        request
+            .metadata_mut()
+            .insert("authorization", format!("Bearer {token}").parse().unwrap());
+        let mut inbound = client.connect(request).await.unwrap().into_inner();
+        assert!(matches!(
+            inbound.message().await.unwrap().unwrap().kind,
+            Some(Kind::Handshake(_))
+        ));
+
+        let started = execution_api::router()
+            .with_state(runtime.clone())
+            .oneshot(api(
+                axum::http::Method::POST,
+                "/projects/sample/pipelines/build/builds",
+                "{}",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(started.status(), StatusCode::ACCEPTED);
+        let store = runtime.postgres.read().await.as_ref().unwrap().clone();
+        let engine =
+            postgres_engine::PgEngine::new(store.clone(), runtime.config.master_key_path.clone());
+        execution_grpc::scheduler_pass(&execution, &engine, &sessions, 60_000)
+            .await
+            .unwrap();
+        let dispatched = tokio::time::timeout(Duration::from_secs(5), inbound.message())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let Some(Kind::JobSpec(spec)) = dispatched.kind else {
+            panic!("job spec expected")
+        };
+        let job_id = spec.job_id.parse::<i64>().unwrap();
+        assert_eq!(
+            execution.job(job_id).await.unwrap().unwrap().status,
+            StoredJobStatus::Running
+        );
+        sender
+            .send(ChannelMessage {
+                kind: Some(Kind::JobStatus(JobStatus {
+                    job_id: spec.job_id,
+                    phase: JobPhase::JobSucceeded as i32,
+                    exit_code: Some(0),
+                    detail: String::new(),
+                    execution_finished_at_ms: Some(now_ms()),
+                })),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let job = execution.job(job_id).await.unwrap().unwrap();
+                if job.status == StoredJobStatus::Succeeded {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let project = store
+            .management()
+            .get_project_by_name("sample")
+            .await
+            .unwrap()
+            .unwrap();
+        let build = execution
+            .build_by_number(project.id, "build", 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(build.status, BuildStatus::Succeeded);
+
+        let meta = sisyphus_storage::agents::UpgradePackageMeta {
+            package_name: "sisyphus-agent-test-linux-x86_64".into(),
+            version: execution.server_version(),
+            target_os: sisyphus_storage::agents::upgrade_packages::TargetOs::Linux,
+            target_arch: sisyphus_storage::agents::upgrade_packages::TargetArch::X86_64,
+            size: 12,
+            sha256: "a".repeat(64),
+            created_at: now_ms(),
+        };
+        execution.record_upgrade_package(&meta).await.unwrap();
+        assert_eq!(
+            execution.upgrade_package(&meta.package_name).await.unwrap(),
+            Some(meta.clone())
+        );
+        assert!(
+            execution
+                .delete_upgrade_package(&meta.package_name)
+                .await
+                .unwrap()
+        );
+
+        let detail = crate::engine::TriggerDetail {
+            by: "owner".into(),
+            branch: None,
+            commit: None,
+            revision: None,
+            params: vec![],
+        };
+        let (second, third) = tokio::join!(
+            engine.start(
+                "sample",
+                "build",
+                sisyphus_storage::execution::builds::TriggerSource::Manual,
+                detail.clone()
+            ),
+            engine.start(
+                "sample",
+                "build",
+                sisyphus_storage::execution::builds::TriggerSource::Manual,
+                detail
+            ),
+        );
+        let (second, third) = (second.unwrap(), third.unwrap());
+        assert_ne!(second.number, third.number);
+        let queued = if second.number < third.number {
+            second
+        } else {
+            third
+        };
+        let (left, right) = tokio::join!(engine.drive(queued.id), engine.drive(queued.id));
+        left.unwrap();
+        right.unwrap();
+        let jobs = execution.jobs_by_build(queued.id).await.unwrap();
+        assert_eq!(
+            jobs.len(),
+            1,
+            "concurrent drive inserts one job per attempt"
+        );
+        execution
+            .transition_job(
+                jobs[0].id,
+                StoredJobStatus::Failed,
+                Some(1),
+                Some("test failure"),
+                now_ms(),
+                None,
+            )
+            .await
+            .unwrap();
+        let (left, right) = tokio::join!(
+            execution.next_job_attempt(jobs[0].id),
+            execution.next_job_attempt(jobs[0].id)
+        );
+        assert_eq!(left.unwrap().unwrap().id, right.unwrap().unwrap().id);
+        assert_eq!(execution.jobs_by_build(queued.id).await.unwrap().len(), 2);
+
+        let management = store.management();
+        let cron = management
+            .create_trigger(sisyphus_storage::projects::triggers::TriggerInput {
+                project_id: project.id,
+                pipeline_name: "build".into(),
+                kind: sisyphus_storage::projects::triggers::TriggerKind::Cron,
+                spec: crate::trigger::CronSpec {
+                    expr: "* * * * *".into(),
+                }
+                .to_json(),
+                enabled: true,
+            })
+            .await
+            .unwrap();
+        let probe = std::sync::Arc::new(crate::scm::FakeProbe::new());
+        let triggers = postgres_trigger::PgTriggerEngine::new(
+            store.clone(),
+            runtime.config.master_key_path.clone(),
+            probe.clone(),
+        );
+        let clock = now_ms();
+        triggers.tick(clock + 60_000).await.unwrap();
+        assert!(
+            management
+                .get_trigger(cron.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .last_probe_at
+                .is_some()
+        );
+        assert!(
+            execution
+                .list_builds(project.id, Some("build"), None, 100, 0)
+                .await
+                .unwrap()
+                .iter()
+                .any(|row| row.trigger == sisyphus_storage::execution::builds::TriggerSource::Cron)
+        );
+
+        assert_eq!(management_request(&runtime, &headers, axum::http::Method::POST,
+            "/projects", r#"{"name":"polled","scm_type":"git","scm_url":"https://example.com/repo","default_branch":"main"}"#).await.status(), StatusCode::CREATED);
+        assert_eq!(
+            management_request(
+                &runtime,
+                &headers,
+                axum::http::Method::PUT,
+                "/projects/polled/pipelines/build",
+                &serde_json::to_string(&pipeline).unwrap()
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        let polled = management
+            .get_project_by_name("polled")
+            .await
+            .unwrap()
+            .unwrap();
+        let poll = management
+            .create_trigger(sisyphus_storage::projects::triggers::TriggerInput {
+                project_id: polled.id,
+                pipeline_name: "build".into(),
+                kind: sisyphus_storage::projects::triggers::TriggerKind::Poll,
+                spec: crate::trigger::PollSpec {
+                    interval_minutes: 1,
+                }
+                .to_json(),
+                enabled: true,
+            })
+            .await
+            .unwrap();
+        probe.push_head(Some("first"));
+        probe.push_head(Some("second"));
+        triggers.tick(clock + 61_000).await.unwrap();
+        assert_eq!(
+            management
+                .get_trigger(poll.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .baseline_commit
+                .as_deref(),
+            Some("first")
+        );
+        triggers.tick(clock + 122_000).await.unwrap();
+        assert_eq!(
+            management
+                .get_trigger(poll.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .baseline_commit
+                .as_deref(),
+            Some("second")
+        );
+        assert!(
+            execution
+                .list_builds(polled.id, Some("build"), None, 100, 0)
+                .await
+                .unwrap()
+                .iter()
+                .any(|row| row.trigger == sisyphus_storage::execution::builds::TriggerSource::Poll)
+        );
+        assert_eq!(probe.pending(), 0);
+        server.abort();
     }
 }

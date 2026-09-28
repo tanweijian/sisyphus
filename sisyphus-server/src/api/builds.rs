@@ -724,7 +724,7 @@ pub(crate) async fn load_build(
 }
 
 /// 受理响应：从构建行组装（触发/重跑共用）。
-fn build_accepted(row: &BuildRow) -> BuildAcceptedResponse {
+pub(crate) fn build_accepted(row: &BuildRow) -> BuildAcceptedResponse {
     BuildAcceptedResponse {
         number: row.number,
         build_id: row.id,
@@ -734,7 +734,7 @@ fn build_accepted(row: &BuildRow) -> BuildAcceptedResponse {
 }
 
 /// 列表概要：从构建行组装（trigger_by 解析自触发上下文，损坏则空串）。
-fn build_summary(row: &BuildRow) -> BuildSummaryResponse {
+pub(crate) fn build_summary(row: &BuildRow) -> BuildSummaryResponse {
     BuildSummaryResponse {
         number: row.number,
         pipeline_name: row.pipeline_name.clone(),
@@ -751,12 +751,12 @@ fn build_summary(row: &BuildRow) -> BuildSummaryResponse {
 
 /// 触发人：解析 builds.trigger_detail 的 TriggerDetail.by（损坏按空串，不 500）。
 /// 解析逻辑收敛在 [`crate::engine::trigger_by`]，notify 终态通知同源消费。
-fn trigger_by(row: &BuildRow) -> String {
+pub(crate) fn trigger_by(row: &BuildRow) -> String {
     crate::engine::trigger_by(&row.trigger_detail)
 }
 
 /// 耗时（毫秒）：已完成 = finished-started；运行中 = now-started；未运行 None。
-fn elapsed(row: &BuildRow, now: i64) -> Option<i64> {
+pub(crate) fn elapsed(row: &BuildRow, now: i64) -> Option<i64> {
     match (row.started_at, row.finished_at) {
         (Some(start), Some(end)) => Some(end - start),
         (Some(start), None) => Some(now - start),
@@ -765,7 +765,10 @@ fn elapsed(row: &BuildRow, now: i64) -> Option<i64> {
 }
 
 /// 阶段视图：按构建快照的阶段序，逐阶段挂其任务行（含 attempt 历史）。
-fn stage_views(build: &BuildRow, jobs: &[crate::store::jobs::JobRow]) -> Vec<StageViewDto> {
+pub(crate) fn stage_views(
+    build: &BuildRow,
+    jobs: &[crate::store::jobs::JobRow],
+) -> Vec<StageViewDto> {
     let snapshot: BuildSnapshot = match serde_json::from_str(&build.snapshot) {
         Ok(s) => s,
         Err(_) => {
@@ -830,7 +833,7 @@ fn job_view(j: &crate::store::jobs::JobRow) -> JobViewDto {
 // ---------------------------------------------------------------------------
 
 /// 分页解析：limit 默认 20、1..=100；page 默认 1、>= 1。非法即 422。
-fn parse_paging(query: &ListBuildsQuery) -> Result<(i64, i64), ApiError> {
+pub(crate) fn parse_paging(query: &ListBuildsQuery) -> Result<(i64, i64), ApiError> {
     parse_paging_values(query.limit, query.page)
 }
 
@@ -858,15 +861,17 @@ fn parse_paging_values(limit: Option<i64>, page: Option<i64>) -> Result<(i64, i6
 }
 
 /// 状态过滤解析：未知值 422（取值域与 BuildStatus 契约同源）。
-fn parse_status_filter(query: &ListBuildsQuery) -> Result<Option<BuildStatus>, ApiError> {
+pub(crate) fn parse_status_filter(
+    query: &ListBuildsQuery,
+) -> Result<Option<BuildStatus>, ApiError> {
     parse_status_value(query.status.as_deref())
 }
 
-fn parse_project_paging(query: &ProjectBuildsQuery) -> Result<(i64, i64), ApiError> {
+pub(crate) fn parse_project_paging(query: &ProjectBuildsQuery) -> Result<(i64, i64), ApiError> {
     parse_paging_values(query.limit, query.page)
 }
 
-fn parse_project_status_filter(
+pub(crate) fn parse_project_status_filter(
     query: &ProjectBuildsQuery,
 ) -> Result<Option<BuildStatus>, ApiError> {
     parse_status_value(query.status.as_deref())

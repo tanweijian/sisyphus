@@ -470,7 +470,7 @@ pub async fn register(
 
 /// 注册码兑 token 校验：name / register_code 非空（trim 后；注册码形态
 /// 不在此验——哈希无匹配即 404，形态脏与无效同判）。
-fn validate_register(req: &RegisterAgentRequest) -> Result<(), ApiError> {
+pub(crate) fn validate_register(req: &RegisterAgentRequest) -> Result<(), ApiError> {
     let mut issues = Vec::new();
     if req.name.trim().is_empty() {
         issues.push(ValidationIssue {
@@ -787,7 +787,7 @@ pub async fn upgrade_one(
 }
 
 /// 升级指令请求校验：package_name 非空。
-fn validate_upgrade_request(req: &UpgradeCommandRequest) -> Result<(), ApiError> {
+pub(crate) fn validate_upgrade_request(req: &UpgradeCommandRequest) -> Result<(), ApiError> {
     if req.package_name.trim().is_empty() {
         return Err(ApiError::validation(
             "升级指令校验失败",
@@ -1071,7 +1071,7 @@ async fn to_response(state: &AppState, row: AgentRow) -> Result<AgentResponse, A
 
 /// 建条目校验：名非空 + 字符集/长度（进 URL 路径 `/agents/{name}`，与
 /// 用户同纪律）、标签形态（key=value）、槽位 >= 1。
-fn validate_create(req: &CreateAgentRequest) -> Result<(), ApiError> {
+pub(crate) fn validate_create(req: &CreateAgentRequest) -> Result<(), ApiError> {
     let mut issues = Vec::new();
     if let Some(issue) = agent_name_issue(&req.name) {
         issues.push(issue);
@@ -1090,7 +1090,7 @@ fn validate_create(req: &CreateAgentRequest) -> Result<(), ApiError> {
 }
 
 /// 编辑校验：只校验出现者（缺省字段不参与——PATCH 语义）。
-fn validate_patch(req: &PatchAgentRequest) -> Result<(), ApiError> {
+pub(crate) fn validate_patch(req: &PatchAgentRequest) -> Result<(), ApiError> {
     let mut issues = Vec::new();
     if let Some(issue) = concurrency_issue(req.max_concurrency) {
         issues.push(issue);

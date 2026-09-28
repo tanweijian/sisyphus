@@ -20,7 +20,7 @@ sisyphus-proto = { path = "../sisyphus-proto" }
 sisyphus-model = { path = "../sisyphus-model" }
 sisyphus-storage = { path = "../sisyphus-storage" }
 tokio.workspace = true
-tokio-stream = "0.1"
+tokio-stream = { version = "0.1", features = ["net"] }
 tonic.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

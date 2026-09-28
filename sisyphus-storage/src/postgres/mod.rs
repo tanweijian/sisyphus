@@ -9,6 +9,7 @@ use sqlx::{
 
 use crate::{database::now_ms, security::users::User};
 
+pub mod execution;
 pub mod management;
 
 /// PostgreSQL connection fields. The adapter never renders credentials.
@@ -86,6 +87,11 @@ impl PgStore {
     /// Project and administration repositories backed by this installation.
     pub fn management(&self) -> management::ManagementStore {
         management::ManagementStore::new(self.pool.clone())
+    }
+
+    /// Agent registration, builds, jobs and upgrade metadata for this installation.
+    pub fn execution(&self) -> execution::ExecutionStore {
+        execution::ExecutionStore::new(self.pool.clone())
     }
 }
 

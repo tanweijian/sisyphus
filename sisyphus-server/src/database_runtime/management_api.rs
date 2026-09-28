@@ -102,7 +102,7 @@ pub(super) fn router() -> Router<Runtime> {
         )
 }
 
-async fn context(
+pub(super) async fn context(
     runtime: &Runtime,
     headers: &HeaderMap,
 ) -> Result<(User, ManagementStore), ApiError> {
@@ -341,7 +341,7 @@ async fn reset_user_password(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn project_access(
+pub(super) async fn project_access(
     store: &ManagementStore,
     user: &User,
     name: &str,

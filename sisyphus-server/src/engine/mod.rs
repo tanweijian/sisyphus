@@ -24,7 +24,7 @@
 //! 本票任务终态由测试注入（store 缝/内联驱动），不真下发 Agent——sched
 //! 与 grpc 批次在 [`Engine::on_job_terminal`] 上接线。
 
-mod spec;
+pub(crate) mod spec;
 
 pub(crate) use spec::{AssembleError, ResolvedJobSpec, ResolvedStep, Vcs, eval_when, var_env};
 
