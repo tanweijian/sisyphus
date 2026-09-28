@@ -15,7 +15,10 @@ use sisyphus_storage::{
         LocalDiskArtifactStore, validate_artifact_name,
     },
     execution::jobs::JobRow,
-    object_store::{ObjectClass, ObjectPhase, artifact_blob_name, object_key},
+    object_store::{
+        MultipartObjectStore, ObjectClass, ObjectPhase, ObjectStore, PresignedObjectStore,
+        artifact_blob_name, object_key,
+    },
     postgres::{
         PgStore,
         artifacts::{
@@ -163,8 +166,8 @@ async fn set_response(
                 Some(meta) if meta.state != ArtifactState::Ready => "missing",
                 Some(meta) if meta.backend == ArtifactBackend::S3 => match &runtime.s3 {
                     None => "unavailable",
-                    Some(s3) => match s3.head_object(&meta.path).await {
-                        Ok(size) if size == meta.size => "ready",
+                    Some(s3) => match ObjectStore::head(s3.as_ref(), &meta.path).await {
+                        Ok(info) if info.size == meta.size => "ready",
                         Ok(_) => "missing",
                         Err(_) => "unavailable",
                     },
@@ -698,16 +701,18 @@ async fn upload_url(
             prior => {
                 if let Some(prior) = prior {
                     if !prior.completed {
-                        let _ = s3
-                            .abort_multipart_upload(&prior.object_key, &prior.upload_id)
-                            .await;
+                        let _ = MultipartObjectStore::abort_multipart(
+                            s3.as_ref(),
+                            &prior.object_key,
+                            &prior.upload_id,
+                        )
+                        .await;
                     }
-                    let _ = s3.delete_object(&prior.object_key).await;
+                    let _ = ObjectStore::delete(s3.as_ref(), &prior.object_key).await;
                     repo.delete_multipart(job.build_id, job.id, job.attempt, &name)
                         .await?;
                 }
-                let upload_id = s3
-                    .create_multipart_upload(&temp_key)
+                let upload_id = MultipartObjectStore::create_multipart(s3.as_ref(), &temp_key)
                     .await
                     .map_err(|e| ApiError::internal("创建分片上传", &e))?;
                 repo.record_multipart(&MultipartUploadRow {
@@ -728,9 +733,14 @@ async fn upload_url(
         };
         let mut parts = Vec::with_capacity(count as usize);
         for part_number in 1..=count as u32 {
-            let url = s3
-                .presign_upload_part(&temp_key, &upload_id, part_number, PRESIGN_SECS)
-                .map_err(|e| ApiError::internal("签发分片 URL", &e))?;
+            let url = PresignedObjectStore::presign_upload_part(
+                s3.as_ref(),
+                &temp_key,
+                &upload_id,
+                part_number,
+                PRESIGN_SECS,
+            )
+            .map_err(|e| ApiError::internal("签发分片 URL", &e))?;
             parts.push(ArtifactUploadPart { part_number, url });
         }
         return Ok(Json(ArtifactUploadUrlResponse {
@@ -742,8 +752,7 @@ async fn upload_url(
             expires_in: PRESIGN_SECS,
         }));
     }
-    let url = s3
-        .presign_put(&temp_key, PRESIGN_SECS)
+    let url = PresignedObjectStore::presign_put(s3.as_ref(), &temp_key, PRESIGN_SECS)
         .map_err(|e| ApiError::internal("签发上传 URL", &e))?;
     Ok(Json(ArtifactUploadUrlResponse {
         mode: ArtifactUploadMode::Single,
@@ -828,10 +837,11 @@ async fn complete(
                 .map(|part| (part.part_number, part.etag.clone()))
                 .collect::<Vec<_>>();
             parts.sort_by_key(|(number, _)| *number);
-            if let Err(error) = s3
-                .complete_multipart_upload(&temp_key, upload_id, &parts)
-                .await
-                && s3.hash_object(&temp_key).await.ok() != Some((request.size, digest.clone()))
+            if let Err(error) =
+                MultipartObjectStore::complete_multipart(s3.as_ref(), &temp_key, upload_id, &parts)
+                    .await
+                && ObjectStore::hash(s3.as_ref(), &temp_key).await.ok()
+                    != Some((request.size, digest.clone()))
             {
                 return Err(ApiError::internal("完成分片上传", &error));
             }
@@ -841,15 +851,15 @@ async fn complete(
     } else if !request.parts.is_empty() {
         return Err(ApiError::validation("缺少分片上传 ID", vec![]));
     }
-    let (size, actual) = s3
-        .hash_object(&temp_key)
+    let (size, actual) = ObjectStore::hash(s3.as_ref(), &temp_key)
         .await
         .map_err(|e| ApiError::validation(e.to_string(), vec![]))?;
     if size != request.size || actual != digest {
         return Err(ApiError::validation("产物内容与声明不符", vec![]));
     }
     let limits = runtime.config.artifact_transfer_limits;
-    s3.copy_object_adaptive(
+    MultipartObjectStore::copy_adaptive(
+        s3.as_ref(),
         &temp_key,
         &final_key,
         size,
@@ -858,8 +868,8 @@ async fn complete(
     )
     .await
     .map_err(|e| ApiError::internal("复制最终对象", &e))?;
-    if s3.hash_object(&final_key).await.ok() != Some((size, digest.clone())) {
-        let _ = s3.delete_object(&final_key).await;
+    if ObjectStore::hash(s3.as_ref(), &final_key).await.ok() != Some((size, digest.clone())) {
+        let _ = ObjectStore::delete(s3.as_ref(), &final_key).await;
         return Err(ApiError::conflict("最终对象校验失败"));
     }
     repo.record(&ArtifactMeta {
@@ -874,7 +884,7 @@ async fn complete(
         sha256: digest.clone(),
     })
     .await?;
-    let _ = s3.delete_object(&temp_key).await;
+    let _ = ObjectStore::delete(s3.as_ref(), &temp_key).await;
     if request.upload_id.is_some() {
         repo.delete_multipart(job.build_id, job.id, job.attempt, &name)
             .await?;
@@ -902,8 +912,7 @@ async fn artifact_response(
             .s3
             .as_ref()
             .ok_or_else(|| ApiError::conflict("产物存储后端未配置"))?;
-        let url = s3
-            .presign_get(&meta.path, PRESIGN_SECS)
+        let url = PresignedObjectStore::presign_get(s3.as_ref(), &meta.path, PRESIGN_SECS)
             .map_err(|e| ApiError::internal("签发下载 URL", &e))?;
         return Ok((StatusCode::FOUND, [(header::LOCATION, url)]).into_response());
     }

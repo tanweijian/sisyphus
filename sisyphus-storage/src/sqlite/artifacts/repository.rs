@@ -20,10 +20,9 @@
 
 use std::path::{Path, PathBuf};
 
-use futures::StreamExt;
+use crate::object_store::{LocalObjectStore, ObjectError, ObjectStore};
 use sha2::{Digest, Sha256};
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::StoreError;
 use super::contract::{
@@ -32,10 +31,6 @@ use super::contract::{
 
 /// 产物名长度上限（磁盘路径段 + URL 路径段的宽松界）。
 pub const ARTIFACT_NAME_MAX: usize = 128;
-
-/// 流式读写块大小（64 KiB：与日志 chunk 同量级，大文件往返次数与内存
-/// 占用的折中）。
-const IO_CHUNK: usize = 64 * 1024;
 
 /// 产物名校验：非空、无路径分隔符（`/` `\`）、非 `.`/`..`、无控制字符、
 /// 长度 <= [`ARTIFACT_NAME_MAX`]——产物名直接成为磁盘路径段与 URL 段，
@@ -61,18 +56,20 @@ pub fn validate_artifact_name(name: &str) -> Result<(), StoreError> {
 #[derive(Debug, Clone)]
 pub struct LocalDiskArtifactStore {
     /// 产物根（数据目录 `artifacts/`，config 建好布局）。
-    root: PathBuf,
+    objects: LocalObjectStore,
 }
 
 impl LocalDiskArtifactStore {
     /// 以产物根构造（目录由 config 布局保证存在；此处不重复建）。
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self {
+            objects: LocalObjectStore::new(root),
+        }
     }
 
     /// 产物根目录（保留清理 / 手动删构建的字节裁剪面，与上传下载同根）。
     pub fn root(&self) -> &Path {
-        &self.root
+        self.objects.root()
     }
 
     /// 按任务 attempt 隔离磁盘正文，同时保留对外产物名。
@@ -92,11 +89,6 @@ impl LocalDiskArtifactStore {
         meta.name = public_name.to_string();
         Ok(meta)
     }
-
-    /// 产物的磁盘路径：`<root>/<build_id>/<name>`（调用侧已过名校验）。
-    fn artifact_path(&self, build_id: i64, name: &str) -> PathBuf {
-        self.root.join(build_id.to_string()).join(name)
-    }
 }
 
 impl ArtifactStore for LocalDiskArtifactStore {
@@ -114,30 +106,20 @@ impl ArtifactStore for LocalDiskArtifactStore {
     }
 
     async fn open_meta(&self, meta: &ArtifactMeta) -> Result<ByteStream, StoreError> {
-        let file = tokio::fs::File::open(self.root.join(&meta.path)).await?;
-        let stream = futures::stream::unfold(file, |mut file| async move {
-            let mut buf = vec![0u8; IO_CHUNK];
-            match file.read(&mut buf).await {
-                Ok(0) => None,
-                Ok(n) => {
-                    buf.truncate(n);
-                    Some((Ok(buf), file))
-                }
-                Err(e) => Some((Err(e), file)),
-            }
-        });
-        Ok(stream.boxed())
+        self.objects
+            .get(&meta.path)
+            .await
+            .map_err(object_store_error)
     }
 
     async fn inspect_state(&self, meta: &ArtifactMeta) -> Result<ArtifactState, StoreError> {
         if meta.backend != ArtifactBackend::Local {
             return Err(StoreError::Invalid("本地存储不能检查非本地产物".into()));
         }
-        match tokio::fs::metadata(self.root.join(&meta.path)).await {
-            Ok(m) if m.is_file() && m.len() == meta.size => Ok(ArtifactState::Ready),
-            Ok(_) => Ok(ArtifactState::Missing),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ArtifactState::Missing),
-            Err(e) => Err(e.into()),
+        match self.objects.head(&meta.path).await {
+            Ok(info) if info.size == meta.size => Ok(ArtifactState::Ready),
+            Ok(_) | Err(ObjectError::NotFound(_)) => Ok(ArtifactState::Missing),
+            Err(e) => Err(object_store_error(e)),
         }
     }
 }
@@ -164,100 +146,49 @@ impl LocalDiskArtifactStore {
         expected: Option<(u64, &str)>,
     ) -> Result<ArtifactMeta, StoreError> {
         validate_artifact_name(name)?;
-        let dir = self.root.join(build_id.to_string());
-        tokio::fs::create_dir_all(&dir).await?;
-
-        // 半截写入不可见：先落 .part 临时文件（同目录保证 rename 原子），
-        // 流尽且校验和算完才 rename 到最终名。失败清理临时文件。
-        let tmp = dir.join(format!(".{name}.part-{}", now_part_suffix()));
-        let meta = write_stream(&tmp, build_id, name, content)
-            .await
-            .and_then(|meta| {
-                if expected.is_some_and(|(size, sha)| meta.size != size || meta.sha256 != sha) {
-                    Err(StoreError::Invalid("目录文件与清单大小或摘要不符".into()))
-                } else {
-                    Ok(meta)
-                }
-            });
-        match meta {
-            Ok(meta) => {
-                tokio::fs::rename(&tmp, self.artifact_path(build_id, name)).await?;
-                Ok(meta)
+        let key = format!("{build_id}/{name}");
+        let written = match expected {
+            Some(expected) => {
+                self.objects
+                    .put_checked(&key, content, Some(expected))
+                    .await
             }
-            Err(e) => {
-                let _ = tokio::fs::remove_file(&tmp).await;
-                Err(e)
-            }
+            None => self.objects.put(&key, content).await,
         }
+        .map_err(object_store_error)?;
+        Ok(ArtifactMeta {
+            build_id,
+            job_id: None,
+            attempt: None,
+            backend: ArtifactBackend::Local,
+            state: ArtifactState::Ready,
+            name: name.to_string(),
+            path: key,
+            size: written.size,
+            sha256: written.sha256,
+        })
     }
 
     async fn open_stream(&self, build_id: i64, name: &str) -> Result<ByteStream, StoreError> {
         validate_artifact_name(name)?;
-        let path = self.artifact_path(build_id, name);
-        if !tokio::fs::try_exists(&path).await? {
-            return Err(StoreError::NotFound(format!("产物 {name} 不存在")));
+        self.objects
+            .get(&format!("{build_id}/{name}"))
+            .await
+            .map_err(object_store_error)
+    }
+}
+
+fn object_store_error(error: ObjectError) -> StoreError {
+    match error {
+        ObjectError::NotFound(m) => StoreError::NotFound(m),
+        ObjectError::InvalidKey(m) | ObjectError::MissingBucket(m) | ObjectError::Backend(m) => {
+            StoreError::Invalid(m)
         }
-        let file = tokio::fs::File::open(&path).await?;
-        // 64 KiB 块流式回放：EOF 关流；读错误透传（HTTP 层截断响应）。
-        let stream = futures::stream::unfold(file, |mut file| async move {
-            let mut buf = vec![0u8; IO_CHUNK];
-            match file.read(&mut buf).await {
-                Ok(0) => None,
-                Ok(n) => {
-                    buf.truncate(n);
-                    Some((Ok(buf), file))
-                }
-                Err(e) => Some((Err(e), file)),
-            }
-        });
-        Ok(stream.boxed())
+        ObjectError::Access(m) => {
+            StoreError::Io(std::io::Error::new(std::io::ErrorKind::PermissionDenied, m))
+        }
+        ObjectError::Io(e) => StoreError::Io(e),
     }
-}
-
-/// 流式写盘 + 边写边算 SHA-256/字节数，返回元数据（path 为正斜杠相对键，
-/// ADR-0004：v2 对象存储迁移留缝）。
-async fn write_stream(
-    tmp: &Path,
-    build_id: i64,
-    name: &str,
-    mut content: ByteStream,
-) -> Result<ArtifactMeta, StoreError> {
-    let mut file = tokio::fs::File::create(tmp).await?;
-    let mut hasher = Sha256::new();
-    let mut size: u64 = 0;
-    while let Some(chunk) = content.next().await {
-        let chunk = chunk?;
-        file.write_all(&chunk).await?;
-        hasher.update(&chunk);
-        size += chunk.len() as u64;
-    }
-    file.flush().await?;
-    Ok(ArtifactMeta {
-        build_id,
-        job_id: None,
-        attempt: None,
-        backend: ArtifactBackend::Local,
-        state: ArtifactState::Ready,
-        name: name.to_string(),
-        path: format!("{build_id}/{name}"),
-        size,
-        sha256: format!("{:x}", hasher.finalize()),
-    })
-}
-
-/// 临时文件名后缀：毫秒时间戳 + 进程内计数（同毫秒多次上传不撞名即可，
-/// 非安全面）。
-fn now_part_suffix() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    format!(
-        "{}-{seq}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0)
-    )
 }
 
 /// SQLite 产物元数据仓储（[`ArtifactMetaRepo`] 的生产实现）。

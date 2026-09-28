@@ -6,7 +6,11 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use super::keys::probe_key;
-use super::{ConnectionCheck, ConnectionTestReport, StorageError};
+use super::{
+    ConnectionCheck, ConnectionTestReport, MultipartObjectStore, ObjectError, ObjectInfo,
+    ObjectStore, ObjectStream, PresignedObjectStore, StorageError, WrittenObject,
+    validate_object_key,
+};
 use crate::object_store::S3Config;
 
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -312,7 +316,7 @@ impl S3Client {
                 };
                 let size = xml_tag(block, "Size")
                     .and_then(|value| value.parse::<u64>().ok())
-                    .unwrap_or(0);
+                    .ok_or_else(|| StorageError::Protocol("列举对象响应缺少合法 Size".into()))?;
                 objects.push(ListedObject {
                     key: xml_unescape(&key),
                     size,
@@ -346,12 +350,11 @@ impl S3Client {
         if !(200..300).contains(&resp.status) {
             return Err(map_s3_status(resp.status, &resp.body, "HEAD"));
         }
-        Ok(resp
-            .headers
+        resp.headers
             .get("content-length")
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.parse().ok())
-            .unwrap_or(0))
+            .ok_or_else(|| StorageError::Protocol("HEAD 响应缺少合法 Content-Length".into()))
     }
 
     pub(crate) async fn get_range(
@@ -391,10 +394,14 @@ impl S3Client {
         Ok(bytes)
     }
 
-    /// 删除对象（404 视为已清理）。
+    /// 删除对象（明确的 NoSuchKey 视为已清理；bucket 缺失仍报错）。
     pub async fn delete_object(&self, key: &str) -> Result<(), StorageError> {
         let resp = self.send("DELETE", Some(key), &[], &[], b"").await?;
-        if (200..300).contains(&resp.status) || resp.status == 404 {
+        if (200..300).contains(&resp.status)
+            || (resp.status == 404
+                && xml_tag(&String::from_utf8_lossy(&resp.body), "Code").as_deref()
+                    == Some("NoSuchKey"))
+        {
             Ok(())
         } else {
             Err(map_s3_status(resp.status, &resp.body, "DELETE"))
@@ -850,7 +857,10 @@ fn map_s3_status(status: u16, body: &[u8], op: &str) -> StorageError {
     {
         return StorageError::Credentials(format!("{op} 凭据被拒绝"));
     }
-    if (status == 404 || code == "NotFound") && op == "HEAD" {
+    if (status == 404 || code == "NotFound" || code == "NoSuchKey")
+        && (op == "HEAD" || op == "GET")
+        && code != "NoSuchBucket"
+    {
         return StorageError::MissingObject(format!("{op} 未找到对象"));
     }
     if status == 404 || code == "NoSuchBucket" || code == "NotFound" {
@@ -899,6 +909,214 @@ fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+fn object_error(error: StorageError) -> ObjectError {
+    match error {
+        StorageError::MissingObject(m) => ObjectError::NotFound(m),
+        StorageError::Credentials(m) => ObjectError::Access(m),
+        StorageError::Config(m) => ObjectError::InvalidKey(m),
+        StorageError::MissingBucket(m) => ObjectError::MissingBucket(m),
+        other => ObjectError::Backend(other.to_string()),
+    }
+}
+
+impl ObjectStore for S3Client {
+    async fn put(&self, key: &str, mut body: ObjectStream) -> Result<WrittenObject, ObjectError> {
+        use futures::StreamExt;
+        validate_object_key(key)?;
+        // SigV4 signs each bounded part. This keeps memory bounded even when the
+        // caller cannot replay the input stream to calculate a whole-body hash.
+        const PART_SIZE: usize = 8 * 1024 * 1024;
+        let upload_id = self
+            .create_multipart_upload(key)
+            .await
+            .map_err(object_error)?;
+        let result = async {
+            let mut buffer = Vec::with_capacity(PART_SIZE);
+            let mut hasher = Sha256::new();
+            let mut size = 0_u64;
+            let mut parts = Vec::new();
+            while let Some(chunk) = body.next().await {
+                let chunk = chunk.map_err(ObjectError::Io)?;
+                hasher.update(&chunk);
+                size += chunk.len() as u64;
+                let mut remaining = chunk.as_slice();
+                while !remaining.is_empty() {
+                    let take = (PART_SIZE - buffer.len()).min(remaining.len());
+                    buffer.extend_from_slice(&remaining[..take]);
+                    remaining = &remaining[take..];
+                    if buffer.len() == PART_SIZE {
+                        let number = u32::try_from(parts.len() + 1)
+                            .map_err(|_| ObjectError::Backend("对象分片数量超限".into()))?;
+                        if number > 10_000 {
+                            return Err(ObjectError::Backend("对象分片数量超限".into()));
+                        }
+                        let etag = self
+                            .upload_part(key, &upload_id, number as i32, &buffer)
+                            .await
+                            .map_err(object_error)?;
+                        parts.push((number, etag));
+                        buffer.clear();
+                    }
+                }
+            }
+            if size == 0 {
+                self.abort_multipart_upload(key, &upload_id)
+                    .await
+                    .map_err(object_error)?;
+                self.put_object(key, b"").await.map_err(object_error)?;
+                return Ok(WrittenObject {
+                    size: 0,
+                    sha256: EMPTY_SHA256.into(),
+                });
+            }
+            if !buffer.is_empty() || parts.is_empty() {
+                let number = u32::try_from(parts.len() + 1)
+                    .map_err(|_| ObjectError::Backend("对象分片数量超限".into()))?;
+                if number > 10_000 {
+                    return Err(ObjectError::Backend("对象分片数量超限".into()));
+                }
+                let etag = self
+                    .upload_part(key, &upload_id, number as i32, &buffer)
+                    .await
+                    .map_err(object_error)?;
+                parts.push((number, etag));
+            }
+            self.complete_multipart_upload(key, &upload_id, &parts)
+                .await
+                .map_err(object_error)?;
+            Ok(WrittenObject {
+                size,
+                sha256: hex_encode(&hasher.finalize()),
+            })
+        }
+        .await;
+        if result.is_err() {
+            let _ = self.abort_multipart_upload(key, &upload_id).await;
+        }
+        result
+    }
+
+    async fn get(&self, key: &str) -> Result<ObjectStream, ObjectError> {
+        use futures::StreamExt;
+        validate_object_key(key)?;
+        let resp = self
+            .send_response("GET", Some(key), &[], &[], b"")
+            .await
+            .map_err(object_error)?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            let body = resp
+                .bytes()
+                .await
+                .map_err(StorageError::from_reqwest)
+                .map_err(object_error)?;
+            return Err(object_error(map_s3_status(status, &body, "GET")));
+        }
+        Ok(resp
+            .bytes_stream()
+            .map(|chunk| {
+                chunk
+                    .map(|bytes| bytes.to_vec())
+                    .map_err(std::io::Error::other)
+            })
+            .boxed())
+    }
+
+    async fn head(&self, key: &str) -> Result<ObjectInfo, ObjectError> {
+        validate_object_key(key)?;
+        let size = self.head_object(key).await.map_err(object_error)?;
+        Ok(ObjectInfo {
+            key: key.into(),
+            size,
+        })
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<ObjectInfo>, ObjectError> {
+        if !prefix.is_empty() {
+            validate_object_key(prefix.trim_end_matches('/'))?;
+        }
+        self.list_objects(prefix)
+            .await
+            .map_err(object_error)
+            .map(|items| {
+                items
+                    .into_iter()
+                    .map(|item| ObjectInfo {
+                        key: item.key,
+                        size: item.size,
+                    })
+                    .collect()
+            })
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), ObjectError> {
+        validate_object_key(key)?;
+        self.delete_object(key).await.map_err(object_error)
+    }
+}
+
+impl MultipartObjectStore for S3Client {
+    async fn create_multipart(&self, key: &str) -> Result<String, ObjectError> {
+        validate_object_key(key)?;
+        self.create_multipart_upload(key)
+            .await
+            .map_err(object_error)
+    }
+    async fn complete_multipart(
+        &self,
+        key: &str,
+        upload_id: &str,
+        parts: &[(u32, String)],
+    ) -> Result<(), ObjectError> {
+        validate_object_key(key)?;
+        self.complete_multipart_upload(key, upload_id, parts)
+            .await
+            .map_err(object_error)
+    }
+    async fn abort_multipart(&self, key: &str, upload_id: &str) -> Result<(), ObjectError> {
+        validate_object_key(key)?;
+        self.abort_multipart_upload(key, upload_id)
+            .await
+            .map_err(object_error)
+    }
+    async fn copy_adaptive(
+        &self,
+        src: &str,
+        dst: &str,
+        size: u64,
+        single_copy_limit: u64,
+        part_size: u64,
+    ) -> Result<(), ObjectError> {
+        validate_object_key(src)?;
+        validate_object_key(dst)?;
+        self.copy_object_adaptive(src, dst, size, single_copy_limit, part_size)
+            .await
+            .map_err(object_error)
+    }
+}
+
+impl PresignedObjectStore for S3Client {
+    fn presign_put(&self, key: &str, expires_secs: i64) -> Result<String, ObjectError> {
+        validate_object_key(key)?;
+        S3Client::presign_put(self, key, expires_secs).map_err(object_error)
+    }
+    fn presign_get(&self, key: &str, expires_secs: i64) -> Result<String, ObjectError> {
+        validate_object_key(key)?;
+        S3Client::presign_get(self, key, expires_secs).map_err(object_error)
+    }
+    fn presign_upload_part(
+        &self,
+        key: &str,
+        upload_id: &str,
+        part_number: u32,
+        expires_secs: i64,
+    ) -> Result<String, ObjectError> {
+        validate_object_key(key)?;
+        S3Client::presign_upload_part(self, key, upload_id, part_number, expires_secs)
+            .map_err(object_error)
+    }
 }
 
 fn etag_of(headers: &reqwest::header::HeaderMap) -> Option<String> {

@@ -42,7 +42,10 @@ use super::builds::load_build;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::{RequireAdmin, RequireViewer};
 use crate::auth::{TokenFamily, token_family, token_hash};
-use crate::storage::{ObjectClass, ObjectPhase, artifact_blob_name, object_key};
+use crate::storage::{
+    MultipartObjectStore, ObjectClass, ObjectPhase, ObjectStore, PresignedObjectStore,
+    artifact_blob_name, object_key,
+};
 use crate::store::artifacts::{ArtifactSetEntry, ArtifactSetRow, MultipartUploadRow};
 use crate::store::{ArtifactBackend, ArtifactMeta, ArtifactMetaRepo, ArtifactState, ArtifactStore};
 
@@ -894,11 +897,15 @@ pub async fn agent_upload_url(
             existing => {
                 if let Some(existing) = existing {
                     if !existing.completed {
-                        s3.abort_multipart_upload(&existing.object_key, &existing.upload_id)
-                            .await
-                            .map_err(|e| ApiError::internal("中止旧 multipart 上传", &e))?;
+                        MultipartObjectStore::abort_multipart(
+                            s3.as_ref(),
+                            &existing.object_key,
+                            &existing.upload_id,
+                        )
+                        .await
+                        .map_err(|e| ApiError::internal("中止旧 multipart 上传", &e))?;
                     }
-                    s3.delete_object(&existing.object_key)
+                    ObjectStore::delete(s3.as_ref(), &existing.object_key)
                         .await
                         .map_err(|e| ApiError::internal("清理旧临时对象", &e))?;
                     state
@@ -907,7 +914,7 @@ pub async fn agent_upload_url(
                         .await?;
                 }
                 let upload_id = s3
-                    .create_multipart_upload(&tmp_key)
+                    .create_multipart(&tmp_key)
                     .await
                     .map_err(|e| ApiError::internal("创建 multipart 上传", &e))?;
                 state
@@ -930,11 +937,18 @@ pub async fn agent_upload_url(
         };
         let mut parts = Vec::with_capacity(part_count as usize);
         for part_number in 1..=part_count as u32 {
-            let url = match s3.presign_upload_part(&tmp_key, &upload_id, part_number, PRESIGN_SECS)
-            {
+            let url = match PresignedObjectStore::presign_upload_part(
+                s3.as_ref(),
+                &tmp_key,
+                &upload_id,
+                part_number,
+                PRESIGN_SECS,
+            ) {
                 Ok(url) => url,
                 Err(error) => {
-                    let _ = s3.abort_multipart_upload(&tmp_key, &upload_id).await;
+                    let _ =
+                        MultipartObjectStore::abort_multipart(s3.as_ref(), &tmp_key, &upload_id)
+                            .await;
                     return Err(ApiError::internal("签发 multipart 分片 URL", &error));
                 }
             };
@@ -955,11 +969,15 @@ pub async fn agent_upload_url(
         .await?
     {
         if !existing.completed {
-            s3.abort_multipart_upload(&existing.object_key, &existing.upload_id)
-                .await
-                .map_err(|e| ApiError::internal("中止旧 multipart 上传", &e))?;
+            MultipartObjectStore::abort_multipart(
+                s3.as_ref(),
+                &existing.object_key,
+                &existing.upload_id,
+            )
+            .await
+            .map_err(|e| ApiError::internal("中止旧 multipart 上传", &e))?;
         }
-        s3.delete_object(&existing.object_key)
+        ObjectStore::delete(s3.as_ref(), &existing.object_key)
             .await
             .map_err(|e| ApiError::internal("清理旧临时对象", &e))?;
         state
@@ -967,8 +985,7 @@ pub async fn agent_upload_url(
             .delete_multipart(job.build_id, job.id, job.attempt, &name)
             .await?;
     }
-    let url = s3
-        .presign_put(&tmp_key, PRESIGN_SECS)
+    let url = PresignedObjectStore::presign_put(s3.as_ref(), &tmp_key, PRESIGN_SECS)
         .map_err(|e| ApiError::internal("签发上传 URL", &e))?;
     Ok(Json(ArtifactUploadUrlResponse {
         mode: ArtifactUploadMode::Single,
@@ -1105,13 +1122,12 @@ pub async fn agent_complete(
             .collect::<Vec<_>>();
         parts.sort_by_key(|(number, _)| *number);
         if !session.completed {
-            if let Err(error) = s3
-                .complete_multipart_upload(&tmp_key, upload_id, &parts)
-                .await
-            {
+            if let Err(error) = s3.complete_multipart(&tmp_key, upload_id, &parts).await {
                 // S3 可能完成了对象但响应丢失；仅当完整哈希符合本次请求
                 // 时才把它视作已完成，否则保留会话供再次重试。
-                if s3.hash_object(&tmp_key).await.ok() != Some((req.size, sha.clone())) {
+                if ObjectStore::hash(s3.as_ref(), &tmp_key).await.ok()
+                    != Some((req.size, sha.clone()))
+                {
                     return Err(ApiError::internal("完成 multipart 上传", &error));
                 }
             }
@@ -1130,7 +1146,7 @@ pub async fn agent_complete(
         ));
     }
 
-    let (size, digest) = match s3.hash_object(&tmp_key).await {
+    let (size, digest) = match ObjectStore::hash(s3.as_ref(), &tmp_key).await {
         Ok(v) => v,
         Err(e) => {
             return Err(ApiError::validation(
@@ -1143,7 +1159,7 @@ pub async fn agent_complete(
         }
     };
     if size != req.size || digest != sha {
-        let _ = s3.delete_object(&tmp_key).await;
+        let _ = ObjectStore::delete(s3.as_ref(), &tmp_key).await;
         return Err(ApiError::validation(
             "产物内容与声明不符",
             vec![ValidationIssue {
@@ -1155,7 +1171,8 @@ pub async fn agent_complete(
             }],
         ));
     }
-    s3.copy_object_adaptive(
+    MultipartObjectStore::copy_adaptive(
+        s3.as_ref(),
         &tmp_key,
         &final_key,
         size,
@@ -1164,17 +1181,17 @@ pub async fn agent_complete(
     )
     .await
     .map_err(|e| ApiError::internal("复制最终对象", &e))?;
-    let (final_size, final_digest) = match s3.hash_object(&final_key).await {
+    let (final_size, final_digest) = match ObjectStore::hash(s3.as_ref(), &final_key).await {
         Ok(v) => v,
         Err(e) => {
-            let _ = s3.delete_object(&final_key).await;
-            let _ = s3.delete_object(&tmp_key).await;
+            let _ = ObjectStore::delete(s3.as_ref(), &final_key).await;
+            let _ = ObjectStore::delete(s3.as_ref(), &tmp_key).await;
             return Err(ApiError::internal("校验最终对象", &e));
         }
     };
     if final_size != size || final_digest != digest {
-        let _ = s3.delete_object(&final_key).await;
-        let _ = s3.delete_object(&tmp_key).await;
+        let _ = ObjectStore::delete(s3.as_ref(), &final_key).await;
+        let _ = ObjectStore::delete(s3.as_ref(), &tmp_key).await;
         return Err(ApiError::validation(
             "最终对象校验失败",
             vec![ValidationIssue {
@@ -1183,7 +1200,7 @@ pub async fn agent_complete(
             }],
         ));
     }
-    let _ = s3.delete_object(&tmp_key).await;
+    let _ = ObjectStore::delete(s3.as_ref(), &tmp_key).await;
     let meta = ArtifactMeta {
         build_id: job.build_id,
         job_id: Some(job.id),
@@ -1227,11 +1244,18 @@ pub(crate) async fn cleanup_expired_multipart_uploads(state: &AppState) -> Resul
         .await?;
     for upload in expired {
         let aborted = upload.completed
-            || s3
-                .abort_multipart_upload(&upload.object_key, &upload.upload_id)
+            || MultipartObjectStore::abort_multipart(
+                s3.as_ref(),
+                &upload.object_key,
+                &upload.upload_id,
+            )
+            .await
+            .is_ok();
+        if aborted
+            && ObjectStore::delete(s3.as_ref(), &upload.object_key)
                 .await
-                .is_ok();
-        if aborted && s3.delete_object(&upload.object_key).await.is_ok() {
+                .is_ok()
+        {
             state
                 .artifact_meta
                 .cleanup_expired_multipart(&upload)
@@ -1661,15 +1685,13 @@ async fn set_response(
             {
                 Some(meta) if meta.backend == ArtifactBackend::S3 => match &state.s3 {
                     None => ArtifactStateDto::Unavailable,
-                    Some(s3) => match s3.head_object(&meta.path).await {
-                        Ok(size) if size == meta.size => ArtifactStateDto::Ready,
+                    Some(s3) => match ObjectStore::head(s3.as_ref(), &meta.path).await {
+                        Ok(info) if info.size == meta.size => ArtifactStateDto::Ready,
                         Ok(_) => ArtifactStateDto::Missing,
-                        Err(crate::storage::StorageError::MissingBucket(_)) => {
+                        Err(crate::storage::ObjectError::MissingBucket(_)) => {
                             ArtifactStateDto::Missing
                         }
-                        Err(crate::storage::StorageError::MissingObject(_)) => {
-                            ArtifactStateDto::Missing
-                        }
+                        Err(crate::storage::ObjectError::NotFound(_)) => ArtifactStateDto::Missing,
                         Err(_) => ArtifactStateDto::Unavailable,
                     },
                 },
@@ -1858,8 +1880,7 @@ async fn artifact_response(state: &AppState, meta: ArtifactMeta) -> Result<Respo
                 meta.name
             )));
         };
-        let url = s3
-            .presign_get(&meta.path, PRESIGN_SECS)
+        let url = PresignedObjectStore::presign_get(s3.as_ref(), &meta.path, PRESIGN_SECS)
             .map_err(|e| ApiError::internal("签发下载 URL", &e))?;
         let mut headers = HeaderMap::new();
         headers.insert(

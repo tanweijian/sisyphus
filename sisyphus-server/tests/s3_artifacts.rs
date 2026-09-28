@@ -24,6 +24,9 @@ use sisyphus_model::pipeline::{Job, Pipeline, Revision, Stage};
 use sisyphus_model::validate::BuildSnapshot;
 use sisyphus_server::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
 use sisyphus_server::config::S3Config;
+use sisyphus_server::storage::{
+    MultipartObjectStore, ObjectError, ObjectInfo, ObjectStore, PresignedObjectStore, S3Client,
+};
 use sisyphus_server::store::agents::NewAgent;
 use sisyphus_server::store::builds::{BuildRepo, BuildRow, StartBuild, TriggerSource};
 use sisyphus_server::store::jobs::{JobRepo, NewJob};
@@ -88,6 +91,24 @@ async fn handle(State(mock): State<Mock>, req: Request<axum::body::Body>) -> Res
     };
     let key = rest.trim_start_matches('/');
 
+    if key.is_empty() && method == axum::http::Method::GET && query.contains("list-type=2") {
+        let prefix = query_val(&query, "prefix").unwrap_or_default();
+        let objects = mock.objects.lock().unwrap();
+        let mut contents = String::new();
+        for (key, body) in objects.iter().filter(|(key, _)| key.starts_with(&prefix)) {
+            contents.push_str(&format!(
+                "<Contents><Key>{key}</Key><Size>{}</Size></Contents>",
+                body.len()
+            ));
+        }
+        return (
+            StatusCode::OK,
+            format!(
+                "<ListBucketResult>{contents}<IsTruncated>false</IsTruncated></ListBucketResult>"
+            ),
+        )
+            .into_response();
+    }
     if key.is_empty() && (method == axum::http::Method::HEAD || method == axum::http::Method::GET) {
         return StatusCode::OK.into_response();
     }
@@ -3214,4 +3235,89 @@ async fn s3_artifact_survives_local_retention_sweep() {
 
 fn crate_now_far_future() -> i64 {
     i64::MAX / 2
+}
+
+#[tokio::test]
+async fn s3_object_contract_streams_and_reports_missing_objects() {
+    let (addr, mock) = spawn_mock("good-key", "sisy").await;
+    let store = S3Client::new(&s3_cfg(addr, "sisy", "good-key", "secret")).unwrap();
+    let key = "prod/artifacts/contract/file";
+    let body = futures::stream::iter(vec![Ok(b"hello ".to_vec()), Ok(b"world".to_vec())]).boxed();
+    let written = ObjectStore::put(&store, key, body).await.unwrap();
+    assert_eq!(written.size, 11);
+    assert_eq!(
+        written.sha256,
+        "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+    );
+    assert_eq!(
+        ObjectStore::head(&store, key).await.unwrap(),
+        ObjectInfo {
+            key: key.into(),
+            size: 11
+        }
+    );
+    assert_eq!(
+        ObjectStore::list(&store, "prod").await.unwrap(),
+        vec![ObjectInfo {
+            key: key.into(),
+            size: 11
+        }]
+    );
+    let bytes = ObjectStore::get(&store, key)
+        .await
+        .unwrap()
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+        .concat();
+    assert_eq!(bytes, b"hello world");
+    assert_eq!(
+        ObjectStore::hash(&store, key).await.unwrap(),
+        (11, written.sha256)
+    );
+    assert!(mock.uploads.lock().unwrap().is_empty());
+    ObjectStore::delete(&store, key).await.unwrap();
+    ObjectStore::delete(&store, key).await.unwrap();
+    assert!(matches!(
+        ObjectStore::head(&store, key).await,
+        Err(ObjectError::NotFound(_))
+    ));
+    assert!(matches!(
+        ObjectStore::get(&store, key).await,
+        Err(ObjectError::NotFound(_))
+    ));
+    let colon_key = "prod/artifacts/contract/report:final.zip";
+    assert!(PresignedObjectStore::presign_put(&store, colon_key, 60).is_ok());
+    assert!(PresignedObjectStore::presign_get(&store, colon_key, 60).is_ok());
+    let upload = MultipartObjectStore::create_multipart(&store, colon_key)
+        .await
+        .unwrap();
+    MultipartObjectStore::abort_multipart(&store, colon_key, &upload)
+        .await
+        .unwrap();
+    let empty = ObjectStore::put(
+        &store,
+        key,
+        futures::stream::empty::<std::io::Result<Vec<u8>>>().boxed(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(empty.size, 0);
+    assert_eq!(
+        ObjectStore::get(&store, key)
+            .await
+            .unwrap()
+            .collect::<Vec<_>>()
+            .await
+            .len(),
+        0
+    );
+    ObjectStore::delete(&store, key).await.unwrap();
+    let absent_bucket = S3Client::new(&s3_cfg(addr, "missing", "good-key", "secret")).unwrap();
+    assert!(matches!(
+        ObjectStore::delete(&absent_bucket, key).await,
+        Err(ObjectError::MissingBucket(_))
+    ));
 }
