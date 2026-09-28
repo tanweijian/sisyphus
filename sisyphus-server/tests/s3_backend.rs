@@ -222,9 +222,12 @@ async fn pool() -> (tempfile::TempDir, SqlitePool) {
         sisyphus_server::config::Overrides::default(),
     )
     .expect("layout");
-    let pool = sisyphus_storage::sqlite::bootstrap(dir.path())
-        .await
-        .expect("bootstrap");
+    let pool = sisyphus_storage::sqlite::bootstrap_with_migrations(
+        dir.path(),
+        &sisyphus_persistence::SQLITE_MIGRATIONS,
+    )
+    .await
+    .expect("bootstrap");
     (dir, pool)
 }
 

@@ -8,10 +8,10 @@ use std::sync::Arc;
 
 use clap::Parser;
 
+use sisyphus_persistence::SqlitePersistence;
 use sisyphus_server::config::{Config, LogFormat, Overrides, resolve_data_dir};
 use sisyphus_server::database_config::{DatabaseConfig, DatabaseOverrides};
 use sisyphus_server::{api, grpc, sched};
-use sisyphus_storage::bundle::StoreBundle;
 
 /// sisyphus Server
 #[derive(Parser, Debug)]
@@ -162,8 +162,8 @@ async fn main() {
     }
 
     // 存储底座（B2a-T2）：开池+PRAGMA，有待应用迁移时先备份再前向迁移。
-    let stores = match StoreBundle::open_sqlite(&config.data_dir).await {
-        Ok(stores) => stores,
+    let stores = match SqlitePersistence::open(&config.data_dir).await {
+        Ok(persistence) => persistence.into_legacy_bundle(),
         Err(e) => {
             tracing::error!("存储初始化失败：{e}");
             std::process::exit(2);

@@ -1,0 +1,20 @@
+[package]
+name = "sisyphus-persistence"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "sisyphus 业务迁移与持久化组合入口"
+
+[lints]
+workspace = true
+
+[dependencies]
+sisyphus-storage = { path = "../sisyphus-storage" }
+sqlx.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+tokio.workspace = true

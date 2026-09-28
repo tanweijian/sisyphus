@@ -1,6 +1,6 @@
-//! SQLite 适配器：池、PRAGMA 基线与编译期嵌入迁移（迁移前自动备份）。
+//! SQLite 适配器：池、PRAGMA 基线与注入迁移集合（迁移前自动备份）。
 //!
-//! 适配器入口 [`bootstrap`]：开池 → 校验待应用迁移 →
+//! 适配器入口 [`bootstrap_with_migrations`]：开池 → 校验待应用迁移 →
 //! `VACUUM INTO` 一致性备份 → 前向迁移（ADR-0010）。
 
 use std::{
@@ -20,9 +20,6 @@ pub(crate) mod adapter;
 pub const DB_FILE_NAME: &str = "sisyphus.db";
 /// 迁移前备份目录名。
 pub const BACKUPS_DIR: &str = "backups";
-
-/// 编译期嵌入的迁移（单二进制自带迁移，ADR-0009）。
-static MIGRATOR: Migrator = sqlx::migrate!("src/sqlite/migrations");
 
 /// store 层错误。
 #[derive(Debug)]
@@ -109,23 +106,34 @@ async fn open_pool(db_path: &Path) -> Result<SqlitePool, StoreError> {
 }
 
 /// SQLite 适配器入口：开池 → 有待应用迁移则先备份 db 文件 → 前向迁移。
-pub async fn bootstrap(data_dir: &Path) -> Result<SqlitePool, StoreError> {
+pub async fn bootstrap_with_migrations(
+    data_dir: &Path,
+    migrations: &Migrator,
+) -> Result<SqlitePool, StoreError> {
     let db_path = data_dir.join(DB_FILE_NAME);
     let db_existed = db_path.is_file();
     let pool = open_pool(&db_path).await?;
 
     // 迁移前自动备份（ADR-0010）：只在确有待应用迁移时做，避免每次重启膨胀。
-    if db_existed && has_pending_migrations(&pool).await? {
+    if db_existed && has_pending_migrations(&pool, migrations).await? {
         let dest = backup_db(&pool, data_dir).await?;
         tracing::info!(backup = %dest.display(), "迁移前已备份数据库");
     }
 
-    MIGRATOR.run(&pool).await?;
+    migrations.run(&pool).await?;
     Ok(pool)
 }
 
+#[cfg(test)]
+pub(crate) async fn bootstrap(data_dir: &Path) -> Result<SqlitePool, StoreError> {
+    bootstrap_with_migrations(data_dir, crate::test_support::sqlite_migrations()).await
+}
+
 /// 库中已应用版本是否落后于嵌入迁移（`_sqlx_migrations` 不存在视为全新）。
-async fn has_pending_migrations(pool: &SqlitePool) -> Result<bool, StoreError> {
+async fn has_pending_migrations(
+    pool: &SqlitePool,
+    migrations: &Migrator,
+) -> Result<bool, StoreError> {
     let marker: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations'",
     )
@@ -138,7 +146,7 @@ async fn has_pending_migrations(pool: &SqlitePool) -> Result<bool, StoreError> {
     } else {
         Vec::new()
     };
-    Ok(MIGRATOR
+    Ok(migrations
         .migrations
         .iter()
         .any(|m| !applied.contains(&m.version)))
@@ -195,6 +203,27 @@ pub(crate) fn is_busy(err: &sqlx::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn caller_supplies_migrations_and_transactions_roll_back() {
+        static MIGRATIONS: Migrator = sqlx::migrate!("./tests/fixtures/infrastructure");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
+        let dir = tempfile::tempdir_in(root).expect("data directory");
+        let database = crate::database::SqliteDatabase::open(dir.path(), &MIGRATIONS)
+            .await
+            .expect("injected migration");
+        let mut tx = database.begin().await.expect("transaction");
+        sqlx::query("INSERT INTO infrastructure_probe (id) VALUES (1)")
+            .execute(&mut *tx)
+            .await
+            .expect("insert");
+        tx.rollback().await.expect("rollback");
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM infrastructure_probe")
+            .fetch_one(database.pool())
+            .await
+            .expect("count");
+        assert_eq!(count, 0);
+    }
 
     #[tokio::test]
     async fn bootstrap_applies_pragma_baseline() {
@@ -338,7 +367,7 @@ mod tests {
             .expect("迁移标记");
         assert_eq!(
             rows as usize,
-            MIGRATOR.migrations.len(),
+            crate::test_support::sqlite_migrations().migrations.len(),
             "嵌入迁移应全部重新应用"
         );
 

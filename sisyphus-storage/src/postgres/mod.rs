@@ -4,6 +4,7 @@ use std::{path::Path, time::Duration};
 
 use sqlx::{
     PgConnection, PgPool, Row,
+    migrate::Migrator,
     postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
 };
 
@@ -229,7 +230,7 @@ fn options(connection: &Connection) -> PgConnectOptions {
     opts
 }
 
-async fn connect(connection: &Connection) -> Result<PgPool, PgError> {
+pub(crate) async fn connect(connection: &Connection) -> Result<PgPool, PgError> {
     PgPoolOptions::new()
         .max_connections(5)
         .acquire_timeout(Duration::from_secs(8))
@@ -238,7 +239,7 @@ async fn connect(connection: &Connection) -> Result<PgPool, PgError> {
         .map_err(|e| PgError::Connect(e.to_string()))
 }
 
-async fn ensure_application_account(pool: &PgPool) -> Result<(), PgError> {
+pub(crate) async fn ensure_application_account(pool: &PgPool) -> Result<(), PgError> {
     let is_superuser: bool =
         sqlx::query_scalar("SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user")
             .fetch_one(pool)
@@ -273,8 +274,8 @@ impl PgStore {
     }
     /// Verify connection, TLS and CREATE privilege without retaining probe data.
     pub async fn probe(connection: &Connection) -> Result<(), PgError> {
-        let pool = connect(connection).await?;
-        ensure_application_account(&pool).await?;
+        let database = crate::database::PostgresDatabase::connect(connection).await?;
+        let pool = database.pool();
         let mut tx = pool
             .begin()
             .await
@@ -308,12 +309,13 @@ impl PgStore {
         connection: &Connection,
         identity_path: &Path,
         completed: bool,
+        migrations: &Migrator,
     ) -> Result<Self, PgError> {
-        let pool = connect(connection).await?;
-        ensure_application_account(&pool).await?;
+        let database = crate::database::PostgresDatabase::connect(connection).await?;
+        let pool = database.pool();
         let identity_table: Option<String> =
             sqlx::query_scalar("SELECT to_regclass('public.instance_identity')::text")
-                .fetch_one(&pool)
+                .fetch_one(pool)
                 .await
                 .map_err(|e| PgError::Query(e.to_string()))?;
         if completed && identity_table.is_none() {
@@ -323,7 +325,7 @@ impl PgStore {
             let database_id: Option<String> = sqlx::query_scalar(
                 "SELECT installation_id FROM public.instance_identity WHERE id = 1",
             )
-            .fetch_optional(&pool)
+            .fetch_optional(pool)
             .await
             .map_err(|e| PgError::Query(e.to_string()))?;
             if let Some(database_id) = database_id {
@@ -338,11 +340,10 @@ impl PgStore {
                 return Err(PgError::Identity("已初始化实例不能连接空数据库".into()));
             }
         }
-        sqlx::migrate!("./src/postgres/migrations")
-            .run(&pool)
-            .await
-            .map_err(|e| PgError::Migration(e.to_string()))?;
-        let store = Self { pool };
+        database.migrate(migrations).await?;
+        let store = Self {
+            pool: database.into_pool(),
+        };
         store.verify_identity(identity_path, completed).await?;
         Ok(store)
     }

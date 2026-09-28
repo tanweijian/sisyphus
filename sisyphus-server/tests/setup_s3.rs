@@ -115,9 +115,12 @@ async fn cli_and_environment_log_settings_are_read_only_and_never_persisted_by_s
         ..Overrides::default()
     };
     let config = Config::load(dir.path().to_path_buf(), cli, env).unwrap();
-    let pool = sisyphus_storage::sqlite::bootstrap(dir.path())
-        .await
-        .unwrap();
+    let pool = sisyphus_storage::sqlite::bootstrap_with_migrations(
+        dir.path(),
+        &sisyphus_persistence::SQLITE_MIGRATIONS,
+    )
+    .await
+    .unwrap();
     let key = sisyphus_server::secrets::ensure_master_key(&config.master_key_path).unwrap();
     let state = AppState::from_bundle(
         sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool),
@@ -262,9 +265,12 @@ async fn invalid_s3_can_be_retried_then_activates_after_restart() {
         restarted.log_archive_backend,
         sisyphus_server::config::LogArchiveBackend::Local
     );
-    let pool = sisyphus_storage::sqlite::bootstrap(dir.path())
-        .await
-        .unwrap();
+    let pool = sisyphus_storage::sqlite::bootstrap_with_migrations(
+        dir.path(),
+        &sisyphus_persistence::SQLITE_MIGRATIONS,
+    )
+    .await
+    .unwrap();
     assert!(
         sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool.clone())
             .prepare_s3(restarted.s3.as_ref())
@@ -296,9 +302,12 @@ async fn partial_environment_override_is_redacted_and_read_only() {
         ..Overrides::default()
     };
     let config = Config::load(dir.path().to_path_buf(), Overrides::default(), env).unwrap();
-    let pool = sisyphus_storage::sqlite::bootstrap(dir.path())
-        .await
-        .unwrap();
+    let pool = sisyphus_storage::sqlite::bootstrap_with_migrations(
+        dir.path(),
+        &sisyphus_persistence::SQLITE_MIGRATIONS,
+    )
+    .await
+    .unwrap();
     let key = sisyphus_server::secrets::ensure_master_key(&config.master_key_path).unwrap();
     let state = AppState::from_bundle(
         sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool),
@@ -353,9 +362,12 @@ async fn existing_s3_objects_block_a_new_backend_identity() {
         Overrides::default(),
     )
     .unwrap();
-    let pool = sisyphus_storage::sqlite::bootstrap(dir.path())
-        .await
-        .unwrap();
+    let pool = sisyphus_storage::sqlite::bootstrap_with_migrations(
+        dir.path(),
+        &sisyphus_persistence::SQLITE_MIGRATIONS,
+    )
+    .await
+    .unwrap();
     let identity = sisyphus_server::store::S3BackendIdentity {
         endpoint: "https://old.example.test".into(),
         region: "us-east-1".into(),

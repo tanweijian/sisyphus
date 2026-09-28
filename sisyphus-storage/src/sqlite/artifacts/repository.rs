@@ -1234,7 +1234,7 @@ mod tests {
         .expect("建旧 schema 与数据");
 
         sqlx::raw_sql(include_str!(
-            "../migrations/0019_artifact_storage_compat.sql"
+            "../../../../sisyphus-persistence/src/sqlite/migrations/0019_artifact_storage_compat.sql"
         ))
         .execute(&pool)
         .await

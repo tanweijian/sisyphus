@@ -3,6 +3,7 @@
 use std::{path::Path, sync::Arc};
 
 use sqlx::SqlitePool;
+use sqlx::migrate::Migrator;
 
 use crate::{
     artifacts::ArtifactMetadataRepo,
@@ -24,8 +25,10 @@ pub(crate) struct SqliteAdapter {
 }
 
 impl SqliteAdapter {
-    pub(crate) async fn open(data_dir: &Path) -> Result<Self, StoreError> {
-        Ok(Self::from_pool(super::bootstrap(data_dir).await?))
+    pub(crate) async fn open(data_dir: &Path, migrations: &Migrator) -> Result<Self, StoreError> {
+        Ok(Self::from_pool(
+            super::bootstrap_with_migrations(data_dir, migrations).await?,
+        ))
     }
 
     pub(crate) fn from_pool(pool: SqlitePool) -> Self {

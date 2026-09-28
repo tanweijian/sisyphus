@@ -2723,6 +2723,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sisyphus-persistence"
+version = "0.1.0"
+dependencies = [
+ "sisyphus-storage",
+ "sqlx",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "sisyphus-proto"
 version = "0.1.0"
 dependencies = [
@@ -2758,6 +2768,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sisyphus-model",
+ "sisyphus-persistence",
  "sisyphus-proto",
  "sisyphus-storage",
  "sqlx",

@@ -3,6 +3,7 @@
 use std::{future::Future, path::Path, pin::Pin, sync::Arc};
 
 use sqlx::SqlitePool;
+use sqlx::migrate::Migrator;
 
 use crate::{
     agents::{registry::AgentRepo, upgrade_packages::UpgradePackageRepo},
@@ -107,10 +108,18 @@ pub struct StoreBundle {
 
 impl StoreBundle {
     /// 打开并迁移 SQLite，然后用同一连接池装配全部能力。
-    pub async fn open_sqlite(data_dir: &Path) -> Result<Self, StoreError> {
+    pub async fn open_sqlite_with_migrations(
+        data_dir: &Path,
+        migrations: &Migrator,
+    ) -> Result<Self, StoreError> {
         Ok(Self::from_sqlite_adapter(
-            SqliteAdapter::open(data_dir).await?,
+            SqliteAdapter::open(data_dir, migrations).await?,
         ))
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn open_sqlite(data_dir: &Path) -> Result<Self, StoreError> {
+        Self::open_sqlite_with_migrations(data_dir, crate::test_support::sqlite_migrations()).await
     }
 
     /// 已开池调用方的兼容装配入口；生产启动应使用 [`Self::open_sqlite`]。

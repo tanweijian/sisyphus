@@ -4,6 +4,7 @@ members = [
     "sisyphus-proto",
     "sisyphus-model",
     "sisyphus-storage",
+    "sisyphus-persistence",
     "sisyphus-server",
     "sisyphus-agent",
     "sisyphus-codegen",
@@ -15,6 +16,7 @@ default-members = [
     "sisyphus-proto",
     "sisyphus-model",
     "sisyphus-storage",
+    "sisyphus-persistence",
     "sisyphus-server",
     "sisyphus-agent",
 ]

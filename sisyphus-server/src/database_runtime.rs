@@ -15,8 +15,8 @@ use axum::{
     routing::{get, post},
 };
 use serde_json::{Value, json};
+use sisyphus_persistence::{PostgresPersistence, SqlitePersistence};
 use sisyphus_storage::{
-    bundle::StoreBundle,
     object_store::{S3BackendIdentity, S3Client},
     postgres::{Connection, InstanceLock, PgError, PgStore},
 };
@@ -66,9 +66,14 @@ impl Runtime {
         let complete_path = config.data_dir.join(INSTALLATION_COMPLETE_FILE);
         let postgres = match &config.database {
             DatabaseConfig::Postgres(settings) => {
-                match PgStore::open(&settings.into(), &identity_path, complete_path.is_file()).await
+                match PostgresPersistence::open(
+                    &settings.into(),
+                    &identity_path,
+                    complete_path.is_file(),
+                )
+                .await
                 {
-                    Ok(store) => Some(store),
+                    Ok(persistence) => Some(persistence.into_legacy_store()),
                     Err(
                         error @ (PgError::Connect(_)
                         | PgError::Privilege(_)
@@ -547,10 +552,10 @@ async fn setup_complete(
     match &choice {
         DatabaseConfig::Unselected => unreachable!(),
         DatabaseConfig::Sqlite => {
-            let stores = StoreBundle::open_sqlite(&runtime.config.data_dir).await?;
+            let persistence = SqlitePersistence::open(&runtime.config.data_dir).await?;
             persist_storage(&runtime, &request, s3_patch.as_ref(), storage_changed)?;
-            let created = stores.setup.create_first_admin(username, &hash).await?;
-            if created.is_none() {
+            let created = persistence.create_first_admin(username, &hash).await?;
+            if !created {
                 return Err(ApiError::not_found());
             }
             crate::database_config::persist(
@@ -583,9 +588,13 @@ async fn setup_complete(
                 &runtime.config.setup_env.database,
             )
             .map_err(|e| ApiError::internal("persist database settings", &e))?;
-            let store = PgStore::open(&settings.into(), &identity_path, complete_path.is_file())
-                .await
-                .map_err(pg_api_error)?;
+            let persistence = PostgresPersistence::open(
+                &settings.into(),
+                &identity_path,
+                complete_path.is_file(),
+            )
+            .await
+            .map_err(pg_api_error)?;
             let installation_id = if identity_path.is_file() {
                 std::fs::read_to_string(&identity_path)
                     .map_err(|e| ApiError::internal("read installation id", &e))?
@@ -597,8 +606,11 @@ async fn setup_complete(
                     .map_err(|e| ApiError::internal("write installation id", &e))?;
                 id
             };
-            let lock = store.acquire_instance_lock().await.map_err(pg_api_error)?;
-            let created = store
+            let lock = persistence
+                .acquire_instance_lock()
+                .await
+                .map_err(pg_api_error)?;
+            let created = persistence
                 .create_first_admin(username, &hash, &installation_id)
                 .await
                 .map_err(pg_api_error)?;
@@ -606,7 +618,7 @@ async fn setup_complete(
                 return Err(ApiError::not_found());
             }
             *runtime.database_lock.lock().await = Some(lock);
-            *runtime.postgres.write().await = Some(store);
+            *runtime.postgres.write().await = Some(persistence.into_legacy_store());
             if let Some(access) = &runtime.setup_access {
                 access.invalidate();
             }

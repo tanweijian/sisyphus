@@ -31,6 +31,18 @@ pub use object_store::S3Config;
 mod test_support {
     use std::path::Path;
 
+    pub fn sqlite_migrations() -> &'static sqlx::migrate::Migrator {
+        static MIGRATIONS: sqlx::migrate::Migrator =
+            sqlx::migrate!("../sisyphus-persistence/src/sqlite/migrations");
+        &MIGRATIONS
+    }
+
+    pub fn postgres_migrations() -> &'static sqlx::migrate::Migrator {
+        static MIGRATIONS: sqlx::migrate::Migrator =
+            sqlx::migrate!("../sisyphus-persistence/src/postgres/migrations");
+        &MIGRATIONS
+    }
+
     pub fn prepare_layout(root: &Path) -> std::io::Result<()> {
         for sub in ["artifacts", "upgrade-packages", "backups"] {
             std::fs::create_dir_all(root.join(sub))?;

@@ -450,17 +450,27 @@ async fn postgres_backend_setup_contract() {
     let connection = postgres_test_connection();
     let identity = dir.path().join("installation.id");
     std::fs::write(&identity, "contract-installation").expect("local identity");
-    let store = PgStore::open(&connection, &identity, false)
-        .await
-        .expect("postgres");
+    let store = PgStore::open(
+        &connection,
+        &identity,
+        false,
+        crate::test_support::postgres_migrations(),
+    )
+    .await
+    .expect("postgres");
     let project_id = run_setup_contract(&PostgresBackend {
         store,
         installation_id: "contract-installation".into(),
     })
     .await;
-    let reopened = PgStore::open(&connection, &identity, true)
-        .await
-        .expect("reopen postgres");
+    let reopened = PgStore::open(
+        &connection,
+        &identity,
+        true,
+        crate::test_support::postgres_migrations(),
+    )
+    .await
+    .expect("reopen postgres");
     assert!(!reopened.setup_needed().await.expect("persistent setup"));
     assert_eq!(
         reopened
@@ -502,7 +512,7 @@ async fn postgres_prior_schema_upgrades_without_losing_users() {
     let pool = PgPool::connect_with(options)
         .await
         .expect("connect old schema");
-    let migrations = sqlx::migrate!("./src/postgres/migrations");
+    let migrations = crate::test_support::postgres_migrations();
     Migrator::with_migrations(vec![migrations.migrations[0].clone()])
         .run(&pool)
         .await
@@ -511,9 +521,14 @@ async fn postgres_prior_schema_upgrades_without_losing_users() {
         .execute(&pool).await.expect("legacy user");
     pool.close().await;
 
-    let store = PgStore::open(&connection, &dir.path().join("installation.id"), false)
-        .await
-        .expect("forward migration");
+    let store = PgStore::open(
+        &connection,
+        &dir.path().join("installation.id"),
+        false,
+        crate::test_support::postgres_migrations(),
+    )
+    .await
+    .expect("forward migration");
     let user = store
         .user_by_name("legacy-owner")
         .await

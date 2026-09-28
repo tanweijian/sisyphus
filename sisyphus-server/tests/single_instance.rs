@@ -193,6 +193,7 @@ async fn two_postgres_server_processes_cannot_share_an_installation() {
         &connection,
         &first_dir.path().join("installation.id"),
         false,
+        &sisyphus_persistence::POSTGRES_MIGRATIONS,
     )
     .await
     .expect("initialize database");
