@@ -8,6 +8,7 @@ use sisyphus_model::{
 use sqlx::{PgPool, Row};
 
 use crate::{
+    artifacts::deletions::{DeletionJob, DeletionScope, DeletionState},
     database::{StoreError, now_ms},
     projects::{
         favorites::FavoriteRow,
@@ -19,6 +20,7 @@ use crate::{
         triggers::{TriggerInput, TriggerKind, TriggerRow},
     },
     security::audit::{AuditEntry, AuditQuery},
+    security::tokens::PatRow,
     smtp_config::{SmtpConfigRow, SmtpTls},
 };
 
@@ -56,6 +58,133 @@ const PROJECT_COLUMNS: &str = "p.id, p.name, p.scm_type, p.scm_url, p.default_br
 impl ManagementStore {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
+    }
+
+    /// Resolve a non-expired personal access token and its active owner.
+    pub async fn find_valid_pat(
+        &self,
+        token_hash: &str,
+        now: i64,
+    ) -> Result<Option<crate::security::users::User>, StoreError> {
+        let row = sqlx::query("SELECT u.id, u.username, u.password_hash, u.is_admin, u.disabled, u.created_at, u.updated_at FROM personal_access_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = $1 AND (t.expires_at IS NULL OR t.expires_at > $2)")
+            .bind(token_hash).bind(now).fetch_optional(&self.pool).await?;
+        row.map(user)
+            .transpose()
+            .map(|user| user.filter(|u| !u.disabled))
+    }
+
+    /// Insert a personal access token row.
+    pub async fn insert_pat(
+        &self,
+        user_id: i64,
+        name: &str,
+        token_hash: &str,
+        expires_at: Option<i64>,
+        created_at: i64,
+    ) -> Result<PatRow, StoreError> {
+        let row = sqlx::query("INSERT INTO personal_access_tokens (user_id, name, token_hash, expires_at, created_at) VALUES ($1, $2, $3, $4, $5) RETURNING id, user_id, name, token_hash, expires_at, created_at")
+            .bind(user_id).bind(name).bind(token_hash).bind(expires_at).bind(created_at).fetch_one(&self.pool).await?;
+        Ok(PatRow {
+            id: row.try_get("id")?,
+            user_id: row.try_get("user_id")?,
+            name: row.try_get("name")?,
+            token_hash: row.try_get("token_hash")?,
+            expires_at: row.try_get("expires_at")?,
+            created_at: row.try_get("created_at")?,
+        })
+    }
+
+    /// List a user's personal access tokens without exposing their values.
+    pub async fn list_pats(&self, user_id: i64) -> Result<Vec<PatRow>, StoreError> {
+        let rows = sqlx::query("SELECT id, user_id, name, token_hash, expires_at, created_at FROM personal_access_tokens WHERE user_id = $1 ORDER BY created_at, id")
+            .bind(user_id).fetch_all(&self.pool).await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(PatRow {
+                    id: row.try_get("id")?,
+                    user_id: row.try_get("user_id")?,
+                    name: row.try_get("name")?,
+                    token_hash: row.try_get("token_hash")?,
+                    expires_at: row.try_get("expires_at")?,
+                    created_at: row.try_get("created_at")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Find and revoke a token owned by a user.
+    pub async fn revoke_pat(&self, user_id: i64, id: i64) -> Result<Option<PatRow>, StoreError> {
+        let row = sqlx::query("DELETE FROM personal_access_tokens WHERE id = $1 AND user_id = $2 RETURNING id, user_id, name, token_hash, expires_at, created_at")
+            .bind(id).bind(user_id).fetch_optional(&self.pool).await?;
+        row.map(|row| {
+            Ok(PatRow {
+                id: row.try_get("id")?,
+                user_id: row.try_get("user_id")?,
+                name: row.try_get("name")?,
+                token_hash: row.try_get("token_hash")?,
+                expires_at: row.try_get("expires_at")?,
+                created_at: row.try_get("created_at")?,
+            })
+        })
+        .transpose()
+    }
+
+    /// Freeze a project and enqueue its asynchronous deletion.
+    pub async fn enqueue_project_deletion(
+        &self,
+        project: &Project,
+        requested_by: &str,
+    ) -> Result<DeletionJob, StoreError> {
+        let now = now_ms();
+        let mut tx = self.pool.begin().await?;
+        let changed = sqlx::query("UPDATE projects SET lifecycle = 'deleting', updated_at = GREATEST(updated_at + 1, $1) WHERE id = $2 AND lifecycle = 'active'")
+            .bind(now).bind(project.id).execute(&mut *tx).await?.rows_affected();
+        if changed == 0 {
+            return Err(StoreError::Conflict(format!(
+                "项目 {} 正在删除",
+                project.name
+            )));
+        }
+        let row = sqlx::query("INSERT INTO project_deletions (project_id, project_name, state, attempts, created_at, updated_at) VALUES ($1, $2, 'queued', 0, $3, $3) RETURNING id")
+            .bind(project.id).bind(&project.name).bind(now).fetch_one(&mut *tx).await?;
+        let id: i64 = row.try_get("id")?;
+        self.audit(
+            now,
+            requested_by,
+            "project_deletion_requested",
+            Some(&project.name),
+            Some(&serde_json::json!({"deletion_id":id}).to_string()),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(DeletionJob {
+            id,
+            project_id: project.id,
+            project_name: project.name.clone(),
+            scope: DeletionScope::Project,
+            state: DeletionState::Queued,
+            pipeline_name: None,
+            build_number: None,
+            set_id: None,
+            attempts: 0,
+            last_error: None,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+
+    /// List queued or completed project deletion jobs.
+    pub async fn list_project_deletions(&self) -> Result<Vec<DeletionJob>, StoreError> {
+        let rows = sqlx::query("SELECT id, project_id, project_name, state, attempts, last_error, created_at, updated_at FROM project_deletions ORDER BY created_at DESC, id DESC").fetch_all(&self.pool).await?;
+        rows.into_iter().map(deletion_job).collect()
+    }
+
+    /// Requeue a failed project deletion.
+    pub async fn retry_project_deletion(&self, id: i64) -> Result<Option<DeletionJob>, StoreError> {
+        let now = now_ms();
+        sqlx::query("UPDATE project_deletions SET state = 'queued', last_error = NULL, updated_at = $1 WHERE id = $2 AND state = 'failed'").bind(now).bind(id).execute(&self.pool).await?;
+        let row = sqlx::query("SELECT id, project_id, project_name, state, attempts, last_error, created_at, updated_at FROM project_deletions WHERE id = $1").bind(id).fetch_optional(&self.pool).await?;
+        row.map(deletion_job).transpose()
     }
 
     pub async fn audit(
@@ -732,6 +861,34 @@ fn user(row: sqlx::postgres::PgRow) -> Result<crate::security::users::User, Stor
         password_hash: row.try_get("password_hash")?,
         is_admin: row.try_get("is_admin")?,
         disabled: row.try_get("disabled")?,
+        created_at: row.try_get("created_at")?,
+        updated_at: row.try_get("updated_at")?,
+    })
+}
+
+fn deletion_job(row: sqlx::postgres::PgRow) -> Result<DeletionJob, StoreError> {
+    let state = match row.try_get::<String, _>("state")?.as_str() {
+        "queued" => DeletionState::Queued,
+        "running" => DeletionState::Running,
+        "failed" => DeletionState::Failed,
+        "completed" => DeletionState::Completed,
+        value => {
+            return Err(StoreError::InvalidStoredValue(format!(
+                "deletion state: {value}"
+            )));
+        }
+    };
+    Ok(DeletionJob {
+        id: row.try_get("id")?,
+        project_id: row.try_get("project_id")?,
+        project_name: row.try_get("project_name")?,
+        scope: DeletionScope::Project,
+        state,
+        pipeline_name: None,
+        build_number: None,
+        set_id: None,
+        attempts: row.try_get("attempts")?,
+        last_error: row.try_get("last_error")?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
     })

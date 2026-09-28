@@ -760,15 +760,27 @@ async fn authenticated(
     runtime: &Runtime,
     headers: &HeaderMap,
 ) -> Result<(String, sisyphus_storage::security::users::User), ApiError> {
-    let session = crate::api::auth::cookie_value(headers, SESSION_COOKIE_NAME)
-        .ok_or_else(ApiError::unauthorized)?;
-    let hash = session_id_hash(&session);
     let store = runtime
         .postgres
         .read()
         .await
         .clone()
         .ok_or_else(ApiError::unauthorized)?;
+    if let Some(token) = crate::api::auth::bearer_token(headers) {
+        if crate::auth::token_family(&token) != Some(crate::auth::TokenFamily::Pat) {
+            return Err(ApiError::unauthorized());
+        }
+        let user = store
+            .management()
+            .find_valid_pat(&crate::auth::token_hash(&token), now_ms())
+            .await
+            .map_err(ApiError::from)?
+            .ok_or_else(ApiError::unauthorized)?;
+        return Ok((String::new(), user));
+    }
+    let session = crate::api::auth::cookie_value(headers, SESSION_COOKIE_NAME)
+        .ok_or_else(ApiError::unauthorized)?;
+    let hash = session_id_hash(&session);
     let user = store
         .session_user(&hash)
         .await
@@ -785,10 +797,13 @@ async fn me(State(runtime): State<Runtime>, headers: HeaderMap) -> Result<Json<V
 }
 
 async fn logout(State(runtime): State<Runtime>, headers: HeaderMap) -> Result<Response, ApiError> {
-    if !csrf::setup_write_allowed(&headers) {
+    if !csrf::cookie_write_allowed(&headers) {
         return Err(ApiError::csrf_rejected());
     }
     let (hash, _) = authenticated(&runtime, &headers).await?;
+    if crate::api::auth::bearer_token(&headers).is_some() {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
     let store = runtime
         .postgres
         .read()

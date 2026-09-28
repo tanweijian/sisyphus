@@ -84,6 +84,11 @@ fn verdict(method: &Method, headers: &HeaderMap) -> Verdict {
     }
 }
 
+/// Apply the regular authenticated cookie rule to a write handler.
+pub(crate) fn cookie_write_allowed(headers: &HeaderMap) -> bool {
+    verdict(&Method::PUT, headers) == Verdict::Pass
+}
+
 /// Setup writes always use a browser cookie and require a same-origin signal,
 /// including token exchange before that cookie exists.
 pub(crate) fn setup_write_allowed(headers: &HeaderMap) -> bool {

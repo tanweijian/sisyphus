@@ -7,7 +7,7 @@ use axum::{
     body::Bytes,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    routing::{get, put},
+    routing::{delete, get, post, put},
 };
 use serde_json::{Value, json};
 use sisyphus_model::{
@@ -15,6 +15,7 @@ use sisyphus_model::{
     role::{Permission, Role},
 };
 use sisyphus_storage::{
+    artifacts::deletions::DeletionJob,
     postgres::management::ManagementStore,
     projects::{
         repository::{NewProject, Project, UpdateProject},
@@ -48,12 +49,27 @@ use crate::{
 
 pub(super) fn router() -> Router<Runtime> {
     Router::new()
+        .route("/auth/tokens", get(list_tokens).post(create_token))
+        .route("/auth/tokens/{id}", delete(revoke_token))
         .route("/projects", get(list_projects).post(create_project))
         .route("/users", get(list_users).post(create_user))
         .route("/users/directory", get(user_directory))
         .route("/users/{name}", axum::routing::patch(patch_user))
         .route("/users/{name}/password", put(reset_user_password))
-        .route("/projects/{name}", get(get_project).patch(update_project))
+        .route("/projects/scm-probe", post(scm_probe))
+        .route("/projects/scm-branches", post(scm_branches))
+        .route("/projects/{name}/test-connection", post(test_connection))
+        .route("/project-deletions", get(list_project_deletions))
+        .route(
+            "/project-deletions/{id}/retry",
+            post(retry_project_deletion),
+        )
+        .route(
+            "/projects/{name}",
+            get(get_project)
+                .patch(update_project)
+                .delete(delete_project),
+        )
         .route("/pipelines", get(list_pipelines))
         .route(
             "/projects/{name}/pipelines/{pipeline}",
@@ -101,7 +117,7 @@ async fn context(
 }
 
 fn require_write(headers: &HeaderMap) -> Result<(), ApiError> {
-    if csrf::setup_write_allowed(headers) {
+    if csrf::cookie_write_allowed(headers) {
         Ok(())
     } else {
         Err(ApiError::csrf_rejected())
@@ -114,6 +130,90 @@ fn require_global_admin(user: &User) -> Result<(), ApiError> {
     } else {
         Err(ApiError::forbidden("仅全局管理员可执行此操作"))
     }
+}
+
+async fn list_tokens(
+    State(runtime): State<Runtime>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<crate::api::tokens::TokenResponse>>, ApiError> {
+    let (user, store) = context(&runtime, &headers).await?;
+    Ok(Json(
+        store
+            .list_pats(user.id)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+    ))
+}
+
+async fn create_token(
+    State(runtime): State<Runtime>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<(StatusCode, Json<crate::api::tokens::CreatedTokenResponse>), ApiError> {
+    let (user, store) = context(&runtime, &headers).await?;
+    require_write(&headers)?;
+    let req: crate::api::tokens::CreateTokenRequest = parse_body(&body)?;
+    let now = now_ms();
+    if req.name.trim().is_empty() || req.expires_at.is_some_and(|at| at <= now) {
+        return Err(ApiError::validation("令牌输入校验失败", vec![]));
+    }
+    let token = crate::auth::generate_token(crate::auth::TokenFamily::Pat);
+    let row = store
+        .insert_pat(
+            user.id,
+            req.name.trim(),
+            &crate::auth::token_hash(&token),
+            req.expires_at,
+            now,
+        )
+        .await?;
+    store
+        .audit(
+            now,
+            &user.username,
+            "pat_created",
+            None,
+            Some(&json!({"name": row.name}).to_string()),
+        )
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(crate::api::tokens::CreatedTokenResponse {
+            token,
+            id: row.id,
+            name: row.name,
+            expires_at: row.expires_at,
+            created_at: row.created_at,
+        }),
+    ))
+}
+
+async fn revoke_token(
+    State(runtime): State<Runtime>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let (user, store) = context(&runtime, &headers).await?;
+    require_write(&headers)?;
+    let id = id
+        .parse::<i64>()
+        .map_err(|_| ApiError::resource_not_found("令牌不存在"))?;
+    let row = store
+        .revoke_pat(user.id, id)
+        .await?
+        .ok_or_else(|| ApiError::resource_not_found("令牌不存在"))?;
+    store
+        .audit(
+            now_ms(),
+            &user.username,
+            "pat_revoked",
+            None,
+            Some(&json!({"name": row.name}).to_string()),
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn list_users(
@@ -396,6 +496,50 @@ async fn update_project(
         )
         .await?;
     Ok(Json(updated.into()))
+}
+
+async fn delete_project(
+    State(runtime): State<Runtime>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Result<(StatusCode, Json<DeletionJob>), ApiError> {
+    let (user, store) = context(&runtime, &headers).await?;
+    require_global_admin(&user)?;
+    require_write(&headers)?;
+    let project = store
+        .get_project_by_name(&name)
+        .await?
+        .ok_or_else(|| ApiError::resource_not_found(format!("项目 {name} 不存在")))?;
+    let job = store
+        .enqueue_project_deletion(&project, &user.username)
+        .await?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+async fn list_project_deletions(
+    State(runtime): State<Runtime>,
+    headers: HeaderMap,
+) -> Result<Json<crate::api::deletions::DeletionJobsResponse>, ApiError> {
+    let (user, store) = context(&runtime, &headers).await?;
+    require_global_admin(&user)?;
+    Ok(Json(crate::api::deletions::DeletionJobsResponse {
+        items: store.list_project_deletions().await?,
+    }))
+}
+
+async fn retry_project_deletion(
+    State(runtime): State<Runtime>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<(StatusCode, Json<DeletionJob>), ApiError> {
+    let (user, store) = context(&runtime, &headers).await?;
+    require_global_admin(&user)?;
+    require_write(&headers)?;
+    let job = store
+        .retry_project_deletion(id)
+        .await?
+        .ok_or_else(|| ApiError::resource_not_found("项目删除任务不存在"))?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
 async fn list_pipelines(
@@ -732,6 +876,139 @@ async fn put_scm_credential(
         )
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn scm_probe(
+    State(_runtime): State<Runtime>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<crate::api::scm::ScmProbeResponse>, ApiError> {
+    let (user, _) = context(&_runtime, &headers).await?;
+    require_global_admin(&user)?;
+    require_write(&headers)?;
+    let req: crate::api::scm::ScmProbeRequest = parse_body(&body)?;
+    if req.scm_type != crate::api::projects::ScmTypeDto::None {
+        validate_scm_url(&req.scm_url)?;
+    }
+    let cred = scm_cred(req.username.as_deref(), req.password.as_deref());
+    let head = match req.scm_type.into() {
+        sisyphus_storage::projects::repository::ScmType::Git => crate::scm::git_ls_remote_head(
+            &req.scm_url,
+            cred.as_ref(),
+            &crate::scm::ScmBins::default(),
+        )
+        .await
+        .map(|(sha, _)| sha)
+        .map_err(scm_probe_error)?,
+        sisyphus_storage::projects::repository::ScmType::Svn => crate::scm::svn_info_revision(
+            &req.scm_url,
+            cred.as_ref(),
+            &crate::scm::ScmBins::default(),
+        )
+        .await
+        .map_err(scm_probe_error)?,
+        sisyphus_storage::projects::repository::ScmType::None => None,
+    };
+    Ok(Json(crate::api::scm::ScmProbeResponse { head }))
+}
+
+async fn scm_branches(
+    State(runtime): State<Runtime>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<crate::api::scm::ScmBranchesResponse>, ApiError> {
+    let (user, _) = context(&runtime, &headers).await?;
+    require_global_admin(&user)?;
+    require_write(&headers)?;
+    let req: crate::api::scm::ScmBranchesRequest = parse_body(&body)?;
+    validate_scm_url(&req.scm_url)?;
+    let cred = scm_cred(req.username.as_deref(), req.password.as_deref());
+    let (heads, default_branch) = crate::scm::git_ls_remote_branches(
+        &req.scm_url,
+        cred.as_ref(),
+        &crate::scm::ScmBins::default(),
+    )
+    .await
+    .map_err(scm_probe_error)?;
+    Ok(Json(crate::api::scm::ScmBranchesResponse {
+        branches: heads
+            .into_iter()
+            .map(|(name, head)| crate::api::scm::ScmBranch { name, head })
+            .collect(),
+        default_branch,
+    }))
+}
+
+async fn test_connection(
+    State(runtime): State<Runtime>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Result<Json<crate::api::scm::ScmProbeResponse>, ApiError> {
+    let (user, store) = context(&runtime, &headers).await?;
+    let project = project_access(&store, &user, &name, Permission::Manage).await?;
+    require_write(&headers)?;
+    if project.scm_type == sisyphus_storage::projects::repository::ScmType::None {
+        return Ok(Json(crate::api::scm::ScmProbeResponse { head: None }));
+    }
+    let row = store.get_scm_credential(project.id).await?;
+    let key = ensure_master_key(&runtime.config.master_key_path)
+        .map_err(|e| ApiError::internal("master key", &e))?;
+    let cred = crate::scm::resolve_plain_cred(row, &key)
+        .map_err(|e| ApiError::internal("scm credential decrypt", &e))?;
+    let head = match project.scm_type {
+        sisyphus_storage::projects::repository::ScmType::Git => crate::scm::git_ls_remote_head(
+            &project.scm_url,
+            cred.as_ref(),
+            &crate::scm::ScmBins::default(),
+        )
+        .await
+        .map(|(sha, _)| sha)
+        .map_err(scm_probe_error)?,
+        sisyphus_storage::projects::repository::ScmType::Svn => crate::scm::svn_info_revision(
+            &project.scm_url,
+            cred.as_ref(),
+            &crate::scm::ScmBins::default(),
+        )
+        .await
+        .map_err(scm_probe_error)?,
+        sisyphus_storage::projects::repository::ScmType::None => None,
+    };
+    Ok(Json(crate::api::scm::ScmProbeResponse { head }))
+}
+
+fn scm_cred(username: Option<&str>, password: Option<&str>) -> Option<crate::scm::PlainScmCred> {
+    match (username.unwrap_or_default(), password.unwrap_or_default()) {
+        ("", "") => None,
+        (username, password) => Some(crate::scm::PlainScmCred::new(
+            username.to_owned(),
+            password.to_owned(),
+        )),
+    }
+}
+
+fn validate_scm_url(url: &str) -> Result<(), ApiError> {
+    if url.trim().is_empty() {
+        return Err(ApiError::validation(
+            "SCM 探测输入校验失败",
+            vec![crate::api::error::ValidationIssue {
+                path: "scm_url".into(),
+                message: "仓库 URL 不能为空".into(),
+            }],
+        ));
+    }
+    Ok(())
+}
+
+fn scm_probe_error(error: crate::scm::ProbeError) -> ApiError {
+    match error {
+        crate::scm::ProbeError::MissingBinary(message) => ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SCM_BINARY_MISSING",
+            message,
+            None,
+        ),
+        other => ApiError::validation(other.message(), vec![]),
+    }
 }
 
 fn smtp_response(row: sisyphus_storage::smtp_config::SmtpConfigRow) -> SmtpConfigResponse {
