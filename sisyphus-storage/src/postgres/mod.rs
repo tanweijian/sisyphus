@@ -9,6 +9,8 @@ use sqlx::{
 
 use crate::{database::now_ms, security::users::User};
 
+pub mod management;
+
 /// PostgreSQL connection fields. The adapter never renders credentials.
 #[derive(Clone)]
 pub struct Connection {
@@ -78,6 +80,13 @@ impl std::error::Error for PgError {}
 #[derive(Clone, Debug)]
 pub struct PgStore {
     pool: PgPool,
+}
+
+impl PgStore {
+    /// Project and administration repositories backed by this installation.
+    pub fn management(&self) -> management::ManagementStore {
+        management::ManagementStore::new(self.pool.clone())
+    }
 }
 
 /// Holds the database advisory lock for the lifetime of one Server process.

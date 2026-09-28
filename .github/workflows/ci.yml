@@ -57,7 +57,7 @@ jobs:
           psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE sisyphus_app LOGIN PASSWORD 'test-app' NOSUPERUSER;"
           psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE sisyphus_test OWNER sisyphus_app;"
 
-      - name: PostgreSQL Setup and authentication contract
+      - name: PostgreSQL Setup and management contract
         env:
           SISYPHUS_TEST_POSTGRES_HOST: 127.0.0.1
           SISYPHUS_TEST_POSTGRES_PORT: 5432

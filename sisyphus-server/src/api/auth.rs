@@ -1224,7 +1224,7 @@ pub(crate) fn validate_new_account(username: &str, password: &str) -> Result<(),
 
 /// 单个新密码的校验（自助改密 / 代办重置：只验要写入的那个密码，字段
 /// 路径由调用侧给——两处请求体字段名不同）。
-pub(super) fn validate_new_password(path: &str, password: &str) -> Result<(), ApiError> {
+pub(crate) fn validate_new_password(path: &str, password: &str) -> Result<(), ApiError> {
     match password_issue(path, password) {
         Some(issue) => Err(ApiError::validation("密码输入校验失败", vec![issue])),
         None => Ok(()),

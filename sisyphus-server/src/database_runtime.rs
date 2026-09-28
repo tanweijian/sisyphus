@@ -1,7 +1,6 @@
-//! Setup-only and PostgreSQL authentication runtime.
+//! Setup-only and PostgreSQL management runtime.
 //!
-//! The full business service is assembled only for SQLite until the remaining
-//! PostgreSQL repository tickets are implemented. An unselected installation
+//! Execution and object metadata follow in #173-#174. An unselected installation
 //! never opens a SQLite database merely to present Setup.
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
@@ -36,6 +35,8 @@ use crate::{
     setup_access::{COOKIE_NAME as SETUP_COOKIE_NAME, SetupAccess, TTL_SECS, VerifyResult},
     store::now_ms,
 };
+
+mod management_api;
 
 const INSTALLATION_ID_FILE: &str = "installation.id";
 const INSTALLATION_COMPLETE_FILE: &str = "installation.complete";
@@ -144,8 +145,7 @@ fn pg_api_error(error: PgError) -> ApiError {
     }
 }
 
-/// Run the setup-facing service before selection and the PostgreSQL auth surface
-/// after selection. Business routes are connected by later backend tickets.
+/// Run Setup before selection, then PostgreSQL authentication and management.
 pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let addr: SocketAddr = config.rest_addr.parse()?;
     let web_dir = config.data_dir.join(WEB_DIR);
@@ -185,6 +185,7 @@ fn router(runtime: Runtime, web_dir: PathBuf) -> Router {
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
         .route("/auth/me", get(me))
+        .merge(management_api::router())
         .fallback(|| async { ApiError::not_found() });
     Router::new()
         .nest("/api/v1", v1)
@@ -809,6 +810,62 @@ async fn logout(State(runtime): State<Runtime>, headers: HeaderMap) -> Result<Re
 mod tests {
     use super::*;
 
+    fn sample_pipeline() -> sisyphus_model::pipeline::Pipeline {
+        use sisyphus_model::pipeline::{Job, Pipeline, Shell, Stage, Step};
+        Pipeline {
+            name: "build".into(),
+            parameters: vec![],
+            env: vec![],
+            notification: None,
+            stages: vec![Stage {
+                name: "build".into(),
+                when: None,
+                jobs: vec![Job {
+                    name: "compile".into(),
+                    exec_env: None,
+                    labels: vec![],
+                    when: None,
+                    env: vec![],
+                    allow_failure: false,
+                    retry_count: 0,
+                    timeout_minutes: 0,
+                    artifact_uploads: vec![],
+                    artifact_downloads: vec![],
+                    caches: vec![],
+                    secrets: vec![],
+                    steps: vec![Step::Shell {
+                        command: "echo ok".into(),
+                        shell: Some(Shell::Bash),
+                        when: None,
+                    }],
+                }],
+            }],
+            revision: None,
+        }
+    }
+
+    async fn management_request(
+        runtime: &Runtime,
+        headers: &HeaderMap,
+        method: axum::http::Method,
+        path: &str,
+        body: &str,
+    ) -> Response {
+        use tower::ServiceExt;
+        let mut request = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(body.to_owned()))
+            .expect("management request");
+        request.headers_mut().extend(headers.clone());
+        management_api::router()
+            .with_state(runtime.clone())
+            .oneshot(request)
+            .await
+            .expect("management response")
+    }
+
     fn authorized_headers(runtime: &Runtime) -> HeaderMap {
         let access = runtime.setup_access.as_ref().expect("setup access");
         let token = access.take_startup_token().expect("setup token");
@@ -990,6 +1047,143 @@ mod tests {
                 .0["username"],
             "owner"
         );
+        let response = management_request(
+            &restarted,
+            &session_headers,
+            axum::http::Method::POST,
+            "/users",
+            r#"{"username":"builder","password":"builder-password"}"#,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let response = management_request(
+            &restarted,
+            &session_headers,
+            axum::http::Method::POST,
+            "/projects",
+            r#"{"name":"sample","scm_type":"none","scm_url":""}"#,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let response = management_request(
+            &restarted,
+            &session_headers,
+            axum::http::Method::PUT,
+            "/projects/sample/members",
+            r#"[{"username":"builder","role":"viewer"}]"#,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let definition = serde_json::to_string(&sample_pipeline()).unwrap();
+        let response = management_request(
+            &restarted,
+            &session_headers,
+            axum::http::Method::PUT,
+            "/projects/sample/pipelines/build",
+            &definition,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = management_request(
+            &restarted,
+            &session_headers,
+            axum::http::Method::PUT,
+            "/user/pipeline-favorites/sample/build",
+            "",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let response = management_request(
+            &restarted,
+            &session_headers,
+            axum::http::Method::POST,
+            "/projects/sample/pipelines/build/triggers",
+            r#"{"kind":"cron","cron":{"expr":"0 * * * *"}}"#,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let response = management_request(&restarted, &session_headers, axum::http::Method::PUT,
+            "/config/smtp", r#"{"host":"mail.example","port":587,"tls":"starttls","from_address":"ci@example.com","password":"smtp-secret"}"#).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = management_request(
+            &restarted,
+            &session_headers,
+            axum::http::Method::PUT,
+            "/projects/sample/secrets/TOKEN",
+            r#"{"value":"private-value"}"#,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let response = management_request(
+            &restarted,
+            &session_headers,
+            axum::http::Method::GET,
+            "/projects/sample/secrets",
+            "",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 100_000)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!([{"name":"TOKEN"}])
+        );
+        let viewer_login = login(
+            State(restarted.clone()),
+            ConnectInfo("127.0.0.1:12346".parse().unwrap()),
+            Bytes::from_static(br#"{"username":"builder","password":"builder-password"}"#),
+        )
+        .await
+        .expect("viewer login");
+        let viewer_cookie = viewer_login.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let mut viewer_headers = session_headers.clone();
+        viewer_headers.insert(header::COOKIE, viewer_cookie.parse().unwrap());
+        let response = management_request(
+            &restarted,
+            &viewer_headers,
+            axum::http::Method::GET,
+            "/projects/sample",
+            "",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = management_request(
+            &restarted,
+            &viewer_headers,
+            axum::http::Method::GET,
+            "/projects/sample/secrets",
+            "",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        // Fresh connection and migration run retain project, membership and secret metadata.
+        let config =
+            Config::load(dir.path().to_path_buf(), Default::default(), env.clone()).unwrap();
+        let second_reopen = Runtime::new(config).await.expect("management restart");
+        let response = management_request(
+            &second_reopen,
+            &session_headers,
+            axum::http::Method::GET,
+            "/projects",
+            "",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 100_000)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap()[0]["name"],
+            "sample"
+        );
+        drop(second_reopen);
         let store = restarted.postgres.read().await.clone().unwrap();
         let lock = store.acquire_instance_lock().await.unwrap();
         assert!(store.acquire_instance_lock().await.is_err());

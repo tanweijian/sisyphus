@@ -406,7 +406,7 @@ pub async fn remove(
 }
 
 /// 创建项目的字段校验（轻量输入面；pipeline 定义的重校验在 model 单一事实源）。
-fn validate_create(req: &CreateProjectRequest) -> Vec<ValidationIssue> {
+pub(crate) fn validate_create(req: &CreateProjectRequest) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
     if req.name.trim().is_empty() {
         issues.push(ValidationIssue {
@@ -430,7 +430,10 @@ fn validate_create(req: &CreateProjectRequest) -> Vec<ValidationIssue> {
 }
 
 /// 编辑项目的字段校验，与前端编辑契约保持一致。
-fn validate_update(project: &Project, req: &UpdateProjectRequest) -> Vec<ValidationIssue> {
+pub(crate) fn validate_update(
+    project: &Project,
+    req: &UpdateProjectRequest,
+) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
     if let Some(url) = req.scm_url.as_deref() {
         let trimmed = url.trim();

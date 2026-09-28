@@ -116,7 +116,7 @@ pub async fn list(
 
 /// 过滤条件解析：时间/用户/项目原样透传；事件类型经 [`AuditEvent::parse`]
 /// 校验（未知值 422——过滤值域与契约同源，不静默放宽）。空条件即全量。
-fn parse_filter(params: &AuditParams) -> Result<AuditQuery, ApiError> {
+pub(crate) fn parse_filter(params: &AuditParams) -> Result<AuditQuery, ApiError> {
     let event = match &params.event {
         Some(raw) => match AuditEvent::parse(raw) {
             Some(_) => Some(raw.clone()),
@@ -152,7 +152,7 @@ fn parse_filter(params: &AuditParams) -> Result<AuditQuery, ApiError> {
 }
 
 /// 分页解析：limit 默认 50、1..=200；offset 默认 0、非负。非法即 422。
-fn parse_paging(params: &AuditParams) -> Result<(i64, i64), ApiError> {
+pub(crate) fn parse_paging(params: &AuditParams) -> Result<(i64, i64), ApiError> {
     let mut issues = Vec::new();
     let limit = params.limit.unwrap_or(50);
     if !(1..=AUDIT_PAGE_MAX).contains(&limit) {

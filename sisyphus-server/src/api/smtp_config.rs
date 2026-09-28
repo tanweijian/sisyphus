@@ -209,7 +209,7 @@ pub async fn put(
 
 /// 输入校验：host/from 非空、port 合法区间。`tls` 经 serde 枚举反序列化已校验
 /// （非法值由 `parse_body` 落 422）。
-fn validate(req: &SmtpConfigRequest) -> Result<(), ApiError> {
+pub(crate) fn validate(req: &SmtpConfigRequest) -> Result<(), ApiError> {
     let mut issues = Vec::new();
     if req.host.trim().is_empty() {
         issues.push(ValidationIssue {
