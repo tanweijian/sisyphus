@@ -285,7 +285,7 @@ impl ExecutionStore {
             .collect()
     }
 
-    /// Artifact metadata is added in #174; a job with no downloads is ready.
+    /// Resolve declared downloads against successful source attempts and published metadata.
     pub async fn artifact_dependency_state(
         &self,
         job: &JobRow,
@@ -297,12 +297,47 @@ impl ExecutionStore {
             .and_then(|value| value.get("artifact_downloads").cloned())
             .and_then(|value| value.as_array().cloned())
             .unwrap_or_default();
-        if downloads.is_empty() {
-            Ok(DependencyState::Ready)
-        } else {
-            Ok(DependencyState::Failed(
-                "PostgreSQL 产物元数据尚未接通".into(),
-            ))
+        for download in downloads {
+            let (Some(source_name), Some(name)) = (
+                download.get("job").and_then(|value| value.as_str()),
+                download.get("name").and_then(|value| value.as_str()),
+            ) else {
+                continue;
+            };
+            let sources: Vec<(i64, i32, String)> = sqlx::query_as(
+                "SELECT id,attempt,status FROM jobs WHERE build_id=$1 AND name=$2 ORDER BY attempt DESC")
+                .bind(job.build_id).bind(source_name).fetch_all(&self.pool).await?;
+            if sources.is_empty() {
+                return Ok(DependencyState::Failed(format!(
+                    "来源任务 {source_name} 不存在"
+                )));
+            }
+            let mut pending = false;
+            let mut ready = false;
+            for (source_id, attempt, status) in sources {
+                let exists: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM artifacts WHERE build_id=$1 AND job_id=$2 AND attempt=$3 AND name=$4 AND state='ready')
+                        OR EXISTS(SELECT 1 FROM artifact_sets WHERE build_id=$1 AND job_id=$2 AND attempt=$3 AND name=$4 AND state='ready')")
+                    .bind(job.build_id).bind(source_id).bind(attempt).bind(name)
+                    .fetch_one(&self.pool).await?;
+                if status == "succeeded" && exists {
+                    ready = true;
+                    break;
+                }
+                if matches!(status.as_str(), "queued" | "running" | "unknown") {
+                    pending = true;
+                }
+            }
+            if !ready {
+                return Ok(if pending {
+                    DependencyState::Pending
+                } else {
+                    DependencyState::Failed(format!(
+                        "依赖产物尚未 ready：任务 {source_name} 的产物 {name}"
+                    ))
+                });
+            }
         }
+        Ok(DependencyState::Ready)
     }
 }

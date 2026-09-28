@@ -16,6 +16,7 @@ use axum::{
 use serde_json::{Value, json};
 use sisyphus_storage::{
     bundle::StoreBundle,
+    object_store::{S3BackendIdentity, S3Client},
     postgres::{Connection, InstanceLock, PgError, PgStore},
 };
 
@@ -39,6 +40,7 @@ use crate::{
 mod execution_api;
 mod execution_grpc;
 mod management_api;
+mod object_api;
 mod postgres_engine;
 mod postgres_trigger;
 
@@ -54,6 +56,7 @@ struct Runtime {
     completion: Arc<tokio::sync::Mutex<()>>,
     login_limiter: LoginRateLimiter,
     sessions: execution_grpc::PgSessions,
+    s3: Option<Arc<S3Client>>,
 }
 
 impl Runtime {
@@ -85,6 +88,21 @@ impl Runtime {
         if postgres.is_some() && !setup_needed && !complete_path.is_file() {
             write_identity(&complete_path, "complete").map_err(PgError::Io)?;
         }
+        let s3 = if let (Some(store), Some(configured)) = (&postgres, &config.s3) {
+            let client = S3Client::new(configured).map_err(|e| PgError::Query(e.to_string()))?;
+            client
+                .head_bucket()
+                .await
+                .map_err(|e| PgError::Query(e.to_string()))?;
+            store
+                .s3_identity()
+                .ensure_compatible(&S3BackendIdentity::from_config(configured))
+                .await
+                .map_err(|e| PgError::Query(e.to_string()))?;
+            Some(Arc::new(client))
+        } else {
+            None
+        };
         Ok(Self {
             config: Arc::new(config),
             postgres: Arc::new(tokio::sync::RwLock::new(postgres)),
@@ -93,6 +111,7 @@ impl Runtime {
             completion: Arc::new(tokio::sync::Mutex::new(())),
             login_limiter: LoginRateLimiter::new(),
             sessions: execution_grpc::PgSessions::default(),
+            s3,
         })
     }
 
@@ -181,6 +200,33 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
         sessions.clone(),
     ));
     tokio::spawn(postgres_trigger::run(runtime.clone()));
+    tokio::spawn(object_api::maintenance::run(runtime.clone()));
+    let retention_runtime = runtime.clone();
+    tokio::spawn(async move {
+        let mut ticker =
+            tokio::time::interval(sisyphus_storage::postgres::cleanup::CLEANUP_INTERVAL);
+        loop {
+            ticker.tick().await;
+            let Ok(store) = object_api::store(&retention_runtime).await else {
+                continue;
+            };
+            if store.setup_needed().await.unwrap_or(true) {
+                continue;
+            }
+            if let Err(error) = sisyphus_storage::postgres::cleanup::sweep_with_log_retention(
+                store.pool_for_maintenance(),
+                &retention_runtime.config.data_dir.join("artifacts"),
+                now_ms(),
+                retention_runtime.config.retention_days,
+                retention_runtime.config.log_retention_days,
+                retention_runtime.s3.as_deref(),
+            )
+            .await
+            {
+                tracing::warn!(%error, "PostgreSQL 保留清理失败");
+            }
+        }
+    });
     let rest = axum::serve(
         listener,
         router(runtime.clone(), web_dir).into_make_service_with_connect_info::<SocketAddr>(),
@@ -207,6 +253,7 @@ fn router(runtime: Runtime, web_dir: PathBuf) -> Router {
         .route("/auth/me", get(me))
         .merge(management_api::router())
         .merge(execution_api::router())
+        .merge(object_api::router())
         .fallback(|| async { ApiError::not_found() });
     Router::new()
         .nest("/api/v1", v1)
@@ -1316,6 +1363,16 @@ mod tests {
         );
         let mut pipeline = sample_pipeline();
         pipeline.stages[0].jobs[0].retry_count = 1;
+        pipeline.stages[0].jobs[0].artifact_uploads = vec![
+            sisyphus_model::pipeline::ArtifactUpload {
+                name: "result".into(),
+                path: "result".into(),
+            },
+            sisyphus_model::pipeline::ArtifactUpload {
+                name: "directory".into(),
+                path: "directory".into(),
+            },
+        ];
         assert_eq!(
             management_request(
                 &runtime,
@@ -1490,6 +1547,227 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(build.status, BuildStatus::Succeeded);
+
+        // #174: drive the PostgreSQL object routes through the real router.
+        let agent_request = |method, path: &str, body: &str| {
+            axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(body.to_owned()))
+                .unwrap()
+        };
+        let objects = object_api::router().with_state(runtime.clone());
+        let upload = objects
+            .clone()
+            .oneshot(agent_request(
+                axum::http::Method::POST,
+                &format!("/agent/artifacts/{job_id}/result"),
+                "postgres artifact",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(upload.status(), StatusCode::CREATED);
+        let concurrent = (0..8).map(|_| {
+            let objects = objects.clone();
+            let request = agent_request(
+                axum::http::Method::POST,
+                &format!("/agent/artifacts/{job_id}/result"),
+                "postgres artifact",
+            );
+            async move { objects.oneshot(request).await.unwrap().status() }
+        });
+        let statuses = tokio::time::timeout(
+            Duration::from_secs(10),
+            futures::future::join_all(concurrent),
+        )
+        .await
+        .expect("concurrent publication must not exhaust the pool");
+        assert!(statuses.iter().all(|status| *status == StatusCode::CREATED));
+        let download = objects
+            .clone()
+            .oneshot(api(
+                axum::http::Method::GET,
+                "/projects/sample/pipelines/build/builds/1/artifacts/result",
+                "",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(download.status(), StatusCode::OK);
+        assert_eq!(
+            axum::body::to_bytes(download.into_body(), 100_000)
+                .await
+                .unwrap()
+                .as_ref(),
+            b"postgres artifact"
+        );
+        let denied = objects
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/projects/sample/pipelines/build/builds/1/artifacts/result")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+
+        let created_set = objects.clone().oneshot(agent_request(axum::http::Method::POST,
+            &format!("/agent/artifacts/{job_id}/sets"),
+            r#"{"name":"directory","entries":[{"path":"empty","kind":"directory","size":0,"sha256":"","executable":false}]}"#)).await.unwrap();
+        assert_eq!(created_set.status(), StatusCode::OK);
+        let created_set: Value = serde_json::from_slice(
+            &axum::body::to_bytes(created_set.into_body(), 100_000)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let set_id = created_set["set"]["id"].as_i64().unwrap();
+        let published = objects
+            .clone()
+            .oneshot(agent_request(
+                axum::http::Method::POST,
+                &format!("/agent/artifacts/{job_id}/sets/{set_id}/publish"),
+                "",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(published.status(), StatusCode::CREATED);
+        assert_eq!(
+            store
+                .artifacts(30)
+                .set(set_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            sisyphus_storage::postgres::artifacts::ArtifactSetState::Ready
+        );
+
+        use sisyphus_storage::logs::{LogStore, LogStream, LogStreamEvent};
+        let loc = sisyphus_storage::logs::location(build.id, job_id, 1);
+        let events = vec![LogStreamEvent::Output {
+            seq: 0,
+            stream: LogStream::Stdout,
+            text: "postgres log\n".into(),
+        }];
+        let chunk = sisyphus_storage::logs::encode_chunk(&events);
+        store
+            .log_chunks()
+            .append(loc, vec![chunk.clone(), chunk])
+            .await
+            .unwrap();
+        assert_eq!(
+            store.log_chunks().read_from(loc, 0).await.unwrap().len(),
+            1,
+            "replay is idempotent"
+        );
+        let logs = objects
+            .clone()
+            .oneshot(api(
+                axum::http::Method::GET,
+                &format!(
+                    "/projects/sample/pipelines/build/builds/1/jobs/{}/attempts/1/logs",
+                    pipeline.stages[0].jobs[0].name
+                ),
+                "",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(logs.status(), StatusCode::OK);
+        assert_eq!(
+            axum::body::to_bytes(logs.into_body(), 100_000)
+                .await
+                .unwrap()
+                .as_ref(),
+            b"postgres log\n"
+        );
+
+        use sha2::Digest;
+        let sha256 = format!("{:x}", sha2::Sha256::digest(b"SYLOGA01"));
+        let index = sisyphus_storage::postgres::logs::log_archives::ArchiveIndex {
+            execution_finished_at_ms: Some(now_ms()),
+            job_id: job_id.to_string(),
+            attempt: 1,
+            first_seq: None,
+            last_seq: None,
+            raw_bytes: 0,
+            compressed_bytes: 8,
+            sha256: sha256.clone(),
+            frames: vec![],
+        };
+        let mut archive_request = agent_request(
+            axum::http::Method::POST,
+            &format!("/agent/log-archives/{job_id}/1?size=8&sha256={sha256}"),
+            "SYLOGA01",
+        );
+        archive_request.headers_mut().insert(
+            "x-sisyphus-archive-index",
+            serde_json::to_string(&index).unwrap().parse().unwrap(),
+        );
+        assert_eq!(
+            objects
+                .clone()
+                .oneshot(archive_request)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let archives = store.log_archives(&runtime.config.data_dir);
+        assert_eq!(archives.load_index(job_id, 1).await.unwrap(), Some(index));
+        assert_eq!(
+            archives.status(job_id, 1).await.unwrap().unwrap().state,
+            "ready"
+        );
+
+        let report = store
+            .check_consistency(&runtime.config.data_dir.join("artifacts"), None, true)
+            .await
+            .unwrap();
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+        let deletions = store.deletions();
+        let queued_deletion = deletions
+            .enqueue_set(project.id, build.id, set_id, "owner")
+            .await
+            .unwrap();
+        let retry = deletions
+            .enqueue_set(project.id, build.id, set_id, "owner")
+            .await
+            .unwrap();
+        assert_eq!(queued_deletion.id, retry.id, "deletion target uniqueness");
+        assert!(
+            object_api::maintenance::run_deletion_once(&runtime, &store)
+                .await
+                .unwrap()
+        );
+        assert!(store.artifacts(30).set(set_id).await.unwrap().is_none());
+        let cleanup = store
+            .delete_build_data(&runtime.config.data_dir.join("artifacts"), build.id, None)
+            .await
+            .unwrap();
+        assert_eq!(cleanup.artifact_meta_deleted, 1);
+        assert_eq!(cleanup.logs_deleted, 1);
+        assert_eq!(
+            store
+                .log_archives(&runtime.config.data_dir)
+                .status(job_id, 1)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            "lost"
+        );
+        assert!(
+            store
+                .artifacts(30)
+                .list_with_created_at(build.id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
 
         let meta = sisyphus_storage::agents::UpgradePackageMeta {
             package_name: "sisyphus-agent-test-linux-x86_64".into(),

@@ -39,7 +39,7 @@ pub(super) fn router() -> Router<Runtime> {
         .route("/projects/{name}/builds", get(list_project))
         .route(
             "/projects/{name}/pipelines/{pipeline}/builds/{number}",
-            get(detail),
+            get(detail).delete(super::super::object_api::maintenance::delete_build_data),
         )
         .route(
             "/projects/{name}/pipelines/{pipeline}/builds/{number}/cancel",

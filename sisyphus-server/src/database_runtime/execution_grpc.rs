@@ -4,7 +4,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use sisyphus_proto::{
     agent::{
-        CancelBuild, ChannelMessage, Handshake,
+        CancelBuild, ChannelMessage, Handshake, LogSubscribe, LogUnsubscribe,
         agent_channel_server::{AgentChannel, AgentChannelServer},
         channel_message::Kind,
     },
@@ -14,7 +14,10 @@ use sisyphus_storage::{
     agents::registry::AgentVersion,
     database::now_ms,
     execution::jobs::{DependencyState, JobStatus},
-    postgres::execution::ExecutionStore,
+    logs::LogStore,
+    postgres::{
+        execution::ExecutionStore, logs::ChunkRepository, logs::log_archives::LocalLogArchiveStore,
+    },
 };
 use tokio::sync::{RwLock, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
@@ -32,10 +35,12 @@ use crate::{
 
 /// Active channels are a delivery cache; their authoritative state is in PostgreSQL.
 type Outbound = mpsc::Sender<Result<ChannelMessage, Status>>;
+type LogWatchers = HashMap<(i64, String, i32), (usize, u64)>;
 
 #[derive(Clone, Default)]
 pub(super) struct PgSessions {
     channels: Arc<RwLock<HashMap<i64, Outbound>>>,
+    log_watchers: Arc<RwLock<LogWatchers>>,
 }
 
 impl PgSessions {
@@ -49,6 +54,22 @@ impl PgSessions {
 
     async fn register(&self, agent_id: i64, sender: Outbound) {
         self.channels.write().await.insert(agent_id, sender);
+        for ((id, job_id, attempt), (_, from)) in self.log_watchers.read().await.iter() {
+            if *id == agent_id {
+                let _ = self
+                    .send(
+                        agent_id,
+                        ChannelMessage {
+                            kind: Some(Kind::LogSubscribe(LogSubscribe {
+                                job_id: job_id.clone(),
+                                attempt: *attempt,
+                                from_seq: *from,
+                            })),
+                        },
+                    )
+                    .await;
+            }
+        }
     }
 
     async fn unregister(&self, agent_id: i64, sender: &Outbound) {
@@ -67,6 +88,69 @@ impl PgSessions {
             .await
             .get(&agent_id)
             .is_some_and(|current| current.same_channel(sender))
+    }
+
+    pub(super) async fn subscribe_log(
+        &self,
+        agent_id: i64,
+        job_id: i64,
+        attempt: i32,
+        from: u64,
+    ) -> bool {
+        let mut watchers = self.log_watchers.write().await;
+        let entry = watchers
+            .entry((agent_id, job_id.to_string(), attempt))
+            .or_insert((0, from));
+        let should_send = entry.0 == 0 || from < entry.1;
+        entry.0 += 1;
+        entry.1 = entry.1.min(from);
+        let effective_from = entry.1;
+        drop(watchers);
+        if should_send {
+            self.send(
+                agent_id,
+                ChannelMessage {
+                    kind: Some(Kind::LogSubscribe(LogSubscribe {
+                        job_id: job_id.to_string(),
+                        attempt,
+                        from_seq: effective_from,
+                    })),
+                },
+            )
+            .await
+        } else {
+            self.channels.read().await.contains_key(&agent_id)
+        }
+    }
+
+    pub(super) async fn unsubscribe_log(&self, agent_id: i64, job_id: i64, attempt: i32) {
+        let mut watchers = self.log_watchers.write().await;
+        let key = (agent_id, job_id.to_string(), attempt);
+        let remove = match watchers.get_mut(&key) {
+            Some((count, _)) if *count <= 1 => {
+                watchers.remove(&key);
+                true
+            }
+            Some((count, _)) => {
+                *count -= 1;
+                false
+            }
+            None => false,
+        };
+        drop(watchers);
+        if remove {
+            let _ = self
+                .send(
+                    agent_id,
+                    ChannelMessage {
+                        kind: Some(Kind::LogUnsubscribe(LogUnsubscribe {
+                            job_id: job_id.to_string(),
+                            attempt,
+                        })),
+                    },
+                )
+                .await;
+        }
     }
 }
 
@@ -192,6 +276,8 @@ impl AgentChannel for PgAgentChannel {
             let _ = self.sessions.send(agent.id, cancel_message(&job)).await;
         }
         let sessions = self.sessions.clone();
+        let logs = store.log_chunks();
+        let archives = store.log_archives(&self.runtime.config.data_dir);
         let engine = PgEngine::new(store, self.runtime.config.master_key_path.clone());
         tokio::spawn(async move {
             session_loop(
@@ -203,6 +289,8 @@ impl AgentChannel for PgAgentChannel {
                     hash,
                     labels,
                     tx,
+                    logs,
+                    archives,
                 },
                 inbound,
             )
@@ -229,6 +317,8 @@ struct Session {
     hash: String,
     labels: String,
     tx: Outbound,
+    logs: ChunkRepository,
+    archives: LocalLogArchiveStore,
 }
 
 async fn session_loop(session: Session, mut inbound: Streaming<ChannelMessage>) {
@@ -240,6 +330,8 @@ async fn session_loop(session: Session, mut inbound: Streaming<ChannelMessage>) 
         hash,
         labels,
         tx,
+        logs,
+        archives,
     } = session;
     while let Ok(Some(message)) = inbound.message().await {
         if !sessions.is_current(agent_id, &tx).await {
@@ -297,6 +389,13 @@ async fn session_loop(session: Session, mut inbound: Streaming<ChannelMessage>) 
                 if job.agent_id != Some(agent_id) {
                     continue;
                 }
+                if phase.is_terminal()
+                    && let Err(error) = archives
+                        .record_execution_end(id, job.attempt, status.execution_finished_at_ms)
+                        .await
+                {
+                    tracing::warn!(job_id=id, %error, "PostgreSQL 日志归档 pending 登记失败");
+                }
                 match execution
                     .transition_job(
                         id,
@@ -317,6 +416,27 @@ async fn session_loop(session: Session, mut inbound: Streaming<ChannelMessage>) 
                     }
                     Err(error) => tracing::warn!(job_id=id, %error, "PostgreSQL job status failed"),
                     _ => {}
+                }
+            }
+            Some(Kind::LogBatch(batch)) => {
+                let Ok(job_id) = batch.job_id.parse::<i64>() else {
+                    continue;
+                };
+                let Ok(Some(job)) = execution.job(job_id).await else {
+                    continue;
+                };
+                if job.agent_id != Some(agent_id) || job.attempt != batch.attempt {
+                    continue;
+                }
+                let events = crate::grpc::log_events_from_proto(&batch);
+                if !events.is_empty() {
+                    let loc = sisyphus_storage::logs::location(job.build_id, job_id, batch.attempt);
+                    if let Err(error) = logs
+                        .append(loc, vec![sisyphus_storage::logs::encode_chunk(&events)])
+                        .await
+                    {
+                        tracing::warn!(job_id, %error, "PostgreSQL 日志 chunk 落库失败");
+                    }
                 }
             }
             Some(Kind::JobReported(reported)) => {

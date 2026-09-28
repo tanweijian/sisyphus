@@ -15,7 +15,7 @@ use sisyphus_model::{
     role::{Permission, Role},
 };
 use sisyphus_storage::{
-    artifacts::deletions::DeletionJob,
+    postgres::deletions::DeletionJob,
     postgres::management::ManagementStore,
     projects::{
         repository::{NewProject, Project, UpdateProject},
@@ -510,8 +510,10 @@ async fn delete_project(
         .get_project_by_name(&name)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("项目 {name} 不存在")))?;
-    let job = store
-        .enqueue_project_deletion(&project, &user.username)
+    let backend = super::object_api::store(&runtime).await?;
+    let job = backend
+        .deletions()
+        .enqueue_project(project.id, &user.username)
         .await?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
@@ -519,12 +521,13 @@ async fn delete_project(
 async fn list_project_deletions(
     State(runtime): State<Runtime>,
     headers: HeaderMap,
-) -> Result<Json<crate::api::deletions::DeletionJobsResponse>, ApiError> {
-    let (user, store) = context(&runtime, &headers).await?;
+) -> Result<Json<Value>, ApiError> {
+    let (user, _) = context(&runtime, &headers).await?;
     require_global_admin(&user)?;
-    Ok(Json(crate::api::deletions::DeletionJobsResponse {
-        items: store.list_project_deletions().await?,
-    }))
+    let backend = super::object_api::store(&runtime).await?;
+    Ok(Json(
+        json!({"items": backend.deletions().list_project_deletions().await?}),
+    ))
 }
 
 async fn retry_project_deletion(
@@ -532,11 +535,13 @@ async fn retry_project_deletion(
     headers: HeaderMap,
     Path(id): Path<i64>,
 ) -> Result<(StatusCode, Json<DeletionJob>), ApiError> {
-    let (user, store) = context(&runtime, &headers).await?;
+    let (user, _) = context(&runtime, &headers).await?;
     require_global_admin(&user)?;
     require_write(&headers)?;
-    let job = store
-        .retry_project_deletion(id)
+    let backend = super::object_api::store(&runtime).await?;
+    let job = backend
+        .deletions()
+        .retry_project(id)
         .await?
         .ok_or_else(|| ApiError::resource_not_found("项目删除任务不存在"))?;
     Ok((StatusCode::ACCEPTED, Json(job)))

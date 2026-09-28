@@ -42,6 +42,14 @@ impl ExecutionStore {
         if locked.is_none() {
             return Err(StoreError::NotFound("流水线不存在".into()));
         }
+        let active: Option<bool> =
+            sqlx::query_scalar("SELECT lifecycle='active' FROM projects WHERE id=$1 FOR SHARE")
+                .bind(input.project_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if active != Some(true) {
+            return Err(StoreError::NotFound("项目不存在或正在删除".into()));
+        }
         let number: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(number), 0) + 1 FROM builds WHERE project_id = $1 AND pipeline_name = $2")
             .bind(input.project_id).bind(&input.pipeline_name).fetch_one(&mut *tx).await?;
         let snapshot =
@@ -148,8 +156,21 @@ impl ExecutionStore {
     }
 
     pub async fn rerun_build_from_failed(&self, id: i64) -> Result<Option<BuildRow>, StoreError> {
-        sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE builds SET attempt = attempt + 1, status = 'queued', started_at = NULL, finished_at = NULL, cancelled_at = NULL, updated_at = $1 WHERE id = $2 AND status IN ('failed','cancelled','timeout') RETURNING {COLUMNS}")))
-            .bind(now_ms()).bind(id).fetch_optional(&self.pool).await?.map(build).transpose()
+        let mut tx = self.pool.begin().await?;
+        let active: Option<bool> = sqlx::query_scalar(
+            "SELECT p.lifecycle='active' FROM projects p JOIN builds b ON b.project_id=p.id
+             WHERE b.id=$1 FOR SHARE OF p",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if active != Some(true) {
+            return Ok(None);
+        }
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE builds SET attempt = attempt + 1, status = 'queued', started_at = NULL, finished_at = NULL, cancelled_at = NULL, updated_at = $1 WHERE id = $2 AND status IN ('failed','cancelled','timeout') RETURNING {COLUMNS}")))
+            .bind(now_ms()).bind(id).fetch_optional(&mut *tx).await?;
+        tx.commit().await?;
+        row.map(build).transpose()
     }
 
     pub async fn fail_fast_build(

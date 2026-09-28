@@ -233,7 +233,7 @@ pub struct ArtifactSetsResponse {
     pub items: Vec<ArtifactSetResponse>,
 }
 
-fn valid_set_path(path: &str) -> bool {
+pub(crate) fn valid_set_path(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 1024
         && !path.contains('\\')
