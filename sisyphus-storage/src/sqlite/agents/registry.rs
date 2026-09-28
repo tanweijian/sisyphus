@@ -256,7 +256,7 @@ impl AgentRow {
 }
 
 /// 建条目后立刻签发 token（最小注册面）在调用侧组装：本 repo 只落库行，
-/// token 生成与哈希经 [`crate::security::credentials`] 基座（与 PAT 同纪律：明文只在创建
+/// token 生成与哈希由 Server 负责（与 PAT 同纪律：明文只在创建
 /// 响应出现一次）。disk_usage 不在建条目面：随心跳上报（ADR-0019）。
 #[derive(Debug, Clone)]
 pub struct NewAgent {

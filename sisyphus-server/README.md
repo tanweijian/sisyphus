@@ -17,7 +17,7 @@ sisyphus Server 二进制：单进程承载 web UI、REST API、编排调度与 
 | 模块 | 说明 |
 | --- | --- |
 | `api` | REST API 组合根：router、`AppState`、业务端点、认证/CSRF/授权中间件 |
-| `auth` | 登录限流与认证装配；密码/token 原语来自 `sisyphus-storage`，项目角色与动作档位来自 `sisyphus-model`（ADR-0014/0031） |
+| `auth` / `credentials` | 登录限流与认证装配；密码、token、session 原语由 Server 实现，项目角色与动作档位来自 `sisyphus-model`（ADR-0014/0032） |
 | `config` | 启动配置：CLI flag > `SISYPHUS_` env > config.toml > 内置默认（ADR-0010） |
 | `engine` | 构建编排状态机：统一触发入口 `start_build`、推进 `drive`、任务终态 `on_job_terminal`、`ResolvedJobSpec` 组装（ADR-0006） |
 | `events` | 进程内事件总线：热通知、可丢、DB 重放兜底（build/job/agent 三类，容量 64 broadcast） |
@@ -25,7 +25,7 @@ sisyphus Server 二进制：单进程承载 web UI、REST API、编排调度与 
 | `notify` | 构建终态通知钩子（留位点，SMTP 发送随 notify 批次接） |
 | `sched` | 调度与下发：事件驱动单循环、全局 FIFO pending 池、在线+空槽+标签 AND 匹配、per-Agent 槽位、job 超时、build 级取消、fail-fast 级联、Agent 离线 orphan 宽限（ADR-0008） |
 | `scm` | SCM 集成 trait 缝：poll 触发源探测隔离（真实 `git ls-remote`/`svn info` 随 scm 批次换入） |
-| `secrets` | `sisyphus-storage` 的机密加密和主密钥接口重导出（ADR-0015/0031） |
+| `secrets` | Server 拥有的机密加密和主密钥接口（ADR-0015/0032） |
 | `store` / `storage` | `sisyphus-storage` 的兼容重导出；仓储、迁移、本地文件与 S3 实现位于独立 crate（ADR-0031） |
 | `trigger` | cron + poll 触发源：cron 按表达式节奏扫表、poll 按项目节奏轮询（ADR-0016） |
 

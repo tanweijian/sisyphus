@@ -1,9 +1,7 @@
-//! 账户身份、会话、令牌、加密与安全审计。
+//! 账户、会话、令牌与安全审计的持久化实现。
 
 #[path = "../sqlite/security/audit.rs"]
 pub mod audit;
-pub mod credentials;
-pub mod crypto;
 #[path = "../sqlite/security/sessions.rs"]
 pub mod sessions;
 #[path = "../sqlite/security/tokens.rs"]

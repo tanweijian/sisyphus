@@ -1,6 +1,6 @@
 //! 会话 repo（票 B2b-T1，ADR-0014）。
 //!
-//! 主键是 session id 的 SHA-256（[`crate::security::credentials::session_id_hash`]），原始 id
+//! 主键是 Server 提供的 session id 哈希，原始 id
 //! 只存在于 cookie——DB 泄露拿不到可用凭据。行在库里，Server 重启不掉线；
 //! 滑动过期 = 认证路径 [`SessionRepo::touch`] 顺延；登出/禁用删行。
 //! 时间参数显式传入（不取系统时钟），过期语义可直测。
@@ -124,9 +124,9 @@ mod tests {
         let pool = crate::database::bootstrap(dir.path())
             .await
             .expect("bootstrap");
-        let phc = crate::security::credentials::hash_password("password1").await;
+        let phc = crate::test_support::PASSWORD_HASH;
         let user = super::super::users::UserRepo::new(pool.clone())
-            .create("root", &phc, true)
+            .create("root", phc, true)
             .await
             .expect("预置用户");
         (dir, pool, user)
@@ -174,8 +174,8 @@ mod tests {
             .await
             .expect("写入");
 
-        // 认证通过即顺延 7 天。
-        let slid_to = now + crate::security::credentials::SESSION_TTL_MS;
+        // 仓储仅验证顺延落库，不决定 Server 的会话期限。
+        let slid_to = now + 180_000;
         repo.touch("hash-a", slid_to).await.expect("顺延");
 
         // 原过期点已过、顺延后仍有效（滑动语义的落点）。

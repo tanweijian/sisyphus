@@ -11,6 +11,7 @@ pub mod api;
 pub mod auth;
 pub(crate) mod build_transition;
 pub mod config;
+pub mod credentials;
 pub mod database_config;
 pub mod database_runtime;
 pub mod deletion;

@@ -31,6 +31,12 @@ pub use object_store::S3Config;
 mod test_support {
     use std::path::Path;
 
+    pub const PASSWORD_HASH: &str = "opaque-password-hash";
+
+    pub fn opaque_ciphertext(value: &str) -> Vec<u8> {
+        format!("opaque-ciphertext-{value}").into_bytes()
+    }
+
     pub fn sqlite_migrations() -> &'static sqlx::migrate::Migrator {
         static MIGRATIONS: sqlx::migrate::Migrator =
             sqlx::migrate!("../sisyphus-persistence/src/sqlite/migrations");

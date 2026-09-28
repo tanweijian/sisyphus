@@ -97,7 +97,7 @@ impl Runtime {
         // requests that would later fail while reading or writing secrets.
         if postgres.is_some() && !setup_needed {
             ensure_master_key(&config).map_err(|error| match error {
-                sisyphus_storage::security::crypto::SecretsError::Io(error) => PgError::Io(error),
+                crate::secrets::SecretsError::Io(error) => PgError::Io(error),
                 error => PgError::Query(format!("主密钥初始化失败：{error}")),
             })?;
         }
@@ -153,9 +153,7 @@ impl Runtime {
     }
 }
 
-fn ensure_master_key(
-    config: &Config,
-) -> Result<(), sisyphus_storage::security::crypto::SecretsError> {
+fn ensure_master_key(config: &Config) -> Result<(), crate::secrets::SecretsError> {
     crate::secrets::ensure_master_key(&config.master_key_path).map(|_| ())
 }
 

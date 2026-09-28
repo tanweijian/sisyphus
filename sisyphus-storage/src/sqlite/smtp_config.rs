@@ -2,7 +2,7 @@
 //! + 发件人），供 notify 批次终态发送读用。
 //!
 //! 与 0013 SCM 凭据同套加密纪律：`password_ciphertext` 形态由加密域逻辑
-//! （[`crate::security::crypto`]）产出，repo 当不透明字节落库/读回；`username` 非机密
+//! 由 Server 产出，repo 当不透明字节落库/读回；`username` 非机密
 //! （SMTP AUTH 用户名），明文落库。单行表（`id` 恒为 1，迁移 `CHECK` 钉死），
 //! [`SmtpConfigRepo::set`] upsert 整份替换，[`SmtpConfigRepo::get`] 未配置返回 `None`。`tls` 取值域
 //! 由 [`SmtpTls`] 单点收敛（schema 不设 CHECK，同 audit_log 纪律）；get 读回时
@@ -117,7 +117,7 @@ impl SmtpConfigRepo {
     }
 
     /// 建或覆写全局 SMTP 配置（单行 id=1 upsert）。`ciphertext` 由调用侧经
-    /// [`crate::security::crypto::encrypt`] 产出（`None`=无密码/无认证）；`tls` 落
+    /// Server 加密后传入（`None`=无密码/无认证）；`tls` 落
     /// [`SmtpTls::as_str`]。参数过 clippy too_many_arguments 阈（8 列写入，
     /// 同 grpc.rs:518 先例 allow）。
     #[allow(clippy::too_many_arguments)]
@@ -159,7 +159,6 @@ impl SmtpConfigRepo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::security::crypto::{MasterKey, decrypt, encrypt};
 
     /// 独立临时目录 + 已迁移库（全局配置无需项目前置）。
     async fn fixture() -> (tempfile::TempDir, SqlitePool) {
@@ -171,10 +170,6 @@ mod tests {
         (dir, pool)
     }
 
-    fn test_key() -> MasterKey {
-        MasterKey::generate()
-    }
-
     #[tokio::test]
     async fn get_returns_none_when_unconfigured() {
         let (_dir, pool) = fixture().await;
@@ -183,11 +178,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn set_then_get_round_trips_through_db_holds_ciphertext_form() {
+    async fn set_then_get_preserves_opaque_ciphertext() {
         let (_dir, pool) = fixture().await;
         let repo = SmtpConfigRepo::new(pool.clone());
-        let key = test_key();
-        let blob = encrypt(&key, b"smtp-password").expect("加密");
+        let blob = crate::test_support::opaque_ciphertext("smtp-password");
         repo.set(
             "smtp.example.com",
             587,
@@ -209,23 +203,16 @@ mod tests {
         assert_eq!(row.from_address, "ci@example.com");
         assert_eq!(row.updated_by, "admin");
         assert_eq!(row.updated_at, 1_000);
-        // 密文形态：版本字节 + nonce + 密文，与明文不等、可解密还原。
+        // 仓储只负责原样保存和读取密文字节。
         let stored = row.password_ciphertext.expect("有密文");
         assert_eq!(stored, blob);
-        assert_eq!(stored[0], crate::security::crypto::CIPHERTEXT_VERSION);
-        assert_ne!(
-            &stored[1 + crate::security::crypto::NONCE_LEN..],
-            b"smtp-password"
-        );
-        assert_eq!(decrypt(&key, &stored).expect("解密"), b"smtp-password");
     }
 
     #[tokio::test]
     async fn set_overwrites_replacing_all_fields() {
         let (_dir, pool) = fixture().await;
         let repo = SmtpConfigRepo::new(pool.clone());
-        let key = test_key();
-        let first = encrypt(&key, b"first-pw").expect("加密");
+        let first = crate::test_support::opaque_ciphertext("first-pw");
         repo.set(
             "smtp-a.example.com",
             25,
@@ -239,7 +226,7 @@ mod tests {
         .await
         .expect("首写");
         // 覆写：整份替换（单行 upsert）。
-        let second = encrypt(&key, b"second-pw").expect("加密");
+        let second = crate::test_support::opaque_ciphertext("second-pw");
         repo.set(
             "smtp-b.example.com",
             465,
@@ -260,10 +247,7 @@ mod tests {
         assert_eq!(row.from_address, "b@example.com");
         assert_eq!(row.updated_by, "ops");
         assert_eq!(row.updated_at, 2_000);
-        assert_eq!(
-            decrypt(&key, &row.password_ciphertext.unwrap()).expect("解密"),
-            b"second-pw"
-        );
+        assert_eq!(row.password_ciphertext.unwrap(), second);
     }
 
     #[tokio::test]

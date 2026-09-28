@@ -21,14 +21,12 @@ serde_json.workspace = true
 sqlx.workspace = true
 futures.workspace = true
 sha2.workspace = true
-base64ct.workspace = true
+base64ct = { workspace = true, features = ["std"] }
 rand_core.workspace = true
 flate2.workspace = true
 utoipa.workspace = true
 chrono.workspace = true
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "stream"] }
-argon2.workspace = true
-chacha20poly1305.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

@@ -16,7 +16,7 @@
 
 use sisyphus_model::role::{Permission as ModelPermission, Role as ModelRole};
 
-pub use sisyphus_storage::security::credentials::*;
+pub use crate::credentials::*;
 
 use crate::store::StoreError;
 

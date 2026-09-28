@@ -1,8 +1,7 @@
 //! 个人访问令牌 repo（票 B2b-T3，ADR-0014）。
 //!
-//! token 基座（生成/哈希在 [`crate::security::credentials`]：`sis_` 前缀 + 32 随机字节
-//! base64url）的 PAT 落库面：库里只存 token 值的 SHA-256（`token_hash`，
-//! 唯一），明文只在创建响应出现一次。吊销 = 删行（下一请求即 401）；
+//! PAT 落库面：Server 提供 token 哈希，库里只存唯一哈希，
+//! 明文只在创建响应出现一次。吊销 = 删行（下一请求即 401）；
 //! `expires_at` 可空（NULL = 永不过期）。Agent token（`sisa_`）复用同一
 //! 基座，落表与签发/吊销管理面随 Agent 批次。
 //!
@@ -158,7 +157,7 @@ impl PatRow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::security::credentials::{TokenFamily, generate_token, token_hash};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     /// 独立临时目录 + 已迁移库 + 预置用户 root（沿用 sessions 缝形态）。
     async fn fixture() -> (tempfile::TempDir, SqlitePool, i64) {
@@ -167,9 +166,9 @@ mod tests {
         let pool = crate::database::bootstrap(dir.path())
             .await
             .expect("bootstrap");
-        let phc = crate::security::credentials::hash_password("password1").await;
+        let phc = crate::test_support::PASSWORD_HASH;
         let user = super::super::users::UserRepo::new(pool.clone())
-            .create("root", &phc, true)
+            .create("root", phc, true)
             .await
             .expect("预置用户");
         (dir, pool, user.id)
@@ -177,8 +176,10 @@ mod tests {
 
     /// 生成一个 PAT 的（明文值， 哈希）对。
     fn mint() -> (String, String) {
-        let token = generate_token(TokenFamily::Pat);
-        let hash = token_hash(&token);
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let token = format!("opaque-token-{n}");
+        let hash = format!("opaque-hash-{n}");
         (token, hash)
     }
 

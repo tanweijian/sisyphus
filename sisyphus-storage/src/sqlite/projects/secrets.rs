@@ -2,7 +2,7 @@
 //!
 //! 值只写不读：repo 只提供 建/覆写（upsert）、列名、删——没有任何读值
 //! 路径（REST 面亦然，值永无读端点）。ciphertext 形态（版本字节 + nonce +
-//! 密文）由加密域逻辑（[`crate::security::crypto`]）产出，repo 只当不透明字节落库
+//! 密文）由 Server 产出，repo 只当不透明字节落库
 //! 读回——(project_id, name) 唯一以覆写语义呈现（ON CONFLICT DO UPDATE：
 //! 覆写保留 created_at、更新 updated_by/updated_at）。updated_by 为操作人
 //! 实名（与 pipeline operator 同纪律，票 B2b-T5）。
@@ -155,7 +155,6 @@ impl SecretRepo {
 mod tests {
     use super::super::repository::{NewProject, ProjectRepo, ScmType};
     use super::*;
-    use crate::security::crypto::{MasterKey, decrypt, encrypt};
 
     /// 独立临时目录 + 已迁移库 + 预置项目 demo（沿用 members 缝形态）。
     async fn fixture() -> (tempfile::TempDir, SqlitePool, i64) {
@@ -176,20 +175,13 @@ mod tests {
         (dir, pool, project.id)
     }
 
-    /// 测试密钥（与库形态断言共用）。
-    fn test_key() -> MasterKey {
-        MasterKey::generate()
-    }
-
     #[tokio::test]
-    async fn upsert_and_round_trip_through_db_holds_ciphertext_form() {
+    async fn upsert_and_round_trip_preserves_opaque_ciphertext() {
         let (_dir, pool, project_id) = fixture().await;
         let repo = SecretRepo::new(pool.clone());
-        let key = test_key();
-        let plaintext = b"deploy-key-value";
         let now = 1_000_000_i64;
 
-        let blob = encrypt(&key, plaintext).expect("加密");
+        let blob = crate::test_support::opaque_ciphertext("deploy-key-value");
         let row = repo
             .upsert(project_id, "DEPLOY_KEY", &blob, "alice", now)
             .await
@@ -199,8 +191,7 @@ mod tests {
         assert_eq!(row.created_at, now);
         assert_eq!(row.updated_at, now);
 
-        // store 缝直查临时库（票 B2b-T6 AC）：密文为「版本字节 + nonce +
-        // 密文」形态、与明文不等、可解密还原（round-trip 经库）。
+        // 仓储把调用方提供的不透明字节原样落库。
         let stored: Vec<u8> =
             sqlx::query_scalar("SELECT ciphertext FROM secrets WHERE project_id = ? AND name = ?")
                 .bind(project_id)
@@ -208,33 +199,15 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .expect("直查密文");
-        assert_eq!(stored, blob, "落库形态即加密域产出");
-        assert_eq!(
-            stored[0],
-            crate::security::crypto::CIPHERTEXT_VERSION,
-            "首字节为版本字节"
-        );
-        assert_ne!(
-            &stored[1 + crate::security::crypto::NONCE_LEN..],
-            &plaintext[..],
-            "密文段与明文不等"
-        );
-        assert_eq!(
-            decrypt(&key, &stored).expect("解密"),
-            plaintext,
-            "经库 round-trip 还原明文"
-        );
-        // 库形态与明文等长——即便结构上撞巧合，密文也不该等于明文。
-        assert_ne!(stored, plaintext, "整体与明文不等");
+        assert_eq!(stored, blob);
     }
 
     #[tokio::test]
     async fn upsert_overwrites_preserving_created_at_and_listing_names_only() {
         let (_dir, pool, project_id) = fixture().await;
         let repo = SecretRepo::new(pool.clone());
-        let key = test_key();
-        let first = encrypt(&key, b"first").expect("加密");
-        let second = encrypt(&key, b"second-value").expect("加密");
+        let first = crate::test_support::opaque_ciphertext("first");
+        let second = crate::test_support::opaque_ciphertext("second-value");
 
         repo.upsert(project_id, "TOKEN", &first, "alice", 1_000)
             .await
@@ -262,7 +235,7 @@ mod tests {
         repo.upsert(
             project_id,
             "SMTP_PASS",
-            &encrypt(&key, b"smtp").expect("加密"),
+            &crate::test_support::opaque_ciphertext("smtp"),
             "alice",
             3_000,
         )
@@ -276,7 +249,6 @@ mod tests {
     async fn secrets_are_scoped_to_project() {
         let (_dir, pool, project_id) = fixture().await;
         let repo = SecretRepo::new(pool.clone());
-        let key = test_key();
         let projects = ProjectRepo::new(pool.clone());
         let other = projects
             .create(NewProject {
@@ -291,7 +263,7 @@ mod tests {
         repo.upsert(
             project_id,
             "SHARED_NAME",
-            &encrypt(&key, b"a").expect("加密"),
+            &crate::test_support::opaque_ciphertext("a"),
             "alice",
             0,
         )
@@ -300,7 +272,7 @@ mod tests {
         repo.upsert(
             other.id,
             "SHARED_NAME",
-            &encrypt(&key, b"b").expect("加密"),
+            &crate::test_support::opaque_ciphertext("b"),
             "alice",
             0,
         )
@@ -319,16 +291,15 @@ mod tests {
     }
 
     /// 票 #46：engine 下发路径的批量密文读——命中子集返回、缺名不在结果、
-    /// 密文形态与 upsert 落库等价（可解密还原）。
+    /// 密文字节与 upsert 落库等价。
     #[tokio::test]
     async fn ciphertexts_batch_fetch_returns_hits_only() {
         let (_dir, pool, project_id) = fixture().await;
         let repo = SecretRepo::new(pool.clone());
-        let key = test_key();
         repo.upsert(
             project_id,
             "DEPLOY_KEY",
-            &encrypt(&key, b"deploy-value").expect("加密"),
+            &crate::test_support::opaque_ciphertext("deploy-value"),
             "alice",
             0,
         )
@@ -337,7 +308,7 @@ mod tests {
         repo.upsert(
             project_id,
             "SMTP_PASS",
-            &encrypt(&key, b"smtp-value").expect("加密"),
+            &crate::test_support::opaque_ciphertext("smtp-value"),
             "alice",
             0,
         )
@@ -350,12 +321,12 @@ mod tests {
             .expect("批量读");
         assert_eq!(hits.len(), 2, "缺名不在结果");
         assert_eq!(
-            decrypt(&key, &hits["DEPLOY_KEY"]).expect("解密"),
-            b"deploy-value"
+            hits["DEPLOY_KEY"],
+            crate::test_support::opaque_ciphertext("deploy-value")
         );
         assert_eq!(
-            decrypt(&key, &hits["SMTP_PASS"]).expect("解密"),
-            b"smtp-value"
+            hits["SMTP_PASS"],
+            crate::test_support::opaque_ciphertext("smtp-value")
         );
 
         // 空名清单：空结果。
@@ -371,11 +342,10 @@ mod tests {
     async fn delete_removes_name_and_is_project_scoped() {
         let (_dir, pool, project_id) = fixture().await;
         let repo = SecretRepo::new(pool.clone());
-        let key = test_key();
         repo.upsert(
             project_id,
             "DOOMED",
-            &encrypt(&key, b"x").expect("加密"),
+            &crate::test_support::opaque_ciphertext("x"),
             "alice",
             0,
         )

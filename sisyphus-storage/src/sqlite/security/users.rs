@@ -314,24 +314,22 @@ mod tests {
 
         assert_eq!(repo.count().await.expect("空库计数"), 0, "空库应为 0");
 
-        let phc = crate::security::credentials::hash_password("correct horse").await;
+        let phc = crate::test_support::PASSWORD_HASH;
         let created = repo
-            .create("root", &phc, true)
+            .create("root", phc, true)
             .await
             .expect("创建首个 admin");
         assert!(created.id > 0);
         assert!(created.is_admin);
         assert!(!created.disabled);
 
-        // store 缝直查临时库：库里是 argon2id PHC，明文不落库（票 B2b-T1 AC）。
+        // 仓储原样保存调用方传入的不透明密码哈希。
         let stored: String =
             sqlx::query_scalar("SELECT password_hash FROM users WHERE username = 'root'")
                 .fetch_one(&pool)
                 .await
                 .expect("直查 password_hash");
-        assert!(stored.starts_with("$argon2id$"), "PHC 形态：{stored}");
-        assert_ne!(stored, "correct horse");
-        assert!(!stored.contains("correct horse"));
+        assert_eq!(stored, phc);
 
         // 读回等价；未知用户 None。
         let got = repo
@@ -353,7 +351,7 @@ mod tests {
     async fn duplicate_username_is_unique_error() {
         let (_dir, pool) = migrated_pool().await;
         let repo = UserRepo::new(pool);
-        let phc = crate::security::credentials::hash_password("password1").await;
+        let phc = crate::test_support::PASSWORD_HASH;
 
         repo.create("root", &phc, true).await.expect("首建");
         let err = repo
@@ -367,7 +365,7 @@ mod tests {
     async fn list_returns_all_users_including_disabled_ordered_by_username() {
         let (_dir, pool) = migrated_pool().await;
         let repo = UserRepo::new(pool);
-        let phc = crate::security::credentials::hash_password("password1").await;
+        let phc = crate::test_support::PASSWORD_HASH;
 
         let root = repo.create("root", &phc, true).await.expect("admin");
         let alice = repo.create("alice", &phc, false).await.expect("普通用户");
@@ -392,7 +390,7 @@ mod tests {
     async fn disable_cascades_sessions_and_pats_but_keeps_user_row() {
         let (_dir, pool) = migrated_pool().await;
         let repo = UserRepo::new(pool.clone());
-        let phc = crate::security::credentials::hash_password("password1").await;
+        let phc = crate::test_support::PASSWORD_HASH;
         let admin = repo.create("root", &phc, true).await.expect("admin");
         let user = repo.create("alice", &phc, false).await.expect("目标用户");
 
@@ -489,26 +487,17 @@ mod tests {
     async fn set_password_replaces_hash_and_reports_missing_target() {
         let (_dir, pool) = migrated_pool().await;
         let repo = UserRepo::new(pool);
-        let old_phc = crate::security::credentials::hash_password("old-password-1").await;
+        let old_phc = "opaque-old-hash";
         let user = repo.create("alice", &old_phc, false).await.expect("建用户");
 
-        let new_phc = crate::security::credentials::hash_password("new-password-1").await;
+        let new_phc = "opaque-new-hash";
         assert!(
             repo.set_password(user.id, &new_phc).await.expect("覆写"),
             "目标存在应命中"
         );
         let row = repo.get_by_id(user.id).await.expect("读取").expect("行在");
         assert_eq!(row.password_hash, new_phc, "哈希应已替换");
-        assert!(
-            !crate::security::credentials::verify_password("old-password-1", &row.password_hash)
-                .await,
-            "旧密码不得再匹配"
-        );
-        assert!(
-            crate::security::credentials::verify_password("new-password-1", &row.password_hash)
-                .await,
-            "新密码应可校验"
-        );
+        assert_ne!(row.password_hash, old_phc, "旧哈希已被替换");
 
         assert!(
             !repo
@@ -524,7 +513,7 @@ mod tests {
     async fn concurrent_admin_disables_preserve_one_enabled_admin() {
         let (_dir, pool) = migrated_pool().await;
         let repo = UserRepo::new(pool.clone());
-        let phc = crate::security::credentials::hash_password("password1").await;
+        let phc = crate::test_support::PASSWORD_HASH;
         let first = repo.create("first", &phc, true).await.expect("管理员 1");
         let second = repo.create("second", &phc, true).await.expect("管理员 2");
 

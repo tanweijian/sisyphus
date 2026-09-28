@@ -2751,7 +2751,10 @@ dependencies = [
 name = "sisyphus-server"
 version = "0.1.0"
 dependencies = [
+ "argon2",
  "axum",
+ "base64ct",
+ "chacha20poly1305",
  "chrono",
  "clap",
  "cron",
@@ -2762,6 +2765,7 @@ dependencies = [
  "metrics",
  "metrics-exporter-prometheus",
  "percent-encoding",
+ "rand_core 0.6.4",
  "reqwest",
  "rust-embed",
  "serde",
@@ -2789,9 +2793,7 @@ dependencies = [
 name = "sisyphus-storage"
 version = "0.1.0"
 dependencies = [
- "argon2",
  "base64ct",
- "chacha20poly1305",
  "chrono",
  "flate2",
  "futures",

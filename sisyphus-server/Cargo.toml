@@ -37,6 +37,10 @@ utoipa-swagger-ui.workspace = true
 rust-embed.workspace = true
 percent-encoding.workspace = true
 sha2.workspace = true
+argon2.workspace = true
+base64ct.workspace = true
+rand_core.workspace = true
+chacha20poly1305.workspace = true
 cron.workspace = true
 chrono.workspace = true
 # SMTP 发送（票 B5-T5，ADR-0006）：lettre + rustls TLS。lettre 本体纯 Rust；TLS

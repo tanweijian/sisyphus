@@ -3,7 +3,7 @@
 //! 与 0005 secrets 同款「值只写不读」纪律：repo 只提供 [`ScmCredentialRepo::set`]
 //! （建/覆写/清）与 [`ScmCredentialRepo::get`]（取 username + 密文，探测路径解密
 //! 用）——无明文读路径，REST 面亦无读值端点（与机密同面）。`password_ciphertext`
-//! 形态由加密域逻辑（[`crate::security::crypto`]）产出，repo 当不透明字节落库/读回；
+//! 密文由 Server 产出，repo 当不透明字节落库/读回；
 //! `username` 非机密（svn `--username` 进 args、git ASKPASS 读 env），明文落库。
 //!
 //! 一项目一份（`project_id` 主键）：[`ScmCredentialRepo::set`] 两参数皆空 = 删行（清凭据），
@@ -44,7 +44,7 @@ impl ScmCredentialRepo {
 
     /// 建或覆写 SCM 凭据（PUT 整份替换语义）。`username` 与 `ciphertext` 皆空
     /// = 删行（清凭据）；否则 upsert：两列一并落到新值，未给者置 NULL。
-    /// `ciphertext` 由调用侧（API 层）经 [`crate::security::crypto::encrypt`] 产出。
+    /// `ciphertext` 由调用侧（Server）加密后传入。
     pub async fn set(
         &self,
         project_id: i64,
@@ -107,7 +107,6 @@ impl ScmCredentialRepo {
 mod tests {
     use super::super::repository::{NewProject, ProjectRepo, ScmType};
     use super::*;
-    use crate::security::crypto::{MasterKey, decrypt, encrypt};
 
     /// 独立临时目录 + 已迁移库 + 预置项目 demo（沿用 secrets 缝形态）。
     async fn fixture() -> (tempfile::TempDir, SqlitePool, i64) {
@@ -128,16 +127,11 @@ mod tests {
         (dir, pool, project.id)
     }
 
-    fn test_key() -> MasterKey {
-        MasterKey::generate()
-    }
-
     #[tokio::test]
-    async fn set_and_get_round_trips_through_db_holds_ciphertext_form() {
+    async fn set_and_get_preserves_opaque_ciphertext() {
         let (_dir, pool, project_id) = fixture().await;
         let repo = ScmCredentialRepo::new(pool.clone());
-        let key = test_key();
-        let blob = encrypt(&key, b"hunter2-token").expect("加密");
+        let blob = crate::test_support::opaque_ciphertext("hunter2-token");
         repo.set(project_id, Some("alice"), Some(&blob), "admin", 1_000)
             .await
             .expect("set");
@@ -147,28 +141,21 @@ mod tests {
         assert_eq!(row.username.as_deref(), Some("alice"));
         assert_eq!(row.updated_by, "admin");
         assert_eq!(row.updated_at, 1_000);
-        // 密文形态：版本字节 + nonce + 密文，与明文不等、可解密还原。
+        // 仓储只负责原样保存和读取密文字节。
         let stored = row.password_ciphertext.expect("有密文");
         assert_eq!(stored, blob);
-        assert_eq!(stored[0], crate::security::crypto::CIPHERTEXT_VERSION);
-        assert_ne!(
-            &stored[1 + crate::security::crypto::NONCE_LEN..],
-            b"hunter2-token"
-        );
-        assert_eq!(decrypt(&key, &stored).expect("解密"), b"hunter2-token");
     }
 
     #[tokio::test]
     async fn set_overwrites_replacing_both_username_and_password() {
         let (_dir, pool, project_id) = fixture().await;
         let repo = ScmCredentialRepo::new(pool.clone());
-        let key = test_key();
-        let first = encrypt(&key, b"first-pw").expect("加密");
+        let first = crate::test_support::opaque_ciphertext("first-pw");
         repo.set(project_id, Some("alice"), Some(&first), "admin", 1_000)
             .await
             .expect("首写");
         // 覆写：username 与 password 一并换（PUT 整份替换）。
-        let second = encrypt(&key, b"second-pw").expect("加密");
+        let second = crate::test_support::opaque_ciphertext("second-pw");
         repo.set(project_id, Some("bob"), Some(&second), "ops", 2_000)
             .await
             .expect("覆写");
@@ -176,18 +163,14 @@ mod tests {
         assert_eq!(row.username.as_deref(), Some("bob"), "username 换");
         assert_eq!(row.updated_by, "ops");
         assert_eq!(row.updated_at, 2_000);
-        assert_eq!(
-            decrypt(&key, &row.password_ciphertext.unwrap()).expect("解密"),
-            b"second-pw"
-        );
+        assert_eq!(row.password_ciphertext.unwrap(), second);
     }
 
     #[tokio::test]
     async fn set_both_none_clears_credential() {
         let (_dir, pool, project_id) = fixture().await;
         let repo = ScmCredentialRepo::new(pool.clone());
-        let key = test_key();
-        let blob = encrypt(&key, b"pw").expect("加密");
+        let blob = crate::test_support::opaque_ciphertext("pw");
         repo.set(project_id, Some("alice"), Some(&blob), "admin", 0)
             .await
             .expect("建");
@@ -224,11 +207,10 @@ mod tests {
             })
             .await
             .expect("第二项目");
-        let key = test_key();
         repo.set(
             project_id,
             Some("alice"),
-            Some(&encrypt(&key, b"a").unwrap()),
+            Some(&crate::test_support::opaque_ciphertext("a")),
             "admin",
             0,
         )
@@ -237,7 +219,7 @@ mod tests {
         repo.set(
             other.id,
             Some("bob"),
-            Some(&encrypt(&key, b"b").unwrap()),
+            Some(&crate::test_support::opaque_ciphertext("b")),
             "admin",
             0,
         )

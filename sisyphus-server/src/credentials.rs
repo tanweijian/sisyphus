@@ -158,3 +158,16 @@ pub fn token_family(token: &str) -> Option<TokenFamily> {
         None
     }
 }
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn verifies_existing_phc_with_fixed_salt() {
+        // Fixed Argon2id PHC in the original storage format.
+        let phc = "$argon2id$v=19$m=19456,t=2,p=1$bGVnYWN5LXNhbHQtMTIzNA$S/VTkxuGTEjfn2OCCWzgQxE84hQNcD+UKQ630V8+Jbs";
+        assert!(verify_password("legacy-password", phc).await);
+        assert!(!verify_password("wrong-password", phc).await);
+    }
+}
