@@ -4,6 +4,9 @@
 //! rest_api.rs 经 oneshot 进程内完成。gRPC 侧复用 B1 的真实握手闭环，
 //! 守住「REST 接入不破 Agent 通道」。
 
+#[path = "common/sqlite.rs"]
+mod sqlite_fixture;
+
 use sisyphus_proto::agent::{
     ChannelMessage, Handshake, Version, agent_channel_client::AgentChannelClient,
     channel_message::Kind,
@@ -17,12 +20,9 @@ async fn rest_and_grpc_serve_side_by_side() {
     // 与二进制 main 相同的装配：REST 走 api::router(AppState, web 覆盖目录)
     // （池经 SQLite 适配器 bootstrap），gRPC 走 grpc::service()。
     let dir = tempfile::tempdir().expect("临时数据目录");
-    let pool = sisyphus_storage::sqlite::bootstrap_with_migrations(
-        dir.path(),
-        &sisyphus_persistence::SQLITE_MIGRATIONS,
-    )
-    .await
-    .expect("bootstrap");
+    let pool = sqlite_fixture::migrated_pool(dir.path())
+        .await
+        .expect("bootstrap");
     let master_key = sisyphus_server::secrets::ensure_master_key(
         &dir.path()
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),

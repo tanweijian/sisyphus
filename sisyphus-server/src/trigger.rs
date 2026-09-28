@@ -401,12 +401,9 @@ mod tests {
             crate::config::Overrides::default(),
         )
         .expect("目录布局");
-        let pool = sisyphus_storage::sqlite::bootstrap_with_migrations(
-            dir.path(),
-            &sisyphus_persistence::SQLITE_MIGRATIONS,
-        )
-        .await
-        .expect("bootstrap");
+        let pool = crate::sqlite_fixture::migrated_pool(dir.path())
+            .await
+            .expect("bootstrap");
         let stores = StoreBundle::from_sqlite_pool(pool.clone());
         let engine = Engine::from_bundle(&stores, MasterKey::generate(), EventBus::new());
         let trigger = TriggerEngine::from_bundle(
@@ -613,12 +610,9 @@ mod tests {
             crate::config::Overrides::default(),
         )
         .expect("目录布局");
-        let pool = sisyphus_storage::sqlite::bootstrap_with_migrations(
-            dir.path(),
-            &sisyphus_persistence::SQLITE_MIGRATIONS,
-        )
-        .await
-        .expect("bootstrap");
+        let pool = crate::sqlite_fixture::migrated_pool(dir.path())
+            .await
+            .expect("bootstrap");
         save_project_and_pipeline(&pool, scm, branch).await;
         let stores = StoreBundle::from_sqlite_pool(pool.clone());
         let engine = Engine::from_bundle(&stores, MasterKey::generate(), EventBus::new());
@@ -1035,12 +1029,9 @@ mod tests {
             crate::config::Overrides::default(),
         )
         .expect("目录布局");
-        let pool = sisyphus_storage::sqlite::bootstrap_with_migrations(
-            dir.path(),
-            &sisyphus_persistence::SQLITE_MIGRATIONS,
-        )
-        .await
-        .expect("bootstrap");
+        let pool = crate::sqlite_fixture::migrated_pool(dir.path())
+            .await
+            .expect("bootstrap");
         ProjectRepo::new(pool.clone())
             .create(NewProject {
                 name: "demo".into(),

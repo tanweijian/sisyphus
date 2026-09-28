@@ -1,5 +1,8 @@
 //! Exercise the actual Server process output across fresh, restarted and completed runs.
 
+#[path = "common/sqlite.rs"]
+mod sqlite_fixture;
+
 use std::io::Read;
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -94,12 +97,7 @@ async fn startup_prints_one_rotating_token_only_until_setup_completes() {
     );
     assert!(!second_log.contains(second_tokens[0]));
 
-    let pool = sisyphus_storage::sqlite::bootstrap_with_migrations(
-        dir.path(),
-        &sisyphus_persistence::SQLITE_MIGRATIONS,
-    )
-    .await
-    .unwrap();
+    let pool = sqlite_fixture::migrated_pool(dir.path()).await.unwrap();
     let hash = sisyphus_server::auth::hash_password("owner-password").await;
     let created = sisyphus_server::store::users::UserRepo::new(pool.clone())
         .create_first_admin("owner", &hash)

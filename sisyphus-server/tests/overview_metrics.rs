@@ -57,12 +57,9 @@ struct Harness {
 
 async fn harness() -> Harness {
     let dir = tempfile::tempdir().expect("临时数据目录");
-    let pool = sisyphus_storage::sqlite::bootstrap_with_migrations(
-        dir.path(),
-        &sisyphus_persistence::SQLITE_MIGRATIONS,
-    )
-    .await
-    .expect("bootstrap");
+    let pool = common::sqlite::migrated_pool(dir.path())
+        .await
+        .expect("bootstrap");
     let master_key = sisyphus_server::secrets::ensure_master_key(
         &dir.path()
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
@@ -517,12 +514,9 @@ async fn overview_and_metrics_report_true_state() {
 async fn metrics_public_when_auth_disabled() {
     // `[metrics] auth = false`：/metrics 公开（无凭证 200）。
     let dir = tempfile::tempdir().expect("临时数据目录");
-    let pool = sisyphus_storage::sqlite::bootstrap_with_migrations(
-        dir.path(),
-        &sisyphus_persistence::SQLITE_MIGRATIONS,
-    )
-    .await
-    .expect("bootstrap");
+    let pool = common::sqlite::migrated_pool(dir.path())
+        .await
+        .expect("bootstrap");
     let master_key = sisyphus_server::secrets::ensure_master_key(
         &dir.path()
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),

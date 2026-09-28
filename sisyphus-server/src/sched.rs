@@ -883,12 +883,9 @@ mod tests {
             crate::config::Overrides::default(),
         )
         .expect("目录布局");
-        let pool = sisyphus_storage::sqlite::bootstrap_with_migrations(
-            dir.path(),
-            &sisyphus_persistence::SQLITE_MIGRATIONS,
-        )
-        .await
-        .expect("bootstrap");
+        let pool = crate::sqlite_fixture::migrated_pool(dir.path())
+            .await
+            .expect("bootstrap");
         ProjectRepo::new(pool.clone())
             .create(NewProject {
                 name: "demo".into(),

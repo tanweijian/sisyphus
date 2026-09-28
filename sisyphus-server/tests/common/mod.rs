@@ -15,6 +15,8 @@
 
 #![allow(dead_code)]
 
+pub mod sqlite;
+
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
@@ -24,7 +26,6 @@ use axum::response::Response;
 use http_body_util::BodyExt;
 use sisyphus_server::api::{AppState, router};
 use sisyphus_server::config::{Config, Overrides, WEB_DIR};
-use sisyphus_storage::bundle::StoreBundle;
 use sqlx::SqlitePool;
 use tower::ServiceExt;
 
@@ -78,12 +79,7 @@ pub async fn test_app_at_with(data_dir: &Path, registration_enabled: bool) -> Te
         Overrides::default(),
     )
     .expect("test config");
-    let stores = StoreBundle::open_sqlite_with_migrations(
-        data_dir,
-        &sisyphus_persistence::SQLITE_MIGRATIONS,
-    )
-    .await
-    .expect("bootstrap");
+    let stores = sqlite::migrated_bundle(data_dir).await.expect("bootstrap");
     let pool = stores.sqlite_pool_compat().clone();
     let web = data_dir.join(WEB_DIR);
     // 主密钥按生产首启语义生成/读回（与二进制 main 同装配，票 B2b-T6）。

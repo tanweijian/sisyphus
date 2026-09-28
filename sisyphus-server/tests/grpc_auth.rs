@@ -7,6 +7,9 @@
 //! last_seen / system_labels / disk_usage 入库可查），不停靠内部循环细节。
 //! 客户端上行流经 mpsc 通道驱动（连上后可继续发心跳/其他帧）。
 
+#[path = "common/sqlite.rs"]
+mod sqlite_fixture;
+
 use sisyphus_proto::agent::{
     ChannelMessage, DiskUsage, Handshake, Heartbeat, Version,
     agent_channel_client::AgentChannelClient, channel_message::Kind,
@@ -46,12 +49,9 @@ struct Harness {
 
 async fn harness() -> Harness {
     let dir = tempfile::tempdir().expect("临时数据目录");
-    let pool = sisyphus_storage::sqlite::bootstrap_with_migrations(
-        dir.path(),
-        &sisyphus_persistence::SQLITE_MIGRATIONS,
-    )
-    .await
-    .expect("bootstrap");
+    let pool = sqlite_fixture::migrated_pool(dir.path())
+        .await
+        .expect("bootstrap");
     let master_key = sisyphus_server::secrets::ensure_master_key(
         &dir.path()
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),

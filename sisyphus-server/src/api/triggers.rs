@@ -510,12 +510,9 @@ mod tests {
             crate::config::Overrides::default(),
         )
         .expect("目录布局");
-        let stores = sisyphus_storage::bundle::StoreBundle::open_sqlite_with_migrations(
-            dir.path(),
-            &sisyphus_persistence::SQLITE_MIGRATIONS,
-        )
-        .await
-        .expect("bootstrap");
+        let stores = crate::sqlite_fixture::migrated_bundle(dir.path())
+            .await
+            .expect("bootstrap");
         let state = AppState::from_bundle(
             stores,
             dir.path().to_path_buf(),

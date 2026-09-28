@@ -13,6 +13,9 @@
 //! 下发。时间语义（超时/宽限）经事件驱动与假时钟由内联单测覆盖，此处只
 //! 验「真实下发闭环」的行为结果。
 
+#[path = "common/sqlite.rs"]
+mod sqlite_fixture;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -53,12 +56,9 @@ struct Harness {
 
 async fn harness() -> Harness {
     let dir = tempfile::tempdir().expect("临时数据目录");
-    let pool = sisyphus_storage::sqlite::bootstrap_with_migrations(
-        dir.path(),
-        &sisyphus_persistence::SQLITE_MIGRATIONS,
-    )
-    .await
-    .expect("bootstrap");
+    let pool = sqlite_fixture::migrated_pool(dir.path())
+        .await
+        .expect("bootstrap");
     let master_key = sisyphus_server::secrets::ensure_master_key(
         &dir.path()
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),

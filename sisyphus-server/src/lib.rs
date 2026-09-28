@@ -25,6 +25,9 @@ pub mod scm;
 pub mod secrets;
 pub mod setup_access;
 pub mod snapshot;
+#[cfg(test)]
+#[path = "../tests/common/sqlite.rs"]
+pub(crate) mod sqlite_fixture;
 /// 持久化接口的兼容导出；实现位于 `sisyphus-storage`。
 pub mod storage {
     pub use sisyphus_storage::object_store::*;

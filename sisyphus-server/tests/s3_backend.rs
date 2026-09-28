@@ -1,5 +1,8 @@
 //! 票 #122：S3 启动校验与连接自检，覆盖错误凭据、缺失 bucket、误换配置。
 
+#[path = "common/sqlite.rs"]
+mod sqlite_fixture;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -222,12 +225,9 @@ async fn pool() -> (tempfile::TempDir, SqlitePool) {
         sisyphus_server::config::Overrides::default(),
     )
     .expect("layout");
-    let pool = sisyphus_storage::sqlite::bootstrap_with_migrations(
-        dir.path(),
-        &sisyphus_persistence::SQLITE_MIGRATIONS,
-    )
-    .await
-    .expect("bootstrap");
+    let pool = sqlite_fixture::migrated_pool(dir.path())
+        .await
+        .expect("bootstrap");
     (dir, pool)
 }
 
