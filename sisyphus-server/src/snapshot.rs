@@ -16,7 +16,7 @@ mod tests {
             crate::config::Overrides::default(),
         )
         .expect("目录布局");
-        let pool = crate::store::bootstrap(dir.path())
+        let pool = sisyphus_storage::sqlite::bootstrap(dir.path())
             .await
             .expect("bootstrap");
         ProjectRepo::new(pool.clone())

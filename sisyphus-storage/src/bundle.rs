@@ -1,4 +1,4 @@
-//! Server 存储组合根。SQLite 兼容入口只供尚未迁移的调用方使用。
+//! Server 存储组合根。SQLite 专有的池与查询由 `sqlite` 适配器持有。
 
 use std::{future::Future, path::Path, pin::Pin, sync::Arc};
 
@@ -7,12 +7,9 @@ use sqlx::SqlitePool;
 use crate::{
     agents::{registry::AgentRepo, upgrade_packages::UpgradePackageRepo},
     artifacts::{ArtifactMetadataRepo, deletions::DeletionRepo},
-    database::{self, StoreError},
+    database::StoreError,
     execution::{builds::BuildRepo, jobs::JobRepo},
-    logs::{
-        BuildLogStore, LocalLogArchiveStore,
-        agent_log_buffers::{self, LogBufferReport},
-    },
+    logs::{BuildLogStore, LocalLogArchiveStore, agent_log_buffers::LogBufferReport},
     maintenance::{cleanup, consistency},
     object_store::{S3BackendIdentity, S3Client, S3Config, S3IdentityRepo, StorageError},
     projects::{
@@ -27,7 +24,8 @@ use crate::{
         users::{User, UserRepo},
     },
     smtp_config::SmtpConfigRepo,
-    snapshot::{self, RecentBuild, Snapshot},
+    snapshot::{RecentBuild, Snapshot},
+    sqlite::adapter::SqliteAdapter,
 };
 
 /// 仓储操作的可发送异步结果。
@@ -66,7 +64,7 @@ impl SetupRepository for UserRepo {
 /// 一组来自同一后端的存储能力。旧 SQLite 仓储随迁移逐步收进业务接口。
 #[derive(Debug, Clone)]
 pub struct StoreBundle {
-    pool: SqlitePool,
+    sqlite: SqliteAdapter,
     /// 首次初始化的后端中立仓储与事务能力。
     pub setup: Arc<dyn SetupRepository>,
     /// 构建仓储的过渡入口。
@@ -110,11 +108,18 @@ pub struct StoreBundle {
 impl StoreBundle {
     /// 打开并迁移 SQLite，然后用同一连接池装配全部能力。
     pub async fn open_sqlite(data_dir: &Path) -> Result<Self, StoreError> {
-        Ok(Self::from_sqlite_pool(database::bootstrap(data_dir).await?))
+        Ok(Self::from_sqlite_adapter(
+            SqliteAdapter::open(data_dir).await?,
+        ))
     }
 
     /// 已开池调用方的兼容装配入口；生产启动应使用 [`Self::open_sqlite`]。
     pub fn from_sqlite_pool(pool: SqlitePool) -> Self {
+        Self::from_sqlite_adapter(SqliteAdapter::from_pool(pool))
+    }
+
+    fn from_sqlite_adapter(sqlite: SqliteAdapter) -> Self {
+        let pool = sqlite.pool().clone();
         let users = UserRepo::new(pool.clone());
         Self {
             setup: Arc::new(users.clone()),
@@ -136,7 +141,7 @@ impl StoreBundle {
             deletions: DeletionRepo::new(pool.clone()),
             upgrade_packages: UpgradePackageRepo::new(pool.clone()),
             s3_identity: S3IdentityRepo::new(pool.clone()),
-            pool,
+            sqlite,
         }
     }
 
@@ -145,7 +150,7 @@ impl StoreBundle {
         &self,
         agent_id: i64,
     ) -> Result<Option<LogBufferReport>, StoreError> {
-        agent_log_buffers::latest(&self.pool, agent_id).await
+        self.sqlite.latest_agent_log_buffer(agent_id).await
     }
 
     /// 保存 Agent 最近一次日志缓冲报告。
@@ -154,12 +159,12 @@ impl StoreBundle {
         agent_id: i64,
         report: &LogBufferReport,
     ) -> Result<(), StoreError> {
-        agent_log_buffers::report(&self.pool, agent_id, report).await
+        self.sqlite.report_agent_log_buffer(agent_id, report).await
     }
 
     /// 概览和指标共同使用的当前业务快照。
     pub async fn snapshot(&self) -> Result<Snapshot, StoreError> {
-        snapshot::compute(&self.pool).await
+        self.sqlite.snapshot().await
     }
 
     /// 在可见项目内列出最近活动的构建。
@@ -168,18 +173,12 @@ impl StoreBundle {
         visible: &[crate::projects::repository::Project],
         limit: usize,
     ) -> Result<Vec<RecentBuild>, StoreError> {
-        snapshot::recent_builds(&self.pool, visible, limit).await
+        self.sqlite.recent_builds(visible, limit).await
     }
 
     /// 任务所属项目是否仍可写入。
     pub async fn build_project_active(&self, build_id: i64) -> Result<bool, StoreError> {
-        Ok(sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM builds b JOIN projects p ON p.id = b.project_id \
-             WHERE b.id = ? AND p.lifecycle = 'active')",
-        )
-        .bind(build_id)
-        .fetch_one(&self.pool)
-        .await?)
+        self.sqlite.build_project_active(build_id).await
     }
 
     /// 校验新 S3 配置与已持久化对象引用的身份相容。
@@ -202,7 +201,9 @@ impl StoreBundle {
         s3: Option<&S3Client>,
         deep_hash: bool,
     ) -> Result<consistency::ConsistencyReport, StoreError> {
-        consistency::run(&self.pool, artifacts_root, s3, deep_hash).await
+        self.sqlite
+            .check_consistency(artifacts_root, s3, deep_hash)
+            .await
     }
 
     /// 裁剪终态构建的数据，保留构建历史。
@@ -212,12 +213,14 @@ impl StoreBundle {
         build_id: i64,
         s3: Option<&S3Client>,
     ) -> Result<cleanup::CleanupReport, StoreError> {
-        cleanup::delete_build_data_with_s3(&self.pool, artifacts_root, build_id, s3).await
+        self.sqlite
+            .delete_build_data(artifacts_root, build_id, s3)
+            .await
     }
 
     /// 删除已标记为永久丢失的日志归档正文。
     pub async fn cleanup_lost_archives(&self, s3: Option<&S3Client>) -> Result<(), StoreError> {
-        cleanup::cleanup_lost_archives(&self.pool, s3).await
+        self.sqlite.cleanup_lost_archives(s3).await
     }
 
     /// 启动可选 S3 并检查与已持久化对象身份相容。
@@ -236,14 +239,9 @@ impl StoreBundle {
         log_retention_days: i64,
         s3: Option<Arc<S3Client>>,
     ) {
-        cleanup::run_daily_cleanup_with_log_retention(
-            self.pool.clone(),
-            artifacts_root,
-            retention_days,
-            log_retention_days,
-            s3,
-        )
-        .await;
+        self.sqlite
+            .run_daily_cleanup(artifacts_root, retention_days, log_retention_days, s3)
+            .await;
     }
 
     /// 装配共享同一后端的旧日志存储与终态归档。
@@ -251,27 +249,82 @@ impl StoreBundle {
         &self,
         data_dir: &Path,
     ) -> Result<(BuildLogStore, LocalLogArchiveStore), StoreError> {
-        let archives = LocalLogArchiveStore::new(self.pool.clone(), data_dir.join("log-archives"));
-        let logs = BuildLogStore::open(&self.pool)
-            .await?
-            .with_archive(archives.clone());
-        Ok((logs, archives))
+        self.sqlite.open_log_stores(data_dir).await
     }
 
     /// 装配沿用当前保留策略的产物元数据能力。
     pub fn artifact_metadata(&self, retention_days: i64) -> ArtifactMetadataRepo {
-        ArtifactMetadataRepo::new(self.pool.clone(), retention_days)
+        self.sqlite.artifact_metadata(retention_days)
     }
 
     /// 尚未迁移的 API 和测试代码使用的 SQLite 兼容入口。
     pub fn sqlite_pool_compat(&self) -> &SqlitePool {
-        &self.pool
+        self.sqlite.pool()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn open_sqlite_upgrades_existing_installation_and_preserves_users() {
+        let temp_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-temp");
+        std::fs::create_dir_all(&temp_root).expect("test temp root");
+        let dir = tempfile::Builder::new()
+            .tempdir_in(&temp_root)
+            .expect("data directory");
+        crate::test_support::prepare_layout(dir.path()).expect("data layout");
+
+        let stores = StoreBundle::open_sqlite(dir.path())
+            .await
+            .expect("first open");
+        stores
+            .users
+            .create("existing-admin", "stored-hash", true)
+            .await
+            .expect("existing user");
+        drop(stores);
+
+        // 现有库停在 0031，升级时仅应用 0032。保留用户行作为迁移真实输入。
+        let pool = crate::sqlite::bootstrap(dir.path())
+            .await
+            .expect("open existing db");
+        sqlx::query("DROP TABLE instance_setup")
+            .execute(&pool)
+            .await
+            .expect("remove new schema");
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 32")
+            .execute(&pool)
+            .await
+            .expect("restore old version");
+        pool.close().await;
+
+        let upgraded = StoreBundle::open_sqlite(dir.path()).await.expect("upgrade");
+        assert!(!upgraded.setup.setup_needed().await.expect("setup state"));
+        assert!(
+            upgraded
+                .users
+                .get_by_username("existing-admin")
+                .await
+                .expect("lookup")
+                .is_some()
+        );
+        drop(upgraded);
+
+        let reopened = StoreBundle::open_sqlite(dir.path())
+            .await
+            .expect("repeat upgrade");
+        assert!(!reopened.setup.setup_needed().await.expect("setup state"));
+        assert!(
+            reopened
+                .users
+                .get_by_username("existing-admin")
+                .await
+                .expect("lookup")
+                .is_some()
+        );
+    }
 
     #[tokio::test]
     async fn setup_contract_rolls_back_failed_claim_and_survives_reopen() {

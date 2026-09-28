@@ -21,8 +21,6 @@ use chrono::{DateTime, Utc};
 use cron::Schedule;
 use serde::{Deserialize, Serialize};
 use sisyphus_storage::bundle::StoreBundle;
-#[cfg(test)]
-use sqlx::SqlitePool;
 
 use crate::engine::{Engine, StartBuildInput, TriggerDetail};
 use crate::scm::ScmProbe;
@@ -188,11 +186,6 @@ impl TriggerEngine {
             projects: stores.projects.clone(),
             probe,
         }
-    }
-
-    #[cfg(test)]
-    fn new(engine: Engine, pool: SqlitePool, probe: Arc<dyn ScmProbe>) -> Self {
-        Self::from_bundle(engine, &StoreBundle::from_sqlite_pool(pool), probe)
     }
 
     /// 单次扫描：处理全部启用触发器。`now` 注入（测试假时钟；生产
@@ -403,6 +396,7 @@ mod tests {
     use crate::store::projects::{NewProject, ProjectRepo, ScmType};
     use crate::store::triggers::{TriggerInput, TriggerKind};
     use sisyphus_model::pipeline::Pipeline;
+    use sqlx::SqlitePool;
     use std::sync::Arc;
 
     /// 独立临时目录 + 已迁移库 + 项目 demo（git，默认分支 main）+ 触发引擎。
@@ -415,13 +409,14 @@ mod tests {
             crate::config::Overrides::default(),
         )
         .expect("目录布局");
-        let pool = crate::store::bootstrap(dir.path())
+        let pool = sisyphus_storage::sqlite::bootstrap(dir.path())
             .await
             .expect("bootstrap");
-        let engine = Engine::new(pool.clone(), MasterKey::generate(), EventBus::new());
-        let trigger = TriggerEngine::new(
+        let stores = StoreBundle::from_sqlite_pool(pool.clone());
+        let engine = Engine::from_bundle(&stores, MasterKey::generate(), EventBus::new());
+        let trigger = TriggerEngine::from_bundle(
             engine,
-            pool.clone(),
+            &stores,
             Arc::new(FakeProbe::new()) as Arc<dyn ScmProbe>,
         );
         (dir, pool, trigger)
@@ -623,13 +618,15 @@ mod tests {
             crate::config::Overrides::default(),
         )
         .expect("目录布局");
-        let pool = crate::store::bootstrap(dir.path())
+        let pool = sisyphus_storage::sqlite::bootstrap(dir.path())
             .await
             .expect("bootstrap");
         save_project_and_pipeline(&pool, scm, branch).await;
-        let engine = Engine::new(pool.clone(), MasterKey::generate(), EventBus::new());
+        let stores = StoreBundle::from_sqlite_pool(pool.clone());
+        let engine = Engine::from_bundle(&stores, MasterKey::generate(), EventBus::new());
         let probe = Arc::new(FakeProbe::new());
-        let trigger = TriggerEngine::new(engine, pool.clone(), probe.clone() as Arc<dyn ScmProbe>);
+        let trigger =
+            TriggerEngine::from_bundle(engine, &stores, probe.clone() as Arc<dyn ScmProbe>);
         let poll = TriggerRepo::new(pool.clone())
             .create(TriggerInput {
                 project_id: 1,
@@ -1040,7 +1037,7 @@ mod tests {
             crate::config::Overrides::default(),
         )
         .expect("目录布局");
-        let pool = crate::store::bootstrap(dir.path())
+        let pool = sisyphus_storage::sqlite::bootstrap(dir.path())
             .await
             .expect("bootstrap");
         ProjectRepo::new(pool.clone())
@@ -1057,13 +1054,14 @@ mod tests {
             .await
             .expect("保存定义");
         let master_key = MasterKey::generate();
-        let engine = Engine::new(pool.clone(), master_key, EventBus::new());
+        let stores = StoreBundle::from_sqlite_pool(pool.clone());
+        let engine = Engine::from_bundle(&stores, master_key, EventBus::new());
         let probe = Arc::new(SystemScmProbe::new(
             ScmCredentialRepo::new(pool.clone()),
             master_key,
             ScmBins::default(),
         )) as Arc<dyn ScmProbe>;
-        let trigger = TriggerEngine::new(engine, pool.clone(), probe);
+        let trigger = TriggerEngine::from_bundle(engine, &stores, probe);
         let poll = TriggerRepo::new(pool.clone())
             .create(TriggerInput {
                 project_id: 1,

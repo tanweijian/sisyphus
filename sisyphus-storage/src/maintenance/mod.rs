@@ -1,6 +1,8 @@
 //! 跨产物和日志的保留策略及一致性检查。
 
+#[path = "../sqlite/maintenance/cleanup.rs"]
 pub mod cleanup;
+#[path = "../sqlite/maintenance/consistency.rs"]
 pub mod consistency;
 
 /// 本地产物默认保留天数。

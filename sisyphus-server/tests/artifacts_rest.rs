@@ -15,12 +15,12 @@ use http_body_util::BodyExt;
 use sha2::{Digest, Sha256};
 use sisyphus_model::pipeline::{ArtifactDownload, Job, Pipeline, Revision, Stage};
 use sisyphus_model::validate::BuildSnapshot;
+use sisyphus_server::api;
 use sisyphus_server::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
 use sisyphus_server::store::agents::NewAgent;
 use sisyphus_server::store::builds::{BuildRepo, BuildRow, StartBuild, TriggerSource};
 use sisyphus_server::store::jobs::{JobRepo, NewJob};
 use sisyphus_server::store::projects::{NewProject, ProjectRepo, ScmType};
-use sisyphus_server::{api, store};
 
 struct Harness {
     _dir: tempfile::TempDir,
@@ -38,7 +38,9 @@ struct Harness {
 
 async fn harness() -> Harness {
     let dir = tempfile::tempdir().expect("临时数据目录");
-    let pool = store::bootstrap(dir.path()).await.expect("bootstrap");
+    let pool = sisyphus_storage::sqlite::bootstrap(dir.path())
+        .await
+        .expect("bootstrap");
     let master_key = sisyphus_server::secrets::ensure_master_key(
         &dir.path()
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),

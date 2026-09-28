@@ -1,7 +1,9 @@
 //! 构建产物的元数据、字节与删除生命周期。
 
 pub mod contract;
+#[path = "../sqlite/artifacts/deletions.rs"]
 pub mod deletions;
+#[path = "../sqlite/artifacts/repository.rs"]
 pub mod repository;
 
 /// 本地产物目录名。

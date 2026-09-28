@@ -12,8 +12,11 @@ pub mod maintenance;
 pub mod object_store;
 pub mod projects;
 pub mod security;
+#[path = "sqlite/smtp_config.rs"]
 pub mod smtp_config;
+#[path = "sqlite/snapshot.rs"]
 pub mod snapshot;
+pub mod sqlite;
 
 pub use object_store::S3Config;
 

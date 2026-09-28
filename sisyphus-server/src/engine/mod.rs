@@ -34,8 +34,6 @@ use sisyphus_model::pipeline::{Job, Pipeline, Revision, Stage};
 pub use sisyphus_model::trigger::{ParameterOverride, TriggerDetail, trigger_by};
 use sisyphus_model::validate::BuildSnapshot;
 use sisyphus_storage::bundle::StoreBundle;
-#[cfg(test)]
-use sqlx::SqlitePool;
 
 use crate::events::{Event, EventBus};
 use crate::secrets::MasterKey;
@@ -72,12 +70,6 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// 测试兼容入口；运行时从 StoreBundle 装配。
-    #[cfg(test)]
-    pub fn new(pool: SqlitePool, master_key: MasterKey, bus: EventBus) -> Self {
-        Self::from_bundle(&StoreBundle::from_sqlite_pool(pool), master_key, bus)
-    }
-
     /// 从 Server 组合根注入同一组存储能力。
     pub fn from_bundle(stores: &StoreBundle, master_key: MasterKey, bus: EventBus) -> Self {
         Self {
@@ -735,6 +727,7 @@ mod tests {
     use sisyphus_model::pipeline::{
         EnvVar, ExecutionEnv, Parameter, ParameterType, ParameterValue, Shell, Step,
     };
+    use sqlx::SqlitePool;
 
     /// 独立临时目录 + 已迁移库 + 项目 demo（engine 缝测试形态）。
     async fn fixture() -> (tempfile::TempDir, SqlitePool, Engine) {
@@ -745,7 +738,7 @@ mod tests {
             crate::config::Overrides::default(),
         )
         .expect("目录布局");
-        let pool = crate::store::bootstrap(dir.path())
+        let pool = sisyphus_storage::sqlite::bootstrap(dir.path())
             .await
             .expect("bootstrap");
         ProjectRepo::new(pool.clone())
@@ -757,7 +750,11 @@ mod tests {
             })
             .await
             .expect("建项目");
-        let engine = Engine::new(pool.clone(), MasterKey::generate(), EventBus::new());
+        let engine = Engine::from_bundle(
+            &StoreBundle::from_sqlite_pool(pool.clone()),
+            MasterKey::generate(),
+            EventBus::new(),
+        );
         (dir, pool, engine)
     }
 
@@ -1310,7 +1307,11 @@ mod tests {
         let (_dir, pool, _engine) = fixture().await;
         let key_path = _dir.path().join("master.key");
         let key = crate::secrets::ensure_master_key(&key_path).expect("密钥");
-        let engine_with_key = Engine::new(pool.clone(), key, EventBus::new());
+        let engine_with_key = Engine::from_bundle(
+            &StoreBundle::from_sqlite_pool(pool.clone()),
+            key,
+            EventBus::new(),
+        );
         let blob = crate::secrets::encrypt(&key, b"deploy-value").expect("加密");
         engine_with_key
             .secrets

@@ -883,7 +883,7 @@ mod tests {
             crate::config::Overrides::default(),
         )
         .expect("目录布局");
-        let pool = crate::store::bootstrap(dir.path())
+        let pool = sisyphus_storage::sqlite::bootstrap(dir.path())
             .await
             .expect("bootstrap");
         ProjectRepo::new(pool.clone())
@@ -932,17 +932,13 @@ mod tests {
 
         let dispatcher = Arc::new(FakeDispatcher::default());
         dispatcher.online.store(true, Ordering::SeqCst);
-        let engine = crate::engine::Engine::new(
-            pool.clone(),
+        let stores = StoreBundle::from_sqlite_pool(pool.clone());
+        let engine = crate::engine::Engine::from_bundle(
+            &stores,
             crate::secrets::MasterKey::generate(),
             EventBus::new(),
         );
-        let sched = Scheduler::new(
-            engine,
-            &StoreBundle::from_sqlite_pool(pool.clone()),
-            dispatcher.clone(),
-            10,
-        );
+        let sched = Scheduler::new(engine, &stores, dispatcher.clone(), 10);
 
         if !agent_labels.is_empty() {
             let agent_json = serde_json::to_string(&agent_labels).expect("json");

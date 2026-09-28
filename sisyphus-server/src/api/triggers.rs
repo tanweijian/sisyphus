@@ -510,11 +510,11 @@ mod tests {
             crate::config::Overrides::default(),
         )
         .expect("目录布局");
-        let pool = crate::store::bootstrap(dir.path())
+        let stores = sisyphus_storage::bundle::StoreBundle::open_sqlite(dir.path())
             .await
             .expect("bootstrap");
         let state = AppState::from_bundle(
-            sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool),
+            stores,
             dir.path().to_path_buf(),
             false,
             MasterKey::generate(),

@@ -21,7 +21,7 @@ pub use sisyphus_storage::security::credentials::*;
 use crate::store::StoreError;
 
 /// Server 公开的项目角色；值域由 `sisyphus-model` 定义。
-/// 保留原有 `Role::parse -> StoreError` 接口。
+/// 保留 `Role::parse -> StoreError` 接口。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
     /// 只读。
@@ -58,14 +58,11 @@ impl Role {
         ModelRole::from(self).as_str()
     }
 
-    /// 从落库文本解析；未知值沿用原有的数据库列解码错误。
+    /// 从落库文本解析；未知值视为存储数据损坏。
     pub fn parse(value: &str) -> Result<Self, StoreError> {
-        ModelRole::parse(value).map(Self::from).map_err(|message| {
-            StoreError::Db(sqlx::Error::ColumnDecode {
-                index: "role".into(),
-                source: message.into(),
-            })
-        })
+        ModelRole::parse(value)
+            .map(Self::from)
+            .map_err(StoreError::InvalidStoredValue)
     }
 
     /// 是否满足该项目动作的最低角色档位。
@@ -372,10 +369,7 @@ mod tests {
             assert_eq!(Role::parse(role.as_str()).expect("合法取值域"), role);
         }
         let error: StoreError = Role::parse("owner").expect_err("未知角色应视为库损坏");
-        assert!(matches!(
-            error,
-            StoreError::Db(sqlx::Error::ColumnDecode { .. })
-        ));
+        assert!(matches!(error, StoreError::InvalidStoredValue(_)));
         assert_eq!(Role::Admin.as_str(), "admin");
     }
 

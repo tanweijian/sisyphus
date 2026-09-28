@@ -3,6 +3,7 @@
 pub mod config;
 pub mod keys;
 pub mod s3;
+#[path = "../sqlite/object_store/s3_identity.rs"]
 pub mod s3_identity;
 
 use sqlx::SqlitePool;

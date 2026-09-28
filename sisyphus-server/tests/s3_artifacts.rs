@@ -368,7 +368,9 @@ async fn harness_with_setup_mode(
 ) -> Harness {
     let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     let dir = tempfile::tempdir_in(target).expect("临时数据目录");
-    let pool = store::bootstrap(dir.path()).await.expect("bootstrap");
+    let pool = sisyphus_storage::sqlite::bootstrap(dir.path())
+        .await
+        .expect("bootstrap");
     let master_key = sisyphus_server::secrets::ensure_master_key(
         &dir.path()
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),

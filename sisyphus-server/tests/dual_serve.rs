@@ -8,16 +8,18 @@ use sisyphus_proto::agent::{
     ChannelMessage, Handshake, Version, agent_channel_client::AgentChannelClient,
     channel_message::Kind,
 };
-use sisyphus_server::{api, grpc, store};
+use sisyphus_server::{api, grpc};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
 async fn rest_and_grpc_serve_side_by_side() {
     // 与二进制 main 相同的装配：REST 走 api::router(AppState, web 覆盖目录)
-    // （池经 store::bootstrap），gRPC 走 grpc::service()。
+    // （池经 SQLite 适配器 bootstrap），gRPC 走 grpc::service()。
     let dir = tempfile::tempdir().expect("临时数据目录");
-    let pool = store::bootstrap(dir.path()).await.expect("bootstrap");
+    let pool = sisyphus_storage::sqlite::bootstrap(dir.path())
+        .await
+        .expect("bootstrap");
     let master_key = sisyphus_server::secrets::ensure_master_key(
         &dir.path()
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),

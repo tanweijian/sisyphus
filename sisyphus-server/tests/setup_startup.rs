@@ -94,7 +94,9 @@ async fn startup_prints_one_rotating_token_only_until_setup_completes() {
     );
     assert!(!second_log.contains(second_tokens[0]));
 
-    let pool = sisyphus_server::store::bootstrap(dir.path()).await.unwrap();
+    let pool = sisyphus_storage::sqlite::bootstrap(dir.path())
+        .await
+        .unwrap();
     let hash = sisyphus_server::auth::hash_password("owner-password").await;
     let created = sisyphus_server::store::users::UserRepo::new(pool.clone())
         .create_first_admin("owner", &hash)

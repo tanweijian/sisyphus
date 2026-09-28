@@ -35,13 +35,12 @@ pub mod store {
     };
     pub use sisyphus_storage::artifacts::{
         ARTIFACT_NAME_MAX, ArtifactBackend, ArtifactMeta, ArtifactMetaRepo, ArtifactMetadataRepo,
-        ArtifactState, ArtifactStore, ByteStream, LocalDiskArtifactStore, SqliteArtifactMetaRepo,
-        validate_artifact_name,
+        ArtifactState, ArtifactStore, ByteStream, LocalDiskArtifactStore, validate_artifact_name,
     };
-    pub use sisyphus_storage::database::{StoreError, bootstrap, now_ms};
+    pub use sisyphus_storage::database::{StoreError, now_ms};
     pub use sisyphus_storage::logs::{
         ArchiveIndex, ArchiveStatus, BuildLogStore, LocalLogArchiveStore, LogChunk, LogLocation,
-        LogStore, SqliteLogStore,
+        LogStore,
     };
     pub use sisyphus_storage::maintenance::{
         CLEANUP_INTERVAL, CleanupReport, ConsistencyBacklog, ConsistencyFinding, ConsistencyReport,

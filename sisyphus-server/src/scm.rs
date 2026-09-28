@@ -1054,7 +1054,7 @@ mod tests {
             config::Overrides::default(),
         )
         .expect("目录布局");
-        let pool = crate::store::bootstrap(dir.path())
+        let pool = sisyphus_storage::sqlite::bootstrap(dir.path())
             .await
             .expect("bootstrap");
         let project = ProjectRepo::new(pool.clone())

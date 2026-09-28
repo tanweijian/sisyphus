@@ -26,7 +26,7 @@ use sisyphus_server::engine::{StartBuildInput, TriggerDetail};
 use sisyphus_server::store::agents::NewAgent;
 use sisyphus_server::store::builds::{BuildStatus, TriggerSource};
 use sisyphus_server::store::projects::{NewProject, ProjectRepo, ScmType};
-use sisyphus_server::{api, grpc, sched, store};
+use sisyphus_server::{api, grpc, sched};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::metadata::MetadataValue;
@@ -57,7 +57,9 @@ struct Harness {
 
 async fn harness() -> Harness {
     let dir = tempfile::tempdir().expect("临时数据目录");
-    let pool = store::bootstrap(dir.path()).await.expect("bootstrap");
+    let pool = sisyphus_storage::sqlite::bootstrap(dir.path())
+        .await
+        .expect("bootstrap");
     let master_key = sisyphus_server::secrets::ensure_master_key(
         &dir.path()
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
@@ -512,7 +514,9 @@ async fn overview_and_metrics_report_true_state() {
 async fn metrics_public_when_auth_disabled() {
     // `[metrics] auth = false`：/metrics 公开（无凭证 200）。
     let dir = tempfile::tempdir().expect("临时数据目录");
-    let pool = store::bootstrap(dir.path()).await.expect("bootstrap");
+    let pool = sisyphus_storage::sqlite::bootstrap(dir.path())
+        .await
+        .expect("bootstrap");
     let master_key = sisyphus_server::secrets::ensure_master_key(
         &dir.path()
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),

@@ -14,7 +14,7 @@ use sisyphus_proto::agent::{
 use sisyphus_server::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
 use sisyphus_server::sched::SchedulerHandle;
 use sisyphus_server::store::agents::NewAgent;
-use sisyphus_server::{api, grpc, store};
+use sisyphus_server::{api, grpc};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -46,7 +46,9 @@ struct Harness {
 
 async fn harness() -> Harness {
     let dir = tempfile::tempdir().expect("临时数据目录");
-    let pool = store::bootstrap(dir.path()).await.expect("bootstrap");
+    let pool = sisyphus_storage::sqlite::bootstrap(dir.path())
+        .await
+        .expect("bootstrap");
     let master_key = sisyphus_server::secrets::ensure_master_key(
         &dir.path()
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
