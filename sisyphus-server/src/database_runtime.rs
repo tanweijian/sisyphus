@@ -23,7 +23,7 @@ use sisyphus_storage::{
 
 use crate::{
     api::{
-        auth::{CredentialsRequest, SetupCompleteRequest, SetupVerifyRequest},
+        auth::{CredentialsRequest, MeResponse, SetupCompleteRequest, SetupVerifyRequest},
         csrf,
         error::{ApiError, parse_body},
         web,
@@ -86,6 +86,16 @@ impl Runtime {
             Some(store) => store.setup_needed().await?,
             None => true,
         };
+        // SQLite validates the local master key before assembling the normal
+        // service surface. Keep PostgreSQL startup fail-fast as well: a
+        // missing or corrupt key must stop the instance before it can accept
+        // requests that would later fail while reading or writing secrets.
+        if postgres.is_some() && !setup_needed {
+            ensure_master_key(&config).map_err(|error| match error {
+                sisyphus_storage::security::crypto::SecretsError::Io(error) => PgError::Io(error),
+                error => PgError::Query(format!("主密钥初始化失败：{error}")),
+            })?;
+        }
         if postgres.is_some() && !setup_needed && !complete_path.is_file() {
             write_identity(&complete_path, "complete").map_err(PgError::Io)?;
         }
@@ -136,6 +146,12 @@ impl Runtime {
             Err(ApiError::unauthorized())
         }
     }
+}
+
+fn ensure_master_key(
+    config: &Config,
+) -> Result<(), sisyphus_storage::security::crypto::SecretsError> {
+    crate::secrets::ensure_master_key(&config.master_key_path).map(|_| ())
 }
 
 impl From<&PostgresSettings> for Connection {
@@ -249,6 +265,7 @@ fn router(runtime: Runtime, web_dir: PathBuf) -> Router {
         .route("/auth/setup/verify", post(setup_verify))
         .route("/auth/setup/config", get(setup_config))
         .route("/auth/setup/complete", post(setup_complete))
+        .route("/auth/register", post(register))
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
         .route("/auth/me", get(me))
@@ -556,6 +573,8 @@ async fn setup_complete(
             PgStore::probe(&settings.into())
                 .await
                 .map_err(pg_api_error)?;
+            ensure_master_key(&runtime.config)
+                .map_err(|error| ApiError::internal("master key", &error))?;
             persist_storage(&runtime, &request, s3_patch.as_ref(), storage_changed)?;
             crate::database_config::persist(
                 &runtime.config.data_dir.join(CONFIG_FILE_NAME),
@@ -825,6 +844,63 @@ async fn login(
     Ok(response)
 }
 
+async fn register(
+    State(runtime): State<Runtime>,
+    body: Bytes,
+) -> Result<(StatusCode, Json<MeResponse>), ApiError> {
+    if !runtime.config.registration_enabled {
+        return Err(ApiError::forbidden("注册开关未开启：账号由全局管理员创建"));
+    }
+    let store = runtime
+        .postgres
+        .read()
+        .await
+        .clone()
+        .ok_or_else(|| ApiError::forbidden("请先完成数据库初始化"))?;
+    if store.setup_needed().await.map_err(pg_api_error)? {
+        return Err(ApiError::forbidden(
+            "注册不可用：请先完成初始化引导（创建全局管理员）",
+        ));
+    }
+    if store
+        .management()
+        .list_users()
+        .await
+        .map_err(ApiError::from)?
+        .is_empty()
+    {
+        return Err(ApiError::forbidden(
+            "注册不可用：请先完成初始化引导（创建全局管理员）",
+        ));
+    }
+    let request: CredentialsRequest = parse_body(&body)?;
+    crate::api::auth::validate_new_account(&request.username, &request.password)?;
+    let hash = hash_password(&request.password).await;
+    let user = store
+        .management()
+        .create_user(request.username.trim(), &hash, false)
+        .await
+        .map_err(ApiError::from)?;
+    store
+        .management()
+        .audit(
+            now_ms(),
+            &user.username,
+            "user_created",
+            None,
+            Some(&json!({"username": user.username}).to_string()),
+        )
+        .await
+        .map_err(ApiError::from)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(MeResponse {
+            username: user.username,
+            is_admin: user.is_admin,
+        }),
+    ))
+}
+
 async fn authenticated(
     runtime: &Runtime,
     headers: &HeaderMap,
@@ -967,6 +1043,26 @@ mod tests {
         );
         headers.insert("sec-fetch-site", "same-origin".parse().expect("origin"));
         headers
+    }
+
+    #[test]
+    fn postgres_startup_master_key_policy_creates_and_validates_local_key() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
+        let config = Config::load(
+            dir.path().to_path_buf(),
+            Default::default(),
+            Default::default(),
+        )
+        .expect("config");
+
+        ensure_master_key(&config).expect("first startup creates key");
+        assert!(config.master_key_path.is_file());
+
+        std::fs::write(&config.master_key_path, [0u8; 16]).expect("corrupt key");
+        assert!(
+            ensure_master_key(&config).is_err(),
+            "corrupt key must fail startup"
+        );
     }
 
     #[tokio::test]
