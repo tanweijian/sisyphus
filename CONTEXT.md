@@ -4,6 +4,26 @@
 
 ## 词条
 
+### 存储基础设施（Storage Infrastructure）
+
+为 Server 提供关系数据库和对象存储后端能力的基础设施边界：负责连接、迁移、事务、对象字节读写及后端适配，不定义 Project、Build、Job、Artifact、Log、User 等业务概念。`sisyphus-storage` 采用此定义。
+
+_避免_: 持久化实现集合、业务仓储集合、领域存储。
+
+该基础设施只接收宿主已解析的类型化配置和路径，不读取 Server 的配置文件、环境变量或命令行参数。
+
+### 业务仓储层（Business Repository Layer）
+
+负责业务实体的查询、行映射和业务事务组合，建立在存储基础设施之上；它拥有业务 SQL 和领域持久化模型，但不拥有数据库驱动或对象存储后端实现。
+
+_避免_: 把业务仓储直接称为存储基础设施。
+
+本项目该层的 package 名称确定为 `sisyphus-persistence`。
+
+### 跨后端一致性状态机（Cross-backend Consistency State Machine）
+
+当关系数据库元数据和对象字节不能由同一事务提交时，业务持久化层用 pending、ready、deleting、lost 等状态、幂等操作和修复任务表达部分成功及恢复路径。它不是数据库或对象存储后端提供的跨系统事务。
+
 ### Server（服务端）
 
 sisyphus 的中心进程。单进程、单二进制部署，承载 web UI、REST API、pipeline 编排调度。不 master/worker 分离，不做高可用集群（v1 设计规模：~100 台 Agent、日千级构建）。

@@ -1,7 +1,7 @@
 # 0031 - 存储实现独立为 sisyphus-storage
 
 日期：2026-09-27
-状态：已接受
+状态：部分被 [ADR-0032](0032-storage-infrastructure-and-business-persistence.md) 取代
 
 数据库后端与 S3 对象存储均已有明确规划（ADR-0030、ADR-0026），原 `sisyphus-server` 内的仓储、迁移、日志归档和 S3 客户端已形成独立的实现区域。因此将其移入 workspace 的 `sisyphus-storage` crate。`sisyphus-server` 继续负责启动配置合并、授权、REST/gRPC 和编排，并依赖存储 crate；Agent 依赖树不增加存储驱动。密码及 token 哈希、静态密钥加密随落库机制一起移入存储 crate；项目角色与动作档位的值域归 `sisyphus-model`，授权执行仍在 server。
 
