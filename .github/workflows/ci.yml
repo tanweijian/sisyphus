@@ -14,18 +14,6 @@ jobs:
   build-and-test:
     needs: frontend
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_PASSWORD: test-admin
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -50,42 +38,141 @@ jobs:
       - name: Run tests
         run: cargo test --workspace
 
-      - name: Prepare PostgreSQL application account
-        env:
-          PGPASSWORD: test-admin
-        run: |
-          psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE sisyphus_app LOGIN PASSWORD 'test-app' NOSUPERUSER;"
-          psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE sisyphus_test OWNER sisyphus_app;"
-          psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE sisyphus_exec_test OWNER sisyphus_app;"
-
-      - name: PostgreSQL Setup and management contract
-        env:
-          SISYPHUS_TEST_POSTGRES_HOST: 127.0.0.1
-          SISYPHUS_TEST_POSTGRES_PORT: 5432
-          SISYPHUS_TEST_POSTGRES_DATABASE: sisyphus_test
-          SISYPHUS_TEST_POSTGRES_USERNAME: sisyphus_app
-          SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
-          SISYPHUS_TEST_POSTGRES_TLS: disable
-        run: cargo test -p sisyphus-server --lib postgres_setup_login_restart_and_identity_contract -- --ignored
-
-      - name: PostgreSQL Agent and execution contract
-        env:
-          SISYPHUS_TEST_POSTGRES_HOST: 127.0.0.1
-          SISYPHUS_TEST_POSTGRES_PORT: 5432
-          SISYPHUS_TEST_POSTGRES_DATABASE: sisyphus_exec_test
-          SISYPHUS_TEST_POSTGRES_USERNAME: sisyphus_app
-          SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
-          SISYPHUS_TEST_POSTGRES_TLS: disable
-        run: cargo test -p sisyphus-server --lib postgres_agent_api_scheduler_and_grpc_complete_build -- --ignored
-
       - name: Clippy
         run: cargo clippy --workspace -- -D warnings
+
+      # Release acceptance gate: the Server must carry both SQLx drivers while
+      # the Agent remains database-free.  Keep this check in CI so a dependency
+      # change cannot silently move a database driver into the Agent artifact.
+      - name: Check release driver boundaries
+        shell: bash
+        run: |
+          bash scripts/check-driver-boundaries.sh server
+          bash scripts/check-driver-boundaries.sh agent
 
       # sisyphus-codegen 对账校验（票 B4-T7，ADR-0009）：sisyphus-model → TS 生成产物
       # （src/model/pipeline.ts 等）与 model 当前形态一致——model 改后未 gen 或
       # 生成产物被手改即红。自检（样本码 multiset）已由 `cargo test --workspace` 覆盖。
       - name: 对账（生成产物未漂移）
         run: cargo run -p sisyphus-codegen -- check
+
+  # PostgreSQL acceptance matrix.  PostgreSQL 14 is the oldest upstream
+  # supported major at this release and 18 is the newest stable major.  The
+  # same setup contract and end-to-end Server contracts run against both real
+  # services; mocks do not establish SQL dialect or transaction behaviour.
+  postgres-contract-matrix:
+    needs: frontend
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: [14, 18]
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_PASSWORD: test-admin
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: sisyphus-web/dist
+
+      - name: Build workspace
+        run: cargo build --workspace
+
+      - name: Prepare PostgreSQL application databases
+        env:
+          PGPASSWORD: test-admin
+          PG_VERSION: ${{ matrix.postgres }}
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE sisyphus_app LOGIN PASSWORD 'test-app' NOSUPERUSER;"
+          psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE sisyphus_readonly LOGIN PASSWORD 'test-readonly' NOSUPERUSER;"
+          for suffix in contract setup exec retry upgrade lock; do
+            psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
+              -c "CREATE DATABASE sisyphus_${suffix}_${PG_VERSION} OWNER sisyphus_app;"
+          done
+          psql -h 127.0.0.1 -U postgres -d "sisyphus_retry_${PG_VERSION}" -v ON_ERROR_STOP=1 \
+            -c "REVOKE CREATE ON SCHEMA public FROM PUBLIC;"
+          psql -h 127.0.0.1 -U postgres -d "sisyphus_retry_${PG_VERSION}" -v ON_ERROR_STOP=1 \
+            -c "GRANT CREATE ON SCHEMA public TO sisyphus_app;"
+
+      - name: Shared storage contract (PostgreSQL)
+        env:
+          SISYPHUS_TEST_POSTGRES_HOST: 127.0.0.1
+          SISYPHUS_TEST_POSTGRES_PORT: 5432
+          SISYPHUS_TEST_POSTGRES_DATABASE: sisyphus_contract_${{ matrix.postgres }}
+          SISYPHUS_TEST_POSTGRES_USERNAME: sisyphus_app
+          SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
+          SISYPHUS_TEST_POSTGRES_TLS: disable
+        run: cargo test -p sisyphus-storage --lib postgres_backend_setup_contract -- --ignored
+
+      - name: Prior PostgreSQL schema upgrade
+        env:
+          SISYPHUS_TEST_POSTGRES_HOST: 127.0.0.1
+          SISYPHUS_TEST_POSTGRES_PORT: 5432
+          SISYPHUS_TEST_POSTGRES_DATABASE: sisyphus_upgrade_${{ matrix.postgres }}
+          SISYPHUS_TEST_POSTGRES_USERNAME: sisyphus_app
+          SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
+          SISYPHUS_TEST_POSTGRES_TLS: disable
+        run: cargo test -p sisyphus-storage --lib postgres_prior_schema_upgrades_without_losing_users -- --ignored
+
+      - name: Setup and identity contract (PostgreSQL)
+        env:
+          SISYPHUS_TEST_POSTGRES_HOST: 127.0.0.1
+          SISYPHUS_TEST_POSTGRES_PORT: 5432
+          SISYPHUS_TEST_POSTGRES_DATABASE: sisyphus_setup_${{ matrix.postgres }}
+          SISYPHUS_TEST_POSTGRES_USERNAME: sisyphus_app
+          SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
+          SISYPHUS_TEST_POSTGRES_TLS: disable
+        run: cargo test -p sisyphus-server --lib postgres_setup_login_restart_and_identity_contract -- --ignored
+
+      - name: Setup connection, TLS, privilege, migration failure and retry (PostgreSQL)
+        env:
+          SISYPHUS_TEST_POSTGRES_HOST: 127.0.0.1
+          SISYPHUS_TEST_POSTGRES_PORT: 5432
+          SISYPHUS_TEST_POSTGRES_DATABASE: sisyphus_retry_${{ matrix.postgres }}
+          SISYPHUS_TEST_POSTGRES_USERNAME: sisyphus_app
+          SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
+          SISYPHUS_TEST_POSTGRES_TLS: disable
+        run: cargo test -p sisyphus-server --lib postgres_setup_failures_can_retry_without_sqlite_fallback -- --ignored
+
+      - name: Agent and execution contract (PostgreSQL)
+        env:
+          SISYPHUS_TEST_POSTGRES_HOST: 127.0.0.1
+          SISYPHUS_TEST_POSTGRES_PORT: 5432
+          SISYPHUS_TEST_POSTGRES_DATABASE: sisyphus_exec_${{ matrix.postgres }}
+          SISYPHUS_TEST_POSTGRES_USERNAME: sisyphus_app
+          SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
+          SISYPHUS_TEST_POSTGRES_TLS: disable
+        run: cargo test -p sisyphus-server --lib postgres_agent_api_scheduler_and_grpc_complete_build -- --ignored
+
+      - name: Two Server processes and PostgreSQL instance lock
+        env:
+          SISYPHUS_TEST_POSTGRES_HOST: 127.0.0.1
+          SISYPHUS_TEST_POSTGRES_PORT: 5432
+          SISYPHUS_TEST_POSTGRES_DATABASE: sisyphus_lock_${{ matrix.postgres }}
+          SISYPHUS_TEST_POSTGRES_USERNAME: sisyphus_app
+          SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
+          SISYPHUS_TEST_POSTGRES_TLS: disable
+        run: cargo test -p sisyphus-server --test single_instance two_postgres_server_processes_cannot_share_an_installation -- --ignored
 
   # Agent 全平台矩阵（票 B3-T10 / #55，ADR-0010 发布矩阵 Linux/Windows）：
   # agent 只依赖 sisyphus-proto（vendored protoc 跨平台），不拉 server，故可在

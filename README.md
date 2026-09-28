@@ -22,9 +22,11 @@ cargo build --workspace
 ./target/debug/sisyphus-server --data-dir ./data
 ```
 
-首次启动自动生成 `config.toml`，进入数据库选择与 Setup。全新实例会在 Server 的专用启动输出中显示一次 Setup Token。打开 http://localhost:8080，在 Web 输入该 Token，选择 SQLite 或 PostgreSQL，然后创建首位超级管理员。SQLite 安装继续提供完整业务服务；PostgreSQL 现支持项目、Pipeline 定义及管理数据，Agent、构建执行和产物/日志关系数据将在 #173–#174 接通。重启前未完成初始化时，旧 Token 失效，以本次启动输出为准。
+首次启动自动生成 `config.toml`，进入数据库选择与 Setup。全新实例会在 Server 的专用启动输出中显示一次 Setup Token。打开 http://localhost:8080，在 Web 输入该 Token，选择 SQLite 或 PostgreSQL，然后创建首位超级管理员。两种后端都提供项目、Pipeline、Agent、构建执行、产物和日志关系数据；产物与日志正文仍保存在本地目录或独立配置的 S3。重启前未完成初始化时，旧 Token 失效，以本次启动输出为准。
 
 PostgreSQL 需事先创建数据库和非超级用户的专用应用账号，账号应拥有 `public` schema 的建表与后续迁移权限。Setup 默认验证服务端 TLS 证书及主机名；私有 CA 可填写 CA 文件路径，禁用 TLS 须显式选择。数据库密码存入受限权限的 `config.toml`，Setup 不回显密码；CLI 与环境变量覆盖文件配置且在 Setup 中只读。完成后可在同一后端轮换连接信息，Server 会校验本地与数据库的 installation ID；跨后端切换需要显式迁移。升级 PostgreSQL 前请自行备份数据库，SQLite 仍保留迁移前文件备份。
+
+发布验收覆盖 PostgreSQL 14（当前支持范围的最低稳定主版本）和 PostgreSQL 18（最新稳定主版本）；正式发布按 PostgreSQL 上游仍支持的稳定主版本提供兼容性验证。Server 发行包同时包含 SQLite 和 PostgreSQL 驱动，Agent 发行包不携带数据库驱动。部署、备份、恢复和凭据轮换步骤见 [数据库后端运维](docs/database-backend-operations.md)。
 
 省略 `--data-dir` 时，Server 先读取非空的 `SISYPHUS_DATA_DIR`，否则使用当前工作目录下的 `./data`；显式 `--data-dir` 始终优先。Setup 验证 Token 后会显示本次启动生效的数据目录、本地产物目录和主密钥路径及来源。这些启动路径在 Web 中只读；修改参数、环境变量或 `config.toml` 中的主密钥路径后需重启 Server。环境变量不会写入 `config.toml`。Agent 和项目在登录后的管理页面创建。
 

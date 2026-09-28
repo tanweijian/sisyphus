@@ -19,6 +19,12 @@ pub mod smtp_config;
 pub mod snapshot;
 pub mod sqlite;
 
+// The backend contract suite lives beside the adapters so SQLite and PostgreSQL
+// can execute the same observable setup/transaction assertions without exposing
+// driver types to production callers.
+#[cfg(test)]
+mod backend_contract;
+
 pub use object_store::S3Config;
 
 #[cfg(test)]

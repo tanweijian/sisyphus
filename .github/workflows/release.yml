@@ -100,6 +100,10 @@ jobs:
       - name: Build（release）
         run: cargo build --release -p sisyphus-${{ matrix.crate }}
 
+      - name: Verify database driver boundary
+        shell: bash
+        run: bash scripts/check-driver-boundaries.sh ${{ matrix.crate }}
+
       # 版本号取 tag 去 v 前缀，与 workspace.package.version 对齐。
       - name: 解析版本号
         id: ver

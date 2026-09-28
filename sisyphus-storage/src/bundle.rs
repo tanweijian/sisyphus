@@ -269,7 +269,7 @@ mod tests {
 
     #[tokio::test]
     async fn open_sqlite_upgrades_existing_installation_and_preserves_users() {
-        let temp_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-temp");
+        let temp_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.test-temp");
         std::fs::create_dir_all(&temp_root).expect("test temp root");
         let dir = tempfile::Builder::new()
             .tempdir_in(&temp_root)
@@ -328,7 +328,7 @@ mod tests {
 
     #[tokio::test]
     async fn setup_contract_rolls_back_failed_claim_and_survives_reopen() {
-        let temp_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-temp");
+        let temp_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.test-temp");
         std::fs::create_dir_all(&temp_root).expect("test temp root");
         let dir = tempfile::Builder::new()
             .tempdir_in(&temp_root)

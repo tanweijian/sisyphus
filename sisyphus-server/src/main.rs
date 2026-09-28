@@ -407,4 +407,30 @@ mod tests {
             .expect("explicit data dir");
         assert_eq!(explicit.data_dir, Some(PathBuf::from("/custom")));
     }
+
+    #[test]
+    fn sqlite_instance_lock_rejects_a_second_server_handle() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.test-temp");
+        std::fs::create_dir_all(&root).expect("test root");
+        let dir = tempfile::tempdir_in(root).expect("lock directory");
+        let path = dir.path().join("server.lock");
+        let first = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .expect("first lock handle");
+        first.try_lock().expect("first server owns lock");
+
+        let second = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("second lock handle");
+        assert!(second.try_lock().is_err(), "second server must be rejected");
+
+        drop(first);
+        second
+            .try_lock()
+            .expect("lock is released after server exit");
+    }
 }

@@ -12,6 +12,6 @@ Server 的持久化实现 crate，第一层按业务能力划分：
 | `maintenance/` | 清理和一致性检查的业务类型；SQLite 查询位于 `sqlite/` |
 | `object_store/` | S3 配置、客户端与对象键；SQLite 后端身份查询位于 `sqlite/` |
 
-`sisyphus-server` 负责调用、授权与编排。生产启动调用 `StoreBundle::open_sqlite` 一次，再把结果注入 API 与 Engine。首次初始化通过 `SetupRepository` 读取状态，并以原子操作写入首位管理员、审计和初始化标记；接口不包含 SQLite 类型。其余仓储目前由同一 bundle 装配为 SQLite 实现；`from_sqlite_pool` 和 `sqlite_pool_compat` 留给需要直接准备或检查数据库状态的测试。PostgreSQL 适配器及其余业务接口按 [ADR-0030](../docs/adr/0030-sqlite-or-postgresql-database-backend.md) 后续落地。拆分决定见 [ADR-0031](../docs/adr/0031-storage-crate-boundary.md)。
+`sisyphus-server` 负责调用、授权与编排。SQLite 生产启动调用 `StoreBundle::open_sqlite` 一次，再把结果注入 API 与 Engine；PostgreSQL 运行时由 `PgStore` 和对应的管理、执行、产物与日志适配器装配。两套适配器各自维护 SQL、迁移和行映射，Server 的 Setup、认证、构建、对象元数据和清理验收使用相同的可观察契约。首次初始化通过 `SetupRepository` 或 PostgreSQL 等价事务读取状态，并以原子操作写入首位管理员、审计和初始化标记。拆分决定见 [ADR-0031](../docs/adr/0031-storage-crate-boundary.md)。
 
 迁移 SQL 位于 `src/sqlite/migrations/`，由 `sqlx::migrate!` 嵌入二进制。Server 在 `store`、`storage`、`logs`、`secrets` 下提供旧路径兼容导出。运行 `cargo test -p sisyphus-storage` 检查仓储、迁移和本地/S3 辅助逻辑。

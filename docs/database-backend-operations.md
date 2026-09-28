@@ -1,0 +1,24 @@
+# SQLite 与 PostgreSQL 后端运维
+
+Sisyphus 的关系数据后端在首次 Setup 时选择，初始化后类型固定。修改同一后端的地址或凭据需要重启 Server；SQLite 与 PostgreSQL 之间没有隐式迁移。
+
+## PostgreSQL 准备
+
+部署者需要预先创建专用数据库和应用账号。应用账号必须是非超级用户，并在 `public` schema 拥有日常读写和前向迁移所需的建表、索引和修改表权限。Server 不创建数据库、角色或扩展。
+
+Setup 将 PostgreSQL 配置拆成主机、端口、数据库、账号、密码、TLS 和可选 CA 文件。TLS 默认 `verify-full`，只有明确配置 `disable` 才会关闭证书和主机名校验。密码写入数据目录下权限受限的 `config.toml`，不会出现在 Setup 响应、日志或调试输出中；CLI 和 `SISYPHUS_` 环境变量覆盖项在 Setup 中只读。
+
+## 备份与恢复
+
+- PostgreSQL 的备份和恢复由部署者负责。每次 Server 升级或 PostgreSQL 大版本升级前，先使用部署方的备份工具完成可恢复性验证；升级失败时停止 Server，恢复数据库后再启动，不要切换到 SQLite。
+- SQLite 在应用前向迁移前自动创建 `data/backups/<timestamp>/sisyphus.db` 一致性快照。生产备份仍应包含 `sisyphus.db`、`master.key`、`config.toml`、`artifacts/`、日志归档目录和未确认的 Agent 日志缓冲。
+- 选择 PostgreSQL 不会把主密钥、配置、本地产物或日志正文写入数据库。启用 S3 时，数据库只保存对象元数据和引用，S3 bucket 需要单独备份并保留生命周期规则。
+- 恢复后先保持 Agent 和调度停止，调用管理员的 `GET /api/v1/storage/consistency`（可选 `deep_hash=true`）检查关系元数据与本地/S3 正文，再恢复流水线。
+
+## 单实例与身份
+
+每个数据目录只允许一个 Server 进程。SQLite 使用数据目录锁文件；PostgreSQL 使用数据库会话级 advisory lock。第二个进程会在启动时退出，不会切换后端或消费同一实例的数据。Server 同时比较本地 `installation.id` 与 PostgreSQL `instance_identity`，误连空库或其他安装会拒绝启动。
+
+## 版本范围
+
+每个发布版本验证 PostgreSQL 支持范围内的最低和最新稳定主版本。当前 CI 矩阵为 PostgreSQL 14 和 18；发布说明会记录后续版本变化。过期主版本可能继续工作，但不属于兼容性验收范围。

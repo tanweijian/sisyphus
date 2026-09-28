@@ -1,6 +1,6 @@
 # SQLite 与 PostgreSQL 后端实施规划
 
-状态：设计已确认，尚未实施。决策依据：[ADR-0030](../adr/0030-sqlite-or-postgresql-database-backend.md)。
+状态：双后端验收测试与运维文档已补齐（#175）；PostgreSQL 14/18 的执行结果以 CI 为准。决策依据：[ADR-0030](../adr/0030-sqlite-or-postgresql-database-backend.md)。
 
 ## Problem Statement
 
@@ -76,4 +76,4 @@
 
 ## Further Notes
 
-This spec implements [ADR-0030](../adr/0030-sqlite-or-postgresql-database-backend.md), which partially supersedes [ADR-0004](../adr/0004-sqlite-sqlx-local-artifacts.md) and revises the SQLite-only migration-backup assumption in [ADR-0010](../adr/0010-v1-release-form-and-installation-experience.md). The current implementation is SQLite-specific; this spec describes the target behavior and is not evidence that PostgreSQL support already exists.
+This spec implements [ADR-0030](../adr/0030-sqlite-or-postgresql-database-backend.md), which partially supersedes [ADR-0004](../adr/0004-sqlite-sqlx-local-artifacts.md) and revises the SQLite-only migration-backup assumption in [ADR-0010](../adr/0010-v1-release-form-and-installation-experience.md). The implementation is covered by the shared setup contract, PostgreSQL 14/18 CI matrix, and release driver-boundary checks described in [数据库后端运维](../database-backend-operations.md).

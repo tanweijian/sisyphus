@@ -1,7 +1,8 @@
-//! Setup-only and PostgreSQL management runtime.
+//! Setup-only and PostgreSQL runtime.
 //!
-//! Execution and object metadata follow in #173-#174. An unselected installation
-//! never opens a SQLite database merely to present Setup.
+//! The PostgreSQL runtime includes management, execution, object metadata,
+//! logs, and retention cleanup. An unselected installation never opens a
+//! SQLite database merely to present Setup.
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
@@ -1050,6 +1051,141 @@ mod tests {
         .expect("request");
         let error = submitted_database(&runtime, &request).expect_err("fixed backend");
         assert_eq!(error.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    /// Exercises a failed real PostgreSQL Setup followed by correction in the
+    /// same Setup session. CI provides a disposable database for this test.
+    #[tokio::test]
+    #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields"]
+    async fn postgres_setup_failures_can_retry_without_sqlite_fallback() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.test-temp");
+        std::fs::create_dir_all(&root).expect("test root");
+        let dir = tempfile::tempdir_in(root).expect("data dir");
+        let read = |name: &str| {
+            std::env::var(format!("SISYPHUS_TEST_POSTGRES_{name}"))
+                .expect("PostgreSQL test setting")
+        };
+        let config = Config::load(
+            dir.path().to_path_buf(),
+            Default::default(),
+            Default::default(),
+        )
+        .expect("unselected config");
+        let runtime = Runtime::new(config).await.expect("setup runtime");
+        let headers = authorized_headers(&runtime);
+        let candidate = |username: &str, password: &str, tls: &str| {
+            json!({
+                "username":"owner", "password":"owner-password", "database_backend":"postgresql",
+                "postgres": {
+                    "host": read("HOST"),
+                    "port": read("PORT").parse::<u16>().expect("port"),
+                    "database": read("DATABASE"),
+                    "username": username,
+                    "password": password,
+                    "tls": tls
+                }
+            })
+            .to_string()
+        };
+        let error = setup_complete(
+            State(runtime.clone()),
+            headers.clone(),
+            Bytes::from(candidate(&read("USERNAME"), "wrong-password", "disable")),
+        )
+        .await
+        .expect_err("bad credentials");
+        assert_eq!(error.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(runtime.setup_needed().await.expect("retryable"));
+        assert!(!dir.path().join(crate::config::DB_FILE_NAME).exists());
+        let file = std::fs::read_to_string(dir.path().join(CONFIG_FILE_NAME)).expect("config");
+        assert!(
+            crate::config::parse_toml(&file)
+                .expect("toml")
+                .database
+                .backend
+                .is_none()
+        );
+
+        let error = setup_complete(
+            State(runtime.clone()),
+            headers.clone(),
+            Bytes::from(candidate("sisyphus_readonly", "test-readonly", "disable")),
+        )
+        .await
+        .expect_err("missing schema privilege");
+        assert_eq!(error.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            runtime
+                .setup_needed()
+                .await
+                .expect("retry after privilege failure")
+        );
+
+        let error = setup_complete(
+            State(runtime.clone()),
+            headers.clone(),
+            Bytes::from(candidate(
+                &read("USERNAME"),
+                &read("PASSWORD"),
+                "verify-full",
+            )),
+        )
+        .await
+        .expect_err("untrusted or unavailable TLS");
+        assert_eq!(error.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            runtime
+                .setup_needed()
+                .await
+                .expect("retry after TLS failure")
+        );
+
+        let options = sqlx::postgres::PgConnectOptions::new()
+            .host(&read("HOST"))
+            .port(read("PORT").parse().expect("port"))
+            .database(&read("DATABASE"))
+            .username(&read("USERNAME"))
+            .password(&read("PASSWORD"))
+            .ssl_mode(sqlx::postgres::PgSslMode::Disable);
+        let pool = sqlx::PgPool::connect_with(options)
+            .await
+            .expect("migration fixture database");
+        sqlx::query("CREATE TABLE instance_setup (broken INTEGER)")
+            .execute(&pool)
+            .await
+            .expect("conflicting prior schema");
+        let error = setup_complete(
+            State(runtime.clone()),
+            headers.clone(),
+            Bytes::from(candidate(&read("USERNAME"), &read("PASSWORD"), "disable")),
+        )
+        .await
+        .expect_err("migration failure");
+        assert_eq!(error.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            runtime
+                .setup_needed()
+                .await
+                .expect("retry after migration failure")
+        );
+        assert!(!dir.path().join(INSTALLATION_ID_FILE).exists());
+        assert!(!dir.path().join(crate::config::DB_FILE_NAME).exists());
+        sqlx::query("DROP TABLE instance_setup")
+            .execute(&pool)
+            .await
+            .expect("remove migration blocker");
+        pool.close().await;
+
+        let response = setup_complete(
+            State(runtime.clone()),
+            headers,
+            Bytes::from(candidate(&read("USERNAME"), &read("PASSWORD"), "disable")),
+        )
+        .await
+        .expect("corrected credentials");
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert!(!runtime.setup_needed().await.expect("initialized"));
+        assert!(!dir.path().join(crate::config::DB_FILE_NAME).exists());
     }
 
     /// Requires an empty disposable PostgreSQL database owned by a non-superuser.
