@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::database_config::{DatabaseConfig, DatabaseFile, DatabaseOverrides};
 use serde::Deserialize;
 pub use sisyphus_storage::artifacts::ARTIFACTS_DIR;
 pub use sisyphus_storage::database::{BACKUPS_DIR, DB_FILE_NAME};
@@ -144,6 +145,8 @@ pub enum LogArchiveBackend {
 /// 合并后的启动配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
+    /// Selected relational backend, or no choice before first Setup.
+    pub database: DatabaseConfig,
     /// 单一数据落点（ADR-0010）。
     pub data_dir: PathBuf,
     /// Source of the startup data directory; set by the CLI entry point.
@@ -196,6 +199,8 @@ pub struct Config {
 /// 同一形态的覆盖层：CLI flag 与 `SISYPHUS_` 环境变量都归约为它。
 #[derive(Default, Clone, PartialEq, Eq)]
 pub struct Overrides {
+    /// Relational database overrides.
+    pub database: DatabaseOverrides,
     /// REST 监听地址覆盖。
     pub rest_addr: Option<String>,
     /// gRPC 监听地址覆盖。
@@ -439,6 +444,13 @@ pub fn persist_setup_settings(
         ))
     })?;
     let mut file = file.expect("temporary file handle follows path");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(windows)]
+    crate::database_config::restrict_file(&temp)?;
     use std::io::Write;
     file.write_all(contents.as_bytes())?;
     file.sync_all()?;
@@ -452,13 +464,13 @@ pub fn persist_setup_settings(
 }
 
 #[cfg(not(windows))]
-fn atomic_replace_config(temp: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn atomic_replace_config(temp: &Path, destination: &Path) -> std::io::Result<()> {
     std::fs::rename(temp, destination)
 }
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn atomic_replace_config(temp: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn atomic_replace_config(temp: &Path, destination: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{
         MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
@@ -503,6 +515,9 @@ fn parse_days(value: &str) -> Result<i64, ConfigError> {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileConfig {
+    /// `[database]` backend selection.
+    #[serde(default)]
+    pub database: DatabaseFile,
     /// `[server]` 段。
     #[serde(default)]
     pub server: ServerFile,
@@ -649,6 +664,8 @@ pub struct S3File {
 /// 配置加载/合并错误。
 #[derive(Debug)]
 pub enum ConfigError {
+    /// Invalid relational database configuration.
+    InvalidDatabase(String),
     /// config.toml 语法或字段非法。
     InvalidToml(String),
     /// 监听地址不是合法的 host:port。
@@ -666,6 +683,7 @@ pub enum ConfigError {
 impl std::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            ConfigError::InvalidDatabase(e) => write!(f, "数据库配置非法：{e}"),
             ConfigError::InvalidToml(e) => write!(f, "config.toml 非法：{e}"),
             ConfigError::InvalidAddr(a) => write!(f, "监听地址非法：{a}"),
             ConfigError::InvalidLogValue(v) => write!(f, "日志取值非法：{v}"),
@@ -690,6 +708,18 @@ impl From<std::io::Error> for ConfigError {
 pub fn sample_toml() -> &'static str {
     r#"# sisyphus-server 配置文件（首次启动自动生成，修改后重启生效）
 # 优先级：CLI flag > SISYPHUS_ 前缀环境变量 > 本文件 > 内置默认值。
+
+# 新安装通过 Web Setup 选择 sqlite / postgresql；已初始化后不可切换类型。
+# PostgreSQL 需预先创建数据库和拥有 public schema DDL 权限的专用应用账号。
+# [database]
+# backend = "postgresql"
+# [database.postgres]
+# host = "db.example.com"
+# port = 5432
+# database = "sisyphus"
+# username = "sisyphus_app"
+# password = "..."
+# tls = "verify-full" # 默认；可用 ca_path 指定受信任 CA
 
 [server]
 # REST API 监听地址（默认 0.0.0.0:8080）
@@ -796,6 +826,7 @@ impl Overrides {
     pub fn from_env() -> Overrides {
         let get = |key: &str| std::env::var(key).ok().filter(|v| !v.trim().is_empty());
         Overrides {
+            database: DatabaseOverrides::from_env(),
             rest_addr: get("SISYPHUS_REST_ADDR"),
             grpc_addr: get("SISYPHUS_GRPC_ADDR"),
             log_level: get("SISYPHUS_LOG_LEVEL"),
@@ -965,8 +996,11 @@ pub fn merge(
         }
     };
     let artifact_transfer_limits = merge_artifact_transfer_limits(&file.storage)?;
+    let database =
+        crate::database_config::merge(&data_dir, &cli.database, &env.database, &file.database)?;
 
     Ok(Config {
+        database,
         data_dir,
         data_dir_source: ConfigSource::Default,
         rest_addr,
@@ -1588,6 +1622,7 @@ mod tests {
             ..Overrides::default()
         };
         let file = FileConfig {
+            database: DatabaseFile::default(),
             server: ServerFile {
                 rest_addr: Some("127.0.0.1:60004".into()),
                 grpc_addr: Some("127.0.0.1:60005".into()),

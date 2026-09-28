@@ -51,7 +51,7 @@ pub mod triggers;
 pub mod upgrade_packages;
 pub mod users;
 
-mod web;
+pub(crate) mod web;
 
 use std::path::PathBuf;
 use std::sync::Arc;

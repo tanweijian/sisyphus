@@ -305,4 +305,61 @@ describe('first-run Setup', () => {
     expect(payload).not.toHaveProperty('log_archive_backend')
     expect(payload.log_retention_days).toBe(21)
   })
+
+  it('keeps PostgreSQL CLI credentials masked and submits only editable fields', async () => {
+    const configured = structuredClone(setupPaths) as typeof setupPaths & { database: unknown }
+    const editable = (value: unknown) => ({ value, source: 'default', editable: true, restart_required: true })
+    configured.database = {
+      backend: { value: 'postgresql', source: 'cli', editable: false, restart_required: true },
+      postgres: {
+        host: { value: 'db.example.test', source: 'cli', editable: false, restart_required: true },
+        port: editable(5432), database: editable(''), username: editable(''),
+        password: { configured: true, source: 'cli', editable: false, restart_required: true },
+        tls: editable('verify-full'), ca_path: editable(''),
+      },
+    }
+    fetchMock
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(jsonResponse(200, configured))
+      .mockResolvedValueOnce(jsonResponse(422, { code: 'VALIDATION_FAILED', message: 'PostgreSQL 连接失败' }))
+    await wrapper.get('input[name="setup-token"]').setValue('token')
+    await button(wrapper, '验证').trigger('click')
+    await advanceToStorage(wrapper)
+    expect((wrapper.get('#setup-database-backend').element as HTMLSelectElement).disabled).toBe(true)
+    expect((wrapper.get('input[name="setup-postgres-host"]').element as HTMLInputElement).disabled).toBe(true)
+    expect((wrapper.get('input[name="setup-postgres-password"]').element as HTMLInputElement).disabled).toBe(true)
+    expect(wrapper.html()).not.toContain('cli-secret')
+    await wrapper.get('input[name="setup-postgres-database"]').setValue('sisyphus')
+    await wrapper.get('input[name="setup-postgres-username"]').setValue('app')
+    await button(wrapper, '下一步').trigger('click')
+    await wrapper.get('input[name="admin-password"]').setValue('owner-password')
+    await button(wrapper, '创建管理员').trigger('click')
+    await vi.waitFor(() => expect(wrapper.get('[role="alert"]').text()).toContain('PostgreSQL 连接失败'))
+    const payload = JSON.parse((fetchMock.mock.calls[2]?.[1] as RequestInit).body as string)
+    expect(payload.database_backend).toBe('postgresql')
+    expect(payload.postgres).toEqual({ database: 'sisyphus', username: 'app' })
+  })
+
+  it('does not skip required PostgreSQL settings with optional storage', async () => {
+    const configured = structuredClone(setupPaths) as typeof setupPaths & { database: unknown }
+    const editable = (value: unknown) => ({ value, source: 'default', editable: true, restart_required: true })
+    configured.database = {
+      backend: editable('unselected'),
+      postgres: {
+        host: editable(''), port: editable(5432), database: editable(''), username: editable(''),
+        password: { configured: false, source: 'default', editable: true, restart_required: true },
+        tls: editable('verify-full'), ca_path: editable(''),
+      },
+    }
+    fetchMock
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(jsonResponse(200, configured))
+    await wrapper.get('input[name="setup-token"]').setValue('token')
+    await button(wrapper, '验证').trigger('click')
+    await advanceToStorage(wrapper)
+    await wrapper.get('#setup-database-backend').setValue('postgresql')
+    await button(wrapper, '跳过此步').trigger('click')
+    expect(wrapper.get('[role="alert"]').text()).toContain('PostgreSQL')
+    expect(wrapper.find('input[name="admin-username"]').exists()).toBe(false)
+  })
 })

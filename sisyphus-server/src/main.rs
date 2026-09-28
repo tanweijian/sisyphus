@@ -9,6 +9,7 @@ use std::sync::Arc;
 use clap::Parser;
 
 use sisyphus_server::config::{Config, LogFormat, Overrides, resolve_data_dir};
+use sisyphus_server::database_config::{DatabaseConfig, DatabaseOverrides};
 use sisyphus_server::{api, grpc, sched};
 use sisyphus_storage::bundle::StoreBundle;
 
@@ -16,6 +17,30 @@ use sisyphus_storage::bundle::StoreBundle;
 #[derive(Parser, Debug)]
 #[command(name = "sisyphus-server", version, about)]
 struct Args {
+    /// Relational backend (sqlite or postgresql).
+    #[arg(long)]
+    database_backend: Option<String>,
+    /// PostgreSQL host.
+    #[arg(long)]
+    postgres_host: Option<String>,
+    /// PostgreSQL port.
+    #[arg(long)]
+    postgres_port: Option<u16>,
+    /// PostgreSQL database.
+    #[arg(long)]
+    postgres_database: Option<String>,
+    /// PostgreSQL application account.
+    #[arg(long)]
+    postgres_username: Option<String>,
+    /// PostgreSQL password.
+    #[arg(long)]
+    postgres_password: Option<String>,
+    /// PostgreSQL TLS mode (verify-full or disable).
+    #[arg(long)]
+    postgres_tls: Option<String>,
+    /// Trusted PostgreSQL CA file.
+    #[arg(long)]
+    postgres_ca_path: Option<String>,
     /// 单一数据落点（显式 CLI 优先于 SISYPHUS_DATA_DIR，默认 ./data）
     #[arg(long)]
     data_dir: Option<PathBuf>,
@@ -58,6 +83,16 @@ struct Args {
 impl From<&Args> for Overrides {
     fn from(args: &Args) -> Self {
         Overrides {
+            database: DatabaseOverrides {
+                backend: args.database_backend.clone(),
+                host: args.postgres_host.clone(),
+                port: args.postgres_port.map(|port| port.to_string()),
+                database: args.postgres_database.clone(),
+                username: args.postgres_username.clone(),
+                password: args.postgres_password.clone(),
+                tls: args.postgres_tls.clone(),
+                ca_path: args.postgres_ca_path.clone(),
+            },
             rest_addr: args.rest_addr.clone(),
             grpc_addr: args.grpc_addr.clone(),
             log_level: args.log_level.clone(),
@@ -100,6 +135,31 @@ async fn main() {
         }
     };
     init_tracing(&config);
+    let lock_path = config.data_dir.join("server.lock");
+    let instance_lock = match std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+    {
+        Ok(file) => file,
+        Err(error) => {
+            tracing::error!(%error, "无法打开实例锁文件");
+            std::process::exit(2);
+        }
+    };
+    if let Err(error) = instance_lock.try_lock() {
+        tracing::error!(%error, "另一个 Server 已占用该数据目录");
+        std::process::exit(2);
+    }
+
+    if !matches!(config.database, DatabaseConfig::Sqlite) {
+        if let Err(error) = sisyphus_server::database_runtime::serve(config).await {
+            tracing::error!(%error, "Setup / PostgreSQL 认证服务启动失败");
+            std::process::exit(2);
+        }
+        return;
+    }
 
     // 存储底座（B2a-T2）：开池+PRAGMA，有待应用迁移时先备份再前向迁移。
     let stores = match StoreBundle::open_sqlite(&config.data_dir).await {

@@ -111,6 +111,18 @@ export interface SetupS3 {
 }
 
 export interface SetupConfig {
+  database?: {
+    backend: SetupValue<'unselected' | 'sqlite' | 'postgresql'>
+    postgres: {
+      host: SetupValue<string>
+      port: SetupValue<number>
+      database: SetupValue<string>
+      username: SetupValue<string>
+      password: SetupSecret
+      tls: SetupValue<'verify-full' | 'disable'>
+      ca_path: SetupValue<string>
+    }
+  }
   data_dir: SetupPath
   local_artifacts: SetupPath
   master_key_path: SetupPath
@@ -124,6 +136,8 @@ export interface SetupConfig {
 export interface SetupCompleteRequest {
   username: string
   password: string
+  database_backend?: 'sqlite' | 'postgresql'
+  postgres?: Partial<Record<'host' | 'database' | 'username' | 'password' | 'tls' | 'ca_path', string>> & { port?: number }
   retention_days?: number
   log_retention_days?: number
   log_archive_backend?: string

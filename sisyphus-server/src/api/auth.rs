@@ -96,6 +96,12 @@ pub struct SetupCompleteRequest {
     pub username: String,
     /// First Super Administrator password.
     pub password: String,
+    /// Relational backend selection on a fresh installation.
+    #[serde(default)]
+    pub database_backend: Option<String>,
+    /// PostgreSQL connection fields supplied through Setup.
+    #[serde(default)]
+    pub postgres: Option<SetupPostgresRequest>,
     #[serde(default)]
     /// Local artifact retention in days, when editable.
     pub retention_days: Option<i64>,
@@ -108,6 +114,25 @@ pub struct SetupCompleteRequest {
     #[serde(default)]
     /// Optional S3 field updates.
     pub s3: Option<SetupS3Request>,
+}
+
+/// PostgreSQL fields; unchanged secret values may be omitted.
+#[derive(Default, Deserialize, ToSchema)]
+pub struct SetupPostgresRequest {
+    /// PostgreSQL host.
+    pub host: Option<String>,
+    /// PostgreSQL port.
+    pub port: Option<u16>,
+    /// Pre-created database.
+    pub database: Option<String>,
+    /// Dedicated application account.
+    pub username: Option<String>,
+    /// Account password.
+    pub password: Option<String>,
+    /// `verify-full` or `disable`.
+    pub tls: Option<String>,
+    /// Optional trusted CA path.
+    pub ca_path: Option<String>,
 }
 
 /// Only supplied fields are persisted. Clients omit unchanged credentials.
@@ -591,6 +616,17 @@ pub async fn setup_complete(
     require_setup_grant(&state, &headers).await?;
     require_setup_origin(&headers)?;
     let req: SetupCompleteRequest = parse_body(&body)?;
+    if req
+        .database_backend
+        .as_deref()
+        .is_some_and(|backend| backend != "sqlite")
+        || req.postgres.is_some()
+    {
+        return Err(ApiError::validation(
+            "已有 SQLite 安装不能通过 Setup 切换数据库后端",
+            vec![],
+        ));
+    }
     validate_new_account(&req.username, &req.password)?;
     validate_setup_retention(&state, &req)?;
     let s3_patch = validate_setup_storage(&state, &req).await?;

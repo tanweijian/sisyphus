@@ -1,0 +1,1010 @@
+//! Setup-only and PostgreSQL authentication runtime.
+//!
+//! The full business service is assembled only for SQLite until the remaining
+//! PostgreSQL repository tickets are implemented. An unselected installation
+//! never opens a SQLite database merely to present Setup.
+
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{ConnectInfo, State},
+    http::{HeaderMap, StatusCode, Uri, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde_json::{Value, json};
+use sisyphus_storage::{
+    bundle::StoreBundle,
+    postgres::{Connection, InstanceLock, PgError, PgStore},
+};
+
+use crate::{
+    api::{
+        auth::{CredentialsRequest, SetupCompleteRequest, SetupVerifyRequest},
+        csrf,
+        error::{ApiError, parse_body},
+        web,
+    },
+    auth::{
+        LoginRateLimiter, REMEMBER_ME_MAX_AGE_SECS, SESSION_COOKIE_NAME, generate_session_id,
+        hash_password, session_id_hash, session_ttl_ms, verify_password,
+    },
+    config::{CONFIG_FILE_NAME, Config, ConfigSource, S3File, WEB_DIR},
+    database_config::{DatabaseConfig, DatabaseFile, PostgresFile, PostgresSettings, PostgresTls},
+    setup_access::{COOKIE_NAME as SETUP_COOKIE_NAME, SetupAccess, TTL_SECS, VerifyResult},
+    store::now_ms,
+};
+
+const INSTALLATION_ID_FILE: &str = "installation.id";
+const INSTALLATION_COMPLETE_FILE: &str = "installation.complete";
+
+#[derive(Clone)]
+struct Runtime {
+    config: Arc<Config>,
+    postgres: Arc<tokio::sync::RwLock<Option<PgStore>>>,
+    database_lock: Arc<tokio::sync::Mutex<Option<InstanceLock>>>,
+    setup_access: Option<SetupAccess>,
+    completion: Arc<tokio::sync::Mutex<()>>,
+    login_limiter: LoginRateLimiter,
+}
+
+impl Runtime {
+    async fn new(config: Config) -> Result<Self, PgError> {
+        let identity_path = config.data_dir.join(INSTALLATION_ID_FILE);
+        let complete_path = config.data_dir.join(INSTALLATION_COMPLETE_FILE);
+        let postgres = match &config.database {
+            DatabaseConfig::Postgres(settings) => {
+                match PgStore::open(&settings.into(), &identity_path, complete_path.is_file()).await
+                {
+                    Ok(store) => Some(store),
+                    Err(
+                        error @ (PgError::Connect(_)
+                        | PgError::Privilege(_)
+                        | PgError::Migration(_)),
+                    ) if !identity_path.is_file() && !complete_path.is_file() => {
+                        tracing::warn!(%error, "PostgreSQL 尚未就绪，Setup 可修正配置并重试");
+                        None
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            _ => None,
+        };
+        let setup_needed = match &postgres {
+            Some(store) => store.setup_needed().await?,
+            None => true,
+        };
+        if postgres.is_some() && !setup_needed && !complete_path.is_file() {
+            write_identity(&complete_path, "complete").map_err(PgError::Io)?;
+        }
+        Ok(Self {
+            config: Arc::new(config),
+            postgres: Arc::new(tokio::sync::RwLock::new(postgres)),
+            database_lock: Arc::new(tokio::sync::Mutex::new(None)),
+            setup_access: setup_needed.then(SetupAccess::new),
+            completion: Arc::new(tokio::sync::Mutex::new(())),
+            login_limiter: LoginRateLimiter::new(),
+        })
+    }
+
+    async fn setup_needed(&self) -> Result<bool, ApiError> {
+        match self.postgres.read().await.as_ref() {
+            Some(store) => store.setup_needed().await.map_err(pg_api_error),
+            None => Ok(true),
+        }
+    }
+
+    async fn require_setup(&self, headers: &HeaderMap) -> Result<(), ApiError> {
+        if !self.setup_needed().await? {
+            return Err(ApiError::not_found());
+        }
+        let access = self.setup_access.as_ref().ok_or_else(ApiError::not_found)?;
+        let grant = crate::api::auth::cookie_value(headers, SETUP_COOKIE_NAME)
+            .ok_or_else(ApiError::unauthorized)?;
+        if access.authorized(&grant, now_ms()) {
+            Ok(())
+        } else {
+            Err(ApiError::unauthorized())
+        }
+    }
+}
+
+impl From<&PostgresSettings> for Connection {
+    fn from(settings: &PostgresSettings) -> Self {
+        Self {
+            host: settings.host.clone(),
+            port: settings.port,
+            database: settings.database.clone(),
+            username: settings.username.clone(),
+            password: settings.password.clone(),
+            verify_tls: matches!(settings.tls, PostgresTls::VerifyFull),
+            ca_path: settings.ca_path.clone(),
+        }
+    }
+}
+
+fn pg_api_error(error: PgError) -> ApiError {
+    match error {
+        PgError::Connect(_) => ApiError::validation(
+            "PostgreSQL 连接失败；请检查地址、账号、密码和 TLS 证书",
+            vec![],
+        ),
+        PgError::Privilege(_) => ApiError::validation(
+            "PostgreSQL 需要非超级用户的专用应用账号，且该账号须拥有 public schema 建表权限",
+            vec![],
+        ),
+        PgError::Migration(_) => ApiError::validation(
+            "PostgreSQL schema 迁移失败；请检查应用账号权限后重试",
+            vec![],
+        ),
+        PgError::Identity(_) => ApiError::conflict("目标 PostgreSQL 数据库与本地安装身份不匹配"),
+        PgError::Io(_) | PgError::Query(_) => ApiError::internal("postgres storage", &error),
+    }
+}
+
+/// Run the setup-facing service before selection and the PostgreSQL auth surface
+/// after selection. Business routes are connected by later backend tickets.
+pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let addr: SocketAddr = config.rest_addr.parse()?;
+    let web_dir = config.data_dir.join(WEB_DIR);
+    let runtime = Runtime::new(config).await?;
+    let database_lock = if let Some(store) = runtime.postgres.read().await.as_ref() {
+        if !store.setup_needed().await? {
+            Some(store.acquire_instance_lock().await?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    *runtime.database_lock.lock().await = database_lock;
+    if let Some(token) = runtime
+        .setup_access
+        .as_ref()
+        .and_then(SetupAccess::take_startup_token)
+    {
+        eprintln!("\nSisyphus Setup Token (本次启动有效): {token}\n");
+    }
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    axum::serve(
+        listener,
+        router(runtime, web_dir).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
+    Ok(())
+}
+
+fn router(runtime: Runtime, web_dir: PathBuf) -> Router {
+    let v1 = Router::new()
+        .route("/auth/setup-status", get(setup_status))
+        .route("/auth/setup/verify", post(setup_verify))
+        .route("/auth/setup/config", get(setup_config))
+        .route("/auth/setup/complete", post(setup_complete))
+        .route("/auth/login", post(login))
+        .route("/auth/logout", post(logout))
+        .route("/auth/me", get(me))
+        .fallback(|| async { ApiError::not_found() });
+    Router::new()
+        .nest("/api/v1", v1)
+        .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
+        .fallback(move |uri: Uri| {
+            let web_dir = web_dir.clone();
+            async move {
+                if uri.path().starts_with("/api/") {
+                    ApiError::not_found().into_response()
+                } else {
+                    web::serve(&web_dir, uri.path())
+                }
+            }
+        })
+        .with_state(runtime)
+}
+
+async fn setup_status(State(runtime): State<Runtime>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({"setup_needed": runtime.setup_needed().await?})))
+}
+
+async fn setup_verify(
+    State(runtime): State<Runtime>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    if !runtime.setup_needed().await? {
+        return Err(ApiError::not_found());
+    }
+    if !csrf::setup_write_allowed(&headers) {
+        return Err(ApiError::csrf_rejected());
+    }
+    let request: SetupVerifyRequest = parse_body(&body)?;
+    let access = runtime
+        .setup_access
+        .as_ref()
+        .ok_or_else(ApiError::not_found)?;
+    match access.verify(&request.token, peer.ip(), now_ms()) {
+        VerifyResult::Granted(grant) => {
+            let mut response = StatusCode::NO_CONTENT.into_response();
+            response.headers_mut().insert(header::SET_COOKIE, format!("{SETUP_COOKIE_NAME}={grant}; HttpOnly; SameSite=Strict; Path=/api/v1/auth/setup; Max-Age={TTL_SECS}").parse().expect("cookie"));
+            Ok(response)
+        }
+        VerifyResult::Invalid => Err(ApiError::unauthorized()),
+        VerifyResult::Limited(remaining) => Err(ApiError::too_many_requests(remaining)),
+    }
+}
+
+async fn setup_config(
+    State(runtime): State<Runtime>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    runtime.require_setup(&headers).await?;
+    let config = &runtime.config;
+    let file = crate::config::parse_toml(
+        &std::fs::read_to_string(config.data_dir.join(CONFIG_FILE_NAME))
+            .map_err(|e| ApiError::internal("read setup config", &e))?,
+    )
+    .map_err(|e| ApiError::internal("parse setup config", &e))?;
+    let path = |value: String, source: ConfigSource| json!({"value":value,"source":source.as_str(),"editable":false,"restart_required":true});
+    let setting = |value: Value, source: ConfigSource| json!({"value":value,"source":source.as_str(),"editable":matches!(source, ConfigSource::File | ConfigSource::Default),"restart_required":true});
+    let source = |cli: bool, env: bool, file: bool| {
+        if cli {
+            ConfigSource::Cli
+        } else if env {
+            ConfigSource::Environment
+        } else if file {
+            ConfigSource::File
+        } else {
+            ConfigSource::Default
+        }
+    };
+    let db_cli = &config.setup_cli.database;
+    let db_env = &config.setup_env.database;
+    let db_file = &file.database;
+    let s3_cli = &config.setup_cli;
+    let s3_env = &config.setup_env;
+    let s3_file = file.storage.s3.as_ref();
+    let (backend, postgres) = match &config.database {
+        DatabaseConfig::Unselected => (
+            db_cli
+                .backend
+                .as_deref()
+                .or(db_env.backend.as_deref())
+                .or(db_file.backend.as_deref())
+                .unwrap_or("unselected"),
+            Value::Null,
+        ),
+        DatabaseConfig::Sqlite => ("sqlite", Value::Null),
+        DatabaseConfig::Postgres(pg) => (
+            "postgresql",
+            json!({
+                "host":pg.host,"port":pg.port,"database":pg.database,"username":pg.username,
+                "password_configured":true,"tls":match pg.tls { PostgresTls::VerifyFull => "verify-full", PostgresTls::Disable => "disable" },
+                "ca_path":pg.ca_path.as_ref().map(|p| p.display().to_string()),
+            }),
+        ),
+    };
+    let pg = &db_file.postgres;
+    let pick = |cli: &Option<String>, env: &Option<String>, file: Option<&str>| {
+        cli.as_deref()
+            .or(env.as_deref())
+            .or(file)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let tls = pick(&db_cli.tls, &db_env.tls, pg.tls.as_deref());
+    let tls = if tls.is_empty() {
+        "verify-full".to_owned()
+    } else {
+        tls
+    };
+    let db_field =
+        |value: Value, cli: bool, env: bool, file: bool| setting(value, source(cli, env, file));
+    let database_view = json!({
+        "backend": {"value":backend,"source":source(db_cli.backend.is_some(), db_env.backend.is_some(), db_file.backend.is_some()).as_str(),"editable":matches!(config.database, DatabaseConfig::Unselected) && db_cli.backend.is_none() && db_env.backend.is_none(),"restart_required":true},
+        "postgres": {
+            "host": db_field(json!(pick(&db_cli.host, &db_env.host, pg.host.as_deref())), db_cli.host.is_some(), db_env.host.is_some(), pg.host.is_some()),
+            "port": db_field(json!(db_cli.port.as_deref().or(db_env.port.as_deref()).and_then(|v| v.parse::<u16>().ok()).or(pg.port).unwrap_or(5432)), db_cli.port.is_some(), db_env.port.is_some(), pg.port.is_some()),
+            "database": db_field(json!(pick(&db_cli.database, &db_env.database, pg.database.as_deref())), db_cli.database.is_some(), db_env.database.is_some(), pg.database.is_some()),
+            "username": db_field(json!(pick(&db_cli.username, &db_env.username, pg.username.as_deref())), db_cli.username.is_some(), db_env.username.is_some(), pg.username.is_some()),
+            "password": {"configured":db_cli.password.is_some() || db_env.password.is_some() || pg.password.is_some(),"source":source(db_cli.password.is_some(), db_env.password.is_some(), pg.password.is_some()).as_str(),"editable":db_cli.password.is_none() && db_env.password.is_none(),"restart_required":true},
+            "tls": db_field(json!(tls), db_cli.tls.is_some(), db_env.tls.is_some(), pg.tls.is_some()),
+            "ca_path": db_field(json!(pick(&db_cli.ca_path, &db_env.ca_path, pg.ca_path.as_ref().and_then(|p| p.to_str()))), db_cli.ca_path.is_some(), db_env.ca_path.is_some(), pg.ca_path.is_some()),
+        }
+    });
+    let s3_field = |value: String, cli: bool, env: bool, file: bool| {
+        setting(json!(value), source(cli, env, file))
+    };
+    let s3_secret = |configured: bool, cli: bool, env: bool, file: bool| {
+        let origin = source(cli, env, file);
+        json!({"configured":configured,"source":origin.as_str(),"editable":matches!(origin, ConfigSource::File | ConfigSource::Default),"restart_required":true})
+    };
+    let s3 = config.s3.as_ref();
+    let s3_view = json!({
+        "configured":s3.is_some(),
+        "endpoint":s3_field(s3.map_or(String::new(), |s| s.endpoint.clone()), s3_cli.s3_endpoint.is_some(), s3_env.s3_endpoint.is_some(), s3_file.and_then(|s| s.endpoint.as_ref()).is_some()),
+        "region":s3_field(s3.map_or(String::new(), |s| s.region.clone()), s3_cli.s3_region.is_some(), s3_env.s3_region.is_some(), s3_file.and_then(|s| s.region.as_ref()).is_some()),
+        "bucket":s3_field(s3.map_or(String::new(), |s| s.bucket.clone()), s3_cli.s3_bucket.is_some(), s3_env.s3_bucket.is_some(), s3_file.and_then(|s| s.bucket.as_ref()).is_some()),
+        "prefix":s3_field(s3.map_or(String::new(), |s| s.prefix.clone()), s3_cli.s3_prefix.is_some(), s3_env.s3_prefix.is_some(), s3_file.and_then(|s| s.prefix.as_ref()).is_some()),
+        "path_style":setting(json!(s3.is_none_or(|s| s.path_style)), source(s3_cli.s3_path_style.is_some(), s3_env.s3_path_style.is_some(), s3_file.and_then(|s| s.path_style).is_some())),
+        "ca_path":s3_field(s3.and_then(|s| s.ca_path.as_ref()).map_or(String::new(), |p| p.display().to_string()), s3_cli.s3_ca_path.is_some(), s3_env.s3_ca_path.is_some(), s3_file.and_then(|s| s.ca_path.as_ref()).is_some()),
+        "access_key_id":s3_secret(s3.is_some(), s3_cli.s3_access_key_id.is_some(), s3_env.s3_access_key_id.is_some(), s3_file.and_then(|s| s.access_key_id.as_ref()).is_some()),
+        "secret_access_key":s3_secret(s3.is_some(), s3_cli.s3_secret_access_key.is_some(), s3_env.s3_secret_access_key.is_some(), s3_file.and_then(|s| s.secret_access_key.as_ref()).is_some()),
+    });
+    Ok(Json(json!({
+        "database_backend":backend,"postgres":postgres,
+        "database":database_view,
+        "data_dir":path(config.data_dir.display().to_string(), config.data_dir_source),
+        "local_artifacts":path(config.data_dir.join("artifacts").display().to_string(), config.data_dir_source),
+        "master_key_path":path(config.master_key_path.display().to_string(), config.master_key_source),
+        "retention_days":setting(json!(config.retention_days), config.retention_days_source),
+        "log_retention_days":setting(json!(config.log_retention_days), config.log_retention_days_source),
+        "log_archive_backend":setting(json!(match config.log_archive_backend { crate::config::LogArchiveBackend::Local => "local", crate::config::LogArchiveBackend::S3 => "s3" }), source(config.setup_cli.log_archive_backend.is_some(), config.setup_env.log_archive_backend.is_some(), file.storage.log_archive_backend.is_some())),
+        "s3":s3_view,
+        "restart_required":true,
+    })))
+}
+
+fn submitted_database(
+    runtime: &Runtime,
+    request: &SetupCompleteRequest,
+) -> Result<DatabaseConfig, ApiError> {
+    let current = &runtime.config.database;
+    let cli = &runtime.config.setup_cli.database;
+    let env = &runtime.config.setup_env.database;
+    let requested = request
+        .database_backend
+        .as_deref()
+        .or(cli.backend.as_deref())
+        .or(env.backend.as_deref())
+        .unwrap_or(match current {
+            DatabaseConfig::Unselected => "",
+            DatabaseConfig::Sqlite => "sqlite",
+            DatabaseConfig::Postgres(_) => "postgresql",
+        });
+    if cli
+        .backend
+        .as_deref()
+        .or(env.backend.as_deref())
+        .is_some_and(|fixed| fixed != requested)
+    {
+        return Err(ApiError::validation(
+            "命令行或环境变量控制的数据库后端为只读",
+            vec![],
+        ));
+    }
+    if matches!(current, DatabaseConfig::Postgres(_)) && requested != "postgresql" {
+        return Err(ApiError::validation(
+            "已选择 PostgreSQL，不能通过 Setup 切换后端",
+            vec![],
+        ));
+    }
+    if requested == "sqlite" {
+        return Ok(DatabaseConfig::Sqlite);
+    }
+    if requested != "postgresql" {
+        return Err(ApiError::validation(
+            "请选择 SQLite 或 PostgreSQL 后端",
+            vec![],
+        ));
+    }
+    let input = request.postgres.as_ref();
+    let read_only = |submitted: bool, cli: &Option<String>, env: &Option<String>| {
+        submitted && (cli.is_some() || env.is_some())
+    };
+    if let Some(input) = input
+        && (read_only(input.host.is_some(), &cli.host, &env.host)
+            || read_only(input.port.is_some(), &cli.port, &env.port)
+            || read_only(input.database.is_some(), &cli.database, &env.database)
+            || read_only(input.username.is_some(), &cli.username, &env.username)
+            || read_only(input.password.is_some(), &cli.password, &env.password)
+            || read_only(input.tls.is_some(), &cli.tls, &env.tls)
+            || read_only(input.ca_path.is_some(), &cli.ca_path, &env.ca_path))
+    {
+        return Err(ApiError::validation(
+            "命令行或环境变量控制的数据库字段为只读",
+            vec![],
+        ));
+    }
+    let text = std::fs::read_to_string(runtime.config.data_dir.join(CONFIG_FILE_NAME))
+        .map_err(|e| ApiError::internal("read setup config", &e))?;
+    let previous = crate::config::parse_toml(&text)
+        .map_err(|e| ApiError::internal("parse setup config", &e))?
+        .database
+        .postgres;
+    let field = |input: Option<&String>, previous: Option<String>| input.cloned().or(previous);
+    let candidate = DatabaseFile {
+        backend: Some("postgresql".into()),
+        postgres: PostgresFile {
+            host: field(input.and_then(|p| p.host.as_ref()), previous.host),
+            port: input.and_then(|p| p.port).or(previous.port),
+            database: field(input.and_then(|p| p.database.as_ref()), previous.database),
+            username: field(input.and_then(|p| p.username.as_ref()), previous.username),
+            password: field(input.and_then(|p| p.password.as_ref()), previous.password),
+            tls: field(input.and_then(|p| p.tls.as_ref()), previous.tls),
+            ca_path: input
+                .and_then(|p| p.ca_path.as_ref())
+                .map(PathBuf::from)
+                .or(previous.ca_path),
+        },
+    };
+    match crate::database_config::merge(&runtime.config.data_dir, cli, env, &candidate)
+        .map_err(|e| ApiError::validation(e.to_string(), vec![]))?
+    {
+        DatabaseConfig::Postgres(settings) => Ok(DatabaseConfig::Postgres(settings)),
+        _ => Err(ApiError::validation(
+            "PostgreSQL 主机、数据库、账号和密码必须填写",
+            vec![],
+        )),
+    }
+}
+
+async fn setup_complete(
+    State(runtime): State<Runtime>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let _completion = runtime.completion.lock().await;
+    runtime.require_setup(&headers).await?;
+    if !csrf::setup_write_allowed(&headers) {
+        return Err(ApiError::csrf_rejected());
+    }
+    let request: SetupCompleteRequest = parse_body(&body)?;
+    crate::api::auth::validate_new_account(&request.username, &request.password)?;
+    let choice = submitted_database(&runtime, &request)?;
+    let (s3_patch, storage_changed) = validate_storage(&runtime, &request).await?;
+    let username = request.username.trim();
+    let hash = hash_password(&request.password).await;
+    let identity_path = runtime.config.data_dir.join(INSTALLATION_ID_FILE);
+    let complete_path = runtime.config.data_dir.join(INSTALLATION_COMPLETE_FILE);
+    match &choice {
+        DatabaseConfig::Unselected => unreachable!(),
+        DatabaseConfig::Sqlite => {
+            let stores = StoreBundle::open_sqlite(&runtime.config.data_dir).await?;
+            persist_storage(&runtime, &request, s3_patch.as_ref(), storage_changed)?;
+            let created = stores.setup.create_first_admin(username, &hash).await?;
+            if created.is_none() {
+                return Err(ApiError::not_found());
+            }
+            crate::database_config::persist(
+                &runtime.config.data_dir.join(CONFIG_FILE_NAME),
+                &choice,
+                &runtime.config.setup_cli.database,
+                &runtime.config.setup_env.database,
+            )
+            .map_err(|e| ApiError::internal("persist database settings", &e))?;
+            if let Some(access) = &runtime.setup_access {
+                access.invalidate();
+            }
+            Ok((
+                StatusCode::CREATED,
+                Json(json!({"username":username,"is_admin":true,"restart_required":true})),
+            )
+                .into_response())
+        }
+        DatabaseConfig::Postgres(settings) => {
+            PgStore::probe(&settings.into())
+                .await
+                .map_err(pg_api_error)?;
+            persist_storage(&runtime, &request, s3_patch.as_ref(), storage_changed)?;
+            crate::database_config::persist(
+                &runtime.config.data_dir.join(CONFIG_FILE_NAME),
+                &choice,
+                &runtime.config.setup_cli.database,
+                &runtime.config.setup_env.database,
+            )
+            .map_err(|e| ApiError::internal("persist database settings", &e))?;
+            let store = PgStore::open(&settings.into(), &identity_path, complete_path.is_file())
+                .await
+                .map_err(pg_api_error)?;
+            let installation_id = if identity_path.is_file() {
+                std::fs::read_to_string(&identity_path)
+                    .map_err(|e| ApiError::internal("read installation id", &e))?
+                    .trim()
+                    .to_owned()
+            } else {
+                let id = generate_session_id();
+                write_identity(&identity_path, &id)
+                    .map_err(|e| ApiError::internal("write installation id", &e))?;
+                id
+            };
+            let lock = store.acquire_instance_lock().await.map_err(pg_api_error)?;
+            let created = store
+                .create_first_admin(username, &hash, &installation_id)
+                .await
+                .map_err(pg_api_error)?;
+            if !created {
+                return Err(ApiError::not_found());
+            }
+            *runtime.database_lock.lock().await = Some(lock);
+            *runtime.postgres.write().await = Some(store);
+            if let Some(access) = &runtime.setup_access {
+                access.invalidate();
+            }
+            if let Err(error) = write_identity(&complete_path, "complete") {
+                tracing::warn!(%error, "首次管理员已创建，但本地完成标记写入失败；下次启动将重试");
+            }
+            Ok((
+                StatusCode::CREATED,
+                Json(
+                    json!({"username":username,"is_admin":true,"restart_required":storage_changed}),
+                ),
+            )
+                .into_response())
+        }
+    }
+}
+
+async fn validate_storage(
+    runtime: &Runtime,
+    request: &SetupCompleteRequest,
+) -> Result<(Option<S3File>, bool), ApiError> {
+    let config = &runtime.config;
+    for (value, source) in [
+        (request.retention_days, config.retention_days_source),
+        (request.log_retention_days, config.log_retention_days_source),
+    ] {
+        if let Some(days) = value
+            && (days < 1 || matches!(source, ConfigSource::Cli | ConfigSource::Environment))
+        {
+            return Err(ApiError::validation(
+                "保留期设置非法或由命令行/环境变量控制",
+                vec![],
+            ));
+        }
+    }
+    if request.log_archive_backend.is_some()
+        && (config.setup_cli.log_archive_backend.is_some()
+            || config.setup_env.log_archive_backend.is_some())
+    {
+        return Err(ApiError::validation(
+            "日志归档后端由命令行/环境变量控制",
+            vec![],
+        ));
+    }
+    let path = config.data_dir.join(CONFIG_FILE_NAME);
+    let mut file = crate::config::parse_toml(
+        &std::fs::read_to_string(path).map_err(|e| ApiError::internal("read setup config", &e))?,
+    )
+    .map_err(|e| ApiError::internal("parse setup config", &e))?;
+    if let Some(days) = request.retention_days {
+        file.retention.retention_days = Some(days);
+    }
+    if let Some(days) = request.log_retention_days {
+        file.retention.log_retention_days = Some(days);
+    }
+    if let Some(backend) = &request.log_archive_backend {
+        file.storage.log_archive_backend = Some(backend.clone());
+    }
+    let mut patch = None;
+    if let Some(input) = &request.s3 {
+        let mut candidate = file.storage.s3.clone().unwrap_or_default();
+        let mut submitted = S3File::default();
+        let cli = &config.setup_cli;
+        let env = &config.setup_env;
+        macro_rules! text_field {
+            ($field:ident, $override:ident) => {
+                if let Some(value) = &input.$field {
+                    if cli.$override.is_some() || env.$override.is_some() {
+                        return Err(ApiError::validation(
+                            concat!("S3 ", stringify!($field), " 为只读字段"),
+                            vec![],
+                        ));
+                    }
+                    candidate.$field = Some(value.clone());
+                    submitted.$field = Some(value.clone());
+                }
+            };
+        }
+        text_field!(endpoint, s3_endpoint);
+        text_field!(region, s3_region);
+        text_field!(bucket, s3_bucket);
+        text_field!(prefix, s3_prefix);
+        text_field!(access_key_id, s3_access_key_id);
+        text_field!(secret_access_key, s3_secret_access_key);
+        if let Some(value) = input.path_style {
+            if cli.s3_path_style.is_some() || env.s3_path_style.is_some() {
+                return Err(ApiError::validation("S3 path_style 为只读字段", vec![]));
+            }
+            candidate.path_style = Some(value);
+            submitted.path_style = Some(value);
+        }
+        if let Some(value) = &input.ca_path {
+            if cli.s3_ca_path.is_some() || env.s3_ca_path.is_some() {
+                return Err(ApiError::validation("S3 ca_path 为只读字段", vec![]));
+            }
+            candidate.ca_path = Some(PathBuf::from(value));
+            submitted.ca_path = Some(PathBuf::from(value));
+        }
+        file.storage.s3 = Some(candidate);
+        patch = Some(submitted);
+    }
+    let merged = crate::config::merge(
+        config.data_dir.clone(),
+        &config.setup_cli,
+        &config.setup_env,
+        &file,
+    )
+    .map_err(|e| ApiError::validation(format!("存储配置校验失败：{e}"), vec![]))?;
+    if let Some(s3) = merged.s3.as_ref() {
+        let client = crate::storage::S3Client::new(s3)
+            .map_err(|_| ApiError::validation("S3 配置或 CA 文件不可用", vec![]))?;
+        client
+            .head_bucket()
+            .await
+            .map_err(|_| ApiError::validation("S3 bucket 不可用，请检查连接和凭据", vec![]))?;
+    }
+    let changed = request.retention_days.is_some()
+        || request.log_retention_days.is_some()
+        || request.log_archive_backend.is_some()
+        || patch.is_some();
+    Ok((patch, changed))
+}
+
+fn persist_storage(
+    runtime: &Runtime,
+    request: &SetupCompleteRequest,
+    s3: Option<&S3File>,
+    changed: bool,
+) -> Result<(), ApiError> {
+    if changed {
+        crate::config::persist_setup_settings(
+            &runtime.config.data_dir.join(CONFIG_FILE_NAME),
+            request.retention_days,
+            request.log_retention_days,
+            request.log_archive_backend.as_deref(),
+            s3,
+        )
+        .map_err(|e| ApiError::internal("persist setup storage", &e))?;
+    }
+    Ok(())
+}
+
+fn write_identity(path: &std::path::Path, id: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(windows)]
+    crate::database_config::restrict_file(path)?;
+    file.write_all(id.as_bytes())?;
+    file.sync_all()
+}
+
+async fn login(
+    State(runtime): State<Runtime>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let request: CredentialsRequest = parse_body(&body)?;
+    let username = request.username.trim();
+    let now = now_ms();
+    let ip = peer.ip().to_string();
+    let store = runtime
+        .postgres
+        .read()
+        .await
+        .clone()
+        .ok_or_else(|| ApiError::forbidden("请先完成数据库初始化"))?;
+    if store.setup_needed().await.map_err(pg_api_error)? {
+        return Err(ApiError::forbidden("请先完成数据库初始化"));
+    }
+    if let Some(remaining) = runtime.login_limiter.check_login(&ip, username, now) {
+        store
+            .record_login(username, false, now)
+            .await
+            .map_err(pg_api_error)?;
+        return Err(ApiError::too_many_requests(remaining));
+    }
+    let user = store.user_by_name(username).await.map_err(pg_api_error)?;
+    let valid = match &user {
+        Some(user) => {
+            !user.disabled && verify_password(&request.password, &user.password_hash).await
+        }
+        None => {
+            let dummy = hash_password("invalid-account").await;
+            verify_password(&request.password, &dummy).await;
+            false
+        }
+    };
+    if !valid {
+        runtime
+            .login_limiter
+            .record_login_failure(&ip, username, now);
+        store
+            .record_login(username, false, now)
+            .await
+            .map_err(pg_api_error)?;
+        return Err(ApiError::unauthorized());
+    }
+    runtime.login_limiter.record_login_success(&ip, username);
+    store
+        .record_login(username, true, now)
+        .await
+        .map_err(pg_api_error)?;
+    let user = user.expect("valid user");
+    let session_id = generate_session_id();
+    store
+        .insert_session(
+            &session_id_hash(&session_id),
+            user.id,
+            now + session_ttl_ms(request.remember_me),
+            request.remember_me,
+        )
+        .await
+        .map_err(pg_api_error)?;
+    let mut response =
+        Json(json!({"username":user.username,"is_admin":user.is_admin})).into_response();
+    let max_age = if request.remember_me {
+        format!("; Max-Age={REMEMBER_ME_MAX_AGE_SECS}")
+    } else {
+        String::new()
+    };
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        format!("{SESSION_COOKIE_NAME}={session_id}; HttpOnly; SameSite=Lax; Path=/{max_age}")
+            .parse()
+            .expect("cookie"),
+    );
+    Ok(response)
+}
+
+async fn authenticated(
+    runtime: &Runtime,
+    headers: &HeaderMap,
+) -> Result<(String, sisyphus_storage::security::users::User), ApiError> {
+    let session = crate::api::auth::cookie_value(headers, SESSION_COOKIE_NAME)
+        .ok_or_else(ApiError::unauthorized)?;
+    let hash = session_id_hash(&session);
+    let store = runtime
+        .postgres
+        .read()
+        .await
+        .clone()
+        .ok_or_else(ApiError::unauthorized)?;
+    let user = store
+        .session_user(&hash)
+        .await
+        .map_err(pg_api_error)?
+        .ok_or_else(ApiError::unauthorized)?;
+    Ok((hash, user))
+}
+
+async fn me(State(runtime): State<Runtime>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    let (_, user) = authenticated(&runtime, &headers).await?;
+    Ok(Json(
+        json!({"username":user.username,"is_admin":user.is_admin}),
+    ))
+}
+
+async fn logout(State(runtime): State<Runtime>, headers: HeaderMap) -> Result<Response, ApiError> {
+    if !csrf::setup_write_allowed(&headers) {
+        return Err(ApiError::csrf_rejected());
+    }
+    let (hash, _) = authenticated(&runtime, &headers).await?;
+    let store = runtime
+        .postgres
+        .read()
+        .await
+        .clone()
+        .ok_or_else(ApiError::unauthorized)?;
+    store.delete_session(&hash).await.map_err(pg_api_error)?;
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        format!("{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
+            .parse()
+            .expect("cookie"),
+    );
+    Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn authorized_headers(runtime: &Runtime) -> HeaderMap {
+        let access = runtime.setup_access.as_ref().expect("setup access");
+        let token = access.take_startup_token().expect("setup token");
+        let VerifyResult::Granted(grant) =
+            access.verify(&token, std::net::IpAddr::from([127, 0, 0, 1]), now_ms())
+        else {
+            panic!("valid token")
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            format!("{SETUP_COOKIE_NAME}={grant}")
+                .parse()
+                .expect("cookie"),
+        );
+        headers.insert("sec-fetch-site", "same-origin".parse().expect("origin"));
+        headers
+    }
+
+    #[tokio::test]
+    async fn fresh_setup_does_not_open_sqlite_until_it_is_selected() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
+        let config = Config::load(
+            dir.path().to_path_buf(),
+            Default::default(),
+            Default::default(),
+        )
+        .expect("config");
+        assert!(matches!(config.database, DatabaseConfig::Unselected));
+        let runtime = Runtime::new(config).await.expect("runtime");
+        let db = dir.path().join(crate::config::DB_FILE_NAME);
+        assert!(!db.exists());
+        let response = setup_complete(
+            State(runtime.clone()),
+            authorized_headers(&runtime),
+            Bytes::from_static(
+                br#"{"username":"admin","password":"admin-password","database_backend":"sqlite"}"#,
+            ),
+        )
+        .await
+        .expect("complete");
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert!(db.exists());
+    }
+
+    #[tokio::test]
+    async fn failed_postgres_probe_leaves_setup_retryable_and_no_sqlite_file() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
+        let config = Config::load(
+            dir.path().to_path_buf(),
+            Default::default(),
+            Default::default(),
+        )
+        .expect("config");
+        let runtime = Runtime::new(config).await.expect("runtime");
+        let response = setup_complete(
+            State(runtime.clone()), authorized_headers(&runtime),
+            Bytes::from_static(br#"{"username":"admin","password":"admin-password","database_backend":"postgresql","postgres":{"host":"127.0.0.1","port":1,"database":"missing","username":"app","password":"secret"}}"#),
+        ).await.expect_err("connection rejected");
+        assert_eq!(response.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(runtime.setup_needed().await.expect("setup status"));
+        assert!(!dir.path().join(crate::config::DB_FILE_NAME).exists());
+        let file = std::fs::read_to_string(dir.path().join(CONFIG_FILE_NAME)).expect("config file");
+        assert!(
+            crate::config::parse_toml(&file)
+                .expect("parse")
+                .database
+                .backend
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn partial_postgres_override_is_read_only_and_password_is_masked() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
+        let cli = crate::config::Overrides {
+            database: crate::database_config::DatabaseOverrides {
+                backend: Some("postgresql".into()),
+                host: Some("db.example.test".into()),
+                password: Some("cli-secret".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let config =
+            Config::load(dir.path().to_path_buf(), cli, Default::default()).expect("config");
+        let runtime = Runtime::new(config).await.expect("runtime");
+        let Json(view) = setup_config(State(runtime.clone()), authorized_headers(&runtime))
+            .await
+            .expect("view");
+        assert_eq!(view["database"]["backend"]["value"], "postgresql");
+        assert_eq!(view["database"]["backend"]["editable"], false);
+        assert_eq!(view["database"]["postgres"]["host"]["editable"], false);
+        assert_eq!(view["database"]["postgres"]["password"]["configured"], true);
+        assert!(!view.to_string().contains("cli-secret"));
+        let request = serde_json::from_value(json!({
+            "username": "admin", "password": "admin-password", "database_backend": "sqlite"
+        }))
+        .expect("request");
+        let error = submitted_database(&runtime, &request).expect_err("fixed backend");
+        assert_eq!(error.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    /// Requires an empty disposable PostgreSQL database owned by a non-superuser.
+    #[tokio::test]
+    #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields"]
+    async fn postgres_setup_login_restart_and_identity_contract() {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/postgres-tests");
+        std::fs::create_dir_all(&root).expect("test root");
+        let dir = tempfile::tempdir_in(root).expect("data dir");
+        let read = |name: &str| {
+            std::env::var(format!("SISYPHUS_TEST_POSTGRES_{name}"))
+                .expect("test PostgreSQL configuration")
+        };
+        let env = crate::config::Overrides {
+            database: crate::database_config::DatabaseOverrides {
+                backend: Some("postgresql".into()),
+                host: Some(read("HOST")),
+                port: Some(read("PORT")),
+                database: Some(read("DATABASE")),
+                username: Some(read("USERNAME")),
+                password: Some(read("PASSWORD")),
+                tls: Some(read("TLS")),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let config = Config::load(dir.path().to_path_buf(), Default::default(), env.clone())
+            .expect("config");
+        let runtime = Runtime::new(config).await.expect("migrate");
+        assert!(runtime.setup_needed().await.unwrap());
+        let headers = authorized_headers(&runtime);
+        let Json(view) = setup_config(State(runtime.clone()), headers.clone())
+            .await
+            .unwrap();
+        assert!(
+            view["database"]["postgres"]["password"]
+                .get("value")
+                .is_none()
+        );
+        let response = setup_complete(State(runtime.clone()), headers.clone(), Bytes::from_static(
+            br#"{"username":"owner","password":"owner-password","database_backend":"postgresql"}"#
+        )).await.expect("first administrator");
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert!(!runtime.setup_needed().await.unwrap());
+        assert!(!dir.path().join(crate::config::DB_FILE_NAME).exists());
+        let response = login(
+            State(runtime.clone()),
+            ConnectInfo("127.0.0.1:12345".parse().unwrap()),
+            Bytes::from_static(br#"{"username":"owner","password":"owner-password"}"#),
+        )
+        .await
+        .expect("login");
+        let cookie = response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let mut session_headers = headers.clone();
+        session_headers.insert(header::COOKIE, cookie.parse().unwrap());
+        assert_eq!(
+            me(State(runtime.clone()), session_headers.clone())
+                .await
+                .unwrap()
+                .0["username"],
+            "owner"
+        );
+        assert!(setup_config(State(runtime.clone()), headers).await.is_err());
+        drop(runtime);
+        let config = Config::load(dir.path().to_path_buf(), Default::default(), env.clone())
+            .expect("reload");
+        let restarted = Runtime::new(config).await.expect("idempotent migration");
+        assert_eq!(
+            me(State(restarted.clone()), session_headers.clone())
+                .await
+                .unwrap()
+                .0["username"],
+            "owner"
+        );
+        let store = restarted.postgres.read().await.clone().unwrap();
+        let lock = store.acquire_instance_lock().await.unwrap();
+        assert!(store.acquire_instance_lock().await.is_err());
+        drop(lock);
+        drop(store);
+        logout(State(restarted.clone()), session_headers.clone())
+            .await
+            .unwrap();
+        assert!(me(State(restarted.clone()), session_headers).await.is_err());
+        drop(restarted);
+        std::fs::write(dir.path().join(INSTALLATION_ID_FILE), "wrong-instance").unwrap();
+        let config = Config::load(dir.path().to_path_buf(), Default::default(), env).unwrap();
+        assert!(matches!(
+            Runtime::new(config).await,
+            Err(PgError::Identity(_))
+        ));
+    }
+}

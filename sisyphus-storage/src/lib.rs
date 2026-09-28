@@ -10,6 +10,7 @@ pub mod execution;
 pub mod logs;
 pub mod maintenance;
 pub mod object_store;
+pub mod postgres;
 pub mod projects;
 pub mod security;
 #[path = "sqlite/smtp_config.rs"]

@@ -9934,6 +9934,13 @@
           "password"
         ],
         "properties": {
+          "database_backend": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Relational backend selection on a fresh installation."
+          },
           "log_archive_backend": {
             "type": [
               "string",
@@ -9952,6 +9959,17 @@
           "password": {
             "type": "string",
             "description": "First Super Administrator password."
+          },
+          "postgres": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SetupPostgresRequest",
+                "description": "PostgreSQL connection fields supplied through Setup."
+              }
+            ]
           },
           "retention_days": {
             "type": [
@@ -10069,6 +10087,63 @@
           "value": {
             "type": "string",
             "description": "Path used by this Server run."
+          }
+        }
+      },
+      "SetupPostgresRequest": {
+        "type": "object",
+        "description": "PostgreSQL fields; unchanged secret values may be omitted.",
+        "properties": {
+          "ca_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional trusted CA path."
+          },
+          "database": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pre-created database."
+          },
+          "host": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "PostgreSQL host."
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Account password."
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "PostgreSQL port.",
+            "minimum": 0
+          },
+          "tls": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`verify-full` or `disable`."
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Dedicated application account."
           }
         }
       },

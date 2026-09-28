@@ -22,6 +22,14 @@ const setupConfig = ref<SetupConfig | null>(null)
 const retentionDays = ref('')
 const logRetentionDays = ref('')
 const logArchiveBackend = ref('local')
+const databaseBackend = ref<'sqlite' | 'postgresql'>('sqlite')
+const postgresHost = ref('')
+const postgresPort = ref('5432')
+const postgresDatabase = ref('')
+const postgresUsername = ref('')
+const postgresPassword = ref('')
+const postgresTls = ref<'verify-full' | 'disable'>('verify-full')
+const postgresCaPath = ref('')
 const s3Enabled = ref(false)
 const s3TextKeys = ['endpoint', 'region', 'bucket', 'prefix', 'ca_path'] as const
 type S3TextKey = typeof s3TextKeys[number]
@@ -50,6 +58,15 @@ async function verifyToken(): Promise<void> {
     retentionDays.value = String(setupConfig.value.retention_days.value)
     logRetentionDays.value = String(setupConfig.value.log_retention_days.value)
     logArchiveBackend.value = setupConfig.value.log_archive_backend.value
+    const database = setupConfig.value.database
+    databaseBackend.value = database?.backend.value === 'postgresql' ? 'postgresql' : 'sqlite'
+    postgresHost.value = database?.postgres.host.value ?? ''
+    postgresPort.value = String(database?.postgres.port.value ?? 5432)
+    postgresDatabase.value = database?.postgres.database.value ?? ''
+    postgresUsername.value = database?.postgres.username.value ?? ''
+    postgresPassword.value = ''
+    postgresTls.value = database?.postgres.tls.value ?? 'verify-full'
+    postgresCaPath.value = database?.postgres.ca_path.value ?? ''
     s3Enabled.value = setupConfig.value.s3.configured
     for (const key of s3TextKeys) s3Values.value[key] = setupConfig.value.s3[key].value
     s3PathStyle.value = setupConfig.value.s3.path_style.value
@@ -95,11 +112,19 @@ function goToStep(step: 'paths' | 'storage' | 'admin'): void {
 
 function skipOptionalSettings(): void {
   resetOptionalSettings()
-  goToStep('admin')
+  continueFromStorage()
 }
 
 function continueFromStorage(): void {
   const config = setupConfig.value
+  if (databaseBackend.value === 'postgresql' && (
+    !postgresHost.value.trim() || !postgresDatabase.value.trim() || !postgresUsername.value.trim()
+    || (!postgresPassword.value && !config?.database?.postgres.password.configured)
+    || !Number.isInteger(Number(postgresPort.value)) || Number(postgresPort.value) < 1 || Number(postgresPort.value) > 65535
+  )) {
+    errorMessage.value = t('setup.databaseInvalid')
+    return
+  }
   if ((config?.retention_days.editable && (!Number.isInteger(Number(retentionDays.value)) || Number(retentionDays.value) < 1)) ||
       (config?.log_retention_days.editable && (!Number.isInteger(Number(logRetentionDays.value)) || Number(logRetentionDays.value) < 1))) {
     errorMessage.value = t('setup.retentionInvalid')
@@ -124,10 +149,23 @@ async function completeSetup(): Promise<void> {
   const request: SetupCompleteRequest = {
     username: username.value.trim(),
     password: password.value,
+    ...(setupConfig.value?.database ? { database_backend: databaseBackend.value } : {}),
     ...(retention != null ? { retention_days: retention } : {}),
     ...(logRetention != null ? { log_retention_days: logRetention } : {}),
   }
   const config = setupConfig.value
+  if (databaseBackend.value === 'postgresql' && config?.database) {
+    const fields = config.database.postgres
+    const postgres: NonNullable<SetupCompleteRequest['postgres']> = {}
+    if (fields.host.editable && postgresHost.value !== fields.host.value) postgres.host = postgresHost.value.trim()
+    if (fields.port.editable && Number(postgresPort.value) !== fields.port.value) postgres.port = Number(postgresPort.value)
+    if (fields.database.editable && postgresDatabase.value !== fields.database.value) postgres.database = postgresDatabase.value.trim()
+    if (fields.username.editable && postgresUsername.value !== fields.username.value) postgres.username = postgresUsername.value.trim()
+    if (fields.password.editable && postgresPassword.value) postgres.password = postgresPassword.value
+    if (fields.tls.editable && postgresTls.value !== fields.tls.value) postgres.tls = postgresTls.value
+    if (fields.ca_path.editable && postgresCaPath.value !== fields.ca_path.value) postgres.ca_path = postgresCaPath.value.trim()
+    request.postgres = postgres
+  }
   if (config?.log_archive_backend.editable && (logArchiveBackend.value !== config.log_archive_backend.value || (s3Enabled.value && !config.s3.configured))) {
     request.log_archive_backend = logArchiveBackend.value
   }
@@ -223,6 +261,38 @@ async function completeSetup(): Promise<void> {
         </section>
 
         <section v-else-if="currentStep === 'storage' && setupConfig" class="setup-step">
+          <section v-if="setupConfig.database" class="setup-config-card setup-database-card">
+            <h2 class="setup-step-title">{{ t('setup.databaseTitle') }}</h2>
+            <p class="setup-desc">{{ t('setup.databaseDesc') }}</p>
+            <label for="setup-database-backend">{{ t('setup.databaseBackend') }}</label>
+            <select id="setup-database-backend" v-model="databaseBackend" :disabled="!setupConfig.database.backend.editable">
+              <option value="sqlite">SQLite</option>
+              <option value="postgresql">PostgreSQL</option>
+            </select>
+            <span class="setup-field-hint">{{ sourceLabel(setupConfig.database.backend) }} · {{ setupConfig.database.backend.editable ? t('setup.editable') : t('setup.readOnly') }}</span>
+            <n-form v-if="databaseBackend === 'postgresql'" label-placement="top" class="setup-form setup-postgres-form">
+              <n-form-item v-for="key in (['host', 'database', 'username', 'ca_path'] as const)" :key="key" :label="t(`setup.postgresFields.${key}`)">
+                <n-input :value="key === 'host' ? postgresHost : key === 'database' ? postgresDatabase : key === 'username' ? postgresUsername : postgresCaPath"
+                  :disabled="!setupConfig.database.postgres[key].editable"
+                  :input-props="{ name: `setup-postgres-${key}` }"
+                  @update:value="value => { if (key === 'host') postgresHost = value; else if (key === 'database') postgresDatabase = value; else if (key === 'username') postgresUsername = value; else postgresCaPath = value }" />
+                <span class="setup-field-hint">{{ sourceLabel(setupConfig.database.postgres[key]) }} · {{ setupConfig.database.postgres[key].editable ? t('setup.editable') : t('setup.readOnly') }}</span>
+              </n-form-item>
+              <n-form-item :label="t('setup.postgresFields.port')">
+                <n-input v-model:value="postgresPort" :disabled="!setupConfig.database.postgres.port.editable" :input-props="{ name: 'setup-postgres-port', inputmode: 'numeric' }" />
+              </n-form-item>
+              <n-form-item :label="t('setup.postgresFields.password')">
+                <n-input v-model:value="postgresPassword" type="password" :disabled="!setupConfig.database.postgres.password.editable" :input-props="{ name: 'setup-postgres-password', autocomplete: 'new-password' }" />
+                <span class="setup-field-hint">{{ setupConfig.database.postgres.password.configured ? t('setup.configured') : t('setup.missing') }} · {{ sourceLabel(setupConfig.database.postgres.password) }}</span>
+              </n-form-item>
+              <n-form-item :label="t('setup.postgresFields.tls')">
+                <select v-model="postgresTls" :disabled="!setupConfig.database.postgres.tls.editable">
+                  <option value="verify-full">{{ t('setup.postgresVerifyTls') }}</option>
+                  <option value="disable">{{ t('setup.postgresDisableTls') }}</option>
+                </select>
+              </n-form-item>
+            </n-form>
+          </section>
           <div class="setup-storage-heading setup-config-heading">
             <h2 class="setup-step-title">{{ t('setup.optionalTitle') }}</h2>
             <p class="setup-desc">{{ t('setup.optionalDesc') }}</p>
