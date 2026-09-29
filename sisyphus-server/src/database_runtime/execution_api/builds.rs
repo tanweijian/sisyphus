@@ -55,7 +55,11 @@ pub(super) fn router() -> Router<Runtime> {
 }
 
 fn engine(runtime: &Runtime, store: PostgresPersistence) -> PgEngine {
-    PgEngine::new(store, runtime.config.master_key_path.clone())
+    PgEngine::new(
+        store,
+        runtime.config.master_key_path.clone(),
+        runtime.config.build_data_backend,
+    )
 }
 
 async fn access(

@@ -75,8 +75,11 @@ struct Args {
     /// 抓取可关，仅限可信内网）
     #[arg(long)]
     metrics_auth: Option<bool>,
-    /// 新终态日志归档后端 local/s3（有 S3 时默认 s3）。
+    /// 构建产物与终态日志归档共同使用的后端 local/s3。
     #[arg(long)]
+    build_data_backend: Option<String>,
+    /// Deprecated log-only setting; accepted only when it agrees with artifacts.
+    #[arg(long, hide = true)]
     log_archive_backend: Option<String>,
 }
 
@@ -110,6 +113,7 @@ impl From<&Args> for Overrides {
             s3_secret_access_key: None,
             s3_path_style: None,
             s3_ca_path: None,
+            build_data_backend: args.build_data_backend.clone(),
             log_archive_backend: args.log_archive_backend.clone(),
         }
     }
@@ -174,6 +178,10 @@ async fn main() {
             std::process::exit(2);
         }
     };
+    if let Err(error) = stores.builds().pin_legacy_data_backends().await {
+        tracing::error!(%error, "旧构建存储后端固定失败");
+        std::process::exit(2);
+    }
     // 主密钥文件（票 B2b-T6，ADR-0015）：首启自动生成、已有文件不重生成；
     // 路径经 config 可改到独立卷。机密加密链的唯一锚点，启动失败即退出
     // （不带病运行——静默换钥 = 全部机密不可解）。
@@ -223,7 +231,7 @@ async fn main() {
             }
             state
                 .with_s3(s3)
-                .with_log_archive_backend(config.log_archive_backend)
+                .with_log_archive_backend(config.build_data_backend)
         }
         Err(e) => {
             tracing::error!(error = %e, "S3 后端启动校验失败");

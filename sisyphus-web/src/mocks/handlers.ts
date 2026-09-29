@@ -273,7 +273,7 @@ export function createHandlers(options: MockHandlerOptions) {
       master_key_path: { value: '/data/master.key', source: 'default', editable: false },
       retention_days: { value: 30, source: 'default', editable: true, restart_required: true },
       log_retention_days: { value: 30, source: 'default', editable: true, restart_required: true },
-      log_archive_backend: { value: 'local', source: 'default', editable: true },
+      build_data_backend: { value: 'local', source: 'default', editable: true },
       s3: {
         configured: false,
         endpoint: { value: '', source: 'default', editable: true },

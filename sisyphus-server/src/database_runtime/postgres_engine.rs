@@ -12,7 +12,7 @@ use sisyphus_persistence::{
     PostgresPersistence,
     database::{StoreError, now_ms},
     execution::{
-        builds::{BuildRow, BuildStatus, StartBuild, TriggerSource},
+        builds::{BuildDataBackend, BuildRow, BuildStatus, StartBuild, TriggerSource},
         jobs::{JobRow, JobStatus, NewJob},
     },
     projects::repository::Project,
@@ -29,6 +29,7 @@ use crate::security::load_master_key;
 pub(super) struct PgEngine {
     store: PostgresPersistence,
     master_key_path: std::path::PathBuf,
+    build_data_backend: BuildDataBackend,
 }
 
 struct DriveContext<'a> {
@@ -42,10 +43,15 @@ struct DriveContext<'a> {
 }
 
 impl PgEngine {
-    pub(super) fn new(store: PostgresPersistence, master_key_path: std::path::PathBuf) -> Self {
+    pub(super) fn new(
+        store: PostgresPersistence,
+        master_key_path: std::path::PathBuf,
+        build_data_backend: BuildDataBackend,
+    ) -> Self {
         Self {
             store,
             master_key_path,
+            build_data_backend,
         }
     }
 
@@ -91,6 +97,7 @@ impl PgEngine {
                         at_ms: stored.updated_at,
                     },
                 ),
+                data_backend: self.build_data_backend,
             })
             .await
     }

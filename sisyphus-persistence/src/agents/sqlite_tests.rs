@@ -323,6 +323,7 @@ mod tests {
                 pipeline_name: "build".into(),
                 trigger: TriggerSource::Manual,
                 trigger_detail: "{}".into(),
+                data_backend: crate::execution::BuildDataBackend::Local,
                 snapshot: BuildSnapshot::new(
                     pipeline,
                     Revision {
@@ -634,6 +635,7 @@ mod tests {
                 pipeline_name: "build".into(),
                 trigger: TriggerSource::Manual,
                 trigger_detail: "{}".into(),
+                data_backend: crate::execution::BuildDataBackend::Local,
                 snapshot: BuildSnapshot::new(
                     pipeline,
                     Revision {

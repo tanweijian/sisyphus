@@ -202,7 +202,7 @@ pub(crate) async fn agent_archive_grant(
     Path((job_id, attempt)): Path<(i64, i32)>,
     Json(request): Json<ArchiveGrantRequest>,
 ) -> Result<Json<ArchiveGrantResponse>, ApiError> {
-    state
+    let job = state
         .persistence
         .jobs()
         .get(job_id)
@@ -225,7 +225,7 @@ pub(crate) async fn agent_archive_grant(
         .log_archives
         .record_execution_end(job_id, attempt, request.index.execution_finished_at_ms)
         .await?;
-    if state.log_archive_backend == LogArchiveBackend::Local {
+    if state.build_data_backend(job.build_id).await? == LogArchiveBackend::Local {
         state
             .log_archives
             .record_local_summary(job_id, attempt, &request.index)
@@ -262,13 +262,16 @@ pub(crate) async fn agent_archive_complete(
     Extension(agent): Extension<AgentAuth>,
     Path((job_id, attempt)): Path<(i64, i32)>,
 ) -> Result<Json<ArchiveUploadResponse>, ApiError> {
-    state
+    let job = state
         .persistence
         .jobs()
         .get(job_id)
         .await?
         .filter(|job| job.agent_id == Some(agent.agent_id) && job.attempt == attempt)
         .ok_or_else(|| ApiError::resource_not_found(format!("任务 {job_id} 不存在")))?;
+    if state.build_data_backend(job.build_id).await? != LogArchiveBackend::S3 {
+        return Err(ApiError::conflict("本构建使用本地存储"));
+    }
     state
         .log_archives
         .publish_s3(
@@ -314,16 +317,16 @@ pub(crate) async fn agent_archive_upload(
     Query(query): Query<ArchiveUploadQuery>,
     request: Request,
 ) -> Result<Json<ArchiveUploadResponse>, ApiError> {
-    if state.log_archive_backend != LogArchiveBackend::Local {
-        return Err(ApiError::conflict("当前日志归档后端为 S3，请使用直传许可"));
-    }
-    state
+    let job = state
         .persistence
         .jobs()
         .get(job_id)
         .await?
         .filter(|job| job.agent_id == Some(agent.agent_id) && job.attempt == attempt)
         .ok_or_else(|| ApiError::resource_not_found(format!("任务 {job_id} 不存在")))?;
+    if state.build_data_backend(job.build_id).await? != LogArchiveBackend::Local {
+        return Err(ApiError::conflict("本构建使用 S3，请使用直传许可"));
+    }
     state
         .log_archives
         .mark_pending(job_id, attempt)

@@ -1,5 +1,6 @@
 //! PostgreSQL cron and SCM poll trigger progression.
 
+use sisyphus_persistence::execution::BuildDataBackend;
 use sisyphus_persistence::postgres::TriggerStore;
 use std::{path::PathBuf, sync::Arc};
 
@@ -36,10 +37,11 @@ impl PgTriggerEngine {
     pub(super) fn new(
         store: PostgresPersistence,
         master_key_path: PathBuf,
+        build_data_backend: BuildDataBackend,
         probe: Arc<dyn ScmProbe>,
         triggers: TriggerStore,
     ) -> Self {
-        let engine = PgEngine::new(store.clone(), master_key_path);
+        let engine = PgEngine::new(store.clone(), master_key_path, build_data_backend);
         Self {
             store,
             engine,
@@ -224,6 +226,7 @@ pub(super) async fn run(runtime: Runtime) {
         let engine = PgTriggerEngine::new(
             store,
             runtime.config.master_key_path.clone(),
+            runtime.config.build_data_backend,
             probe,
             persistence.triggers(),
         );

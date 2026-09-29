@@ -109,8 +109,8 @@ pub struct SetupCompleteRequest {
     /// Archived log retention in days, when editable.
     pub log_retention_days: Option<i64>,
     #[serde(default)]
-    /// Backend for new log archives, either local or s3.
-    pub log_archive_backend: Option<String>,
+    /// Shared destination for new build artifacts and log archives.
+    pub build_data_backend: Option<String>,
     #[serde(default)]
     /// Optional S3 field updates.
     pub s3: Option<SetupS3Request>,
@@ -317,15 +317,17 @@ pub async fn setup_config(
             state.setup_log_retention_days,
             state.setup_log_retention_days_source,
         ),
-        log_archive_backend: SetupTextResponse::new(
-            match config.log_archive_backend {
+        build_data_backend: SetupTextResponse::new(
+            match config.build_data_backend {
                 crate::config::LogArchiveBackend::Local => "local".into(),
                 crate::config::LogArchiveBackend::S3 => "s3".into(),
             },
             setup_source(
-                config.setup_cli.log_archive_backend.is_some(),
-                env.log_archive_backend.is_some(),
-                file.storage.log_archive_backend.is_some(),
+                config.setup_cli.build_data_backend.is_some()
+                    || config.setup_cli.log_archive_backend.is_some(),
+                env.build_data_backend.is_some() || env.log_archive_backend.is_some(),
+                file.storage.build_data_backend.is_some()
+                    || file.storage.log_archive_backend.is_some(),
             ),
         ),
         s3: SetupS3Response {
@@ -439,8 +441,8 @@ pub struct SetupConfigResponse {
     pub retention_days: SetupRetentionResponse,
     /// Effective log-archive retention.
     pub log_retention_days: SetupRetentionResponse,
-    /// Effective log archive target for new logs.
-    pub log_archive_backend: SetupTextResponse,
+    /// Effective shared destination for new build artifacts and log archives.
+    pub build_data_backend: SetupTextResponse,
     /// Effective S3 fields; credentials are represented only by presence.
     pub s3: SetupS3Response,
     /// Whether a successful change will require a Server restart.
@@ -633,14 +635,14 @@ pub async fn setup_complete(
 
     let storage_changed = req.retention_days.is_some()
         || req.log_retention_days.is_some()
-        || req.log_archive_backend.is_some()
+        || req.build_data_backend.is_some()
         || s3_patch.is_some();
     if storage_changed {
         crate::config::persist_setup_settings(
             &state.data_dir.join(crate::config::CONFIG_FILE_NAME),
             req.retention_days,
             req.log_retention_days,
-            req.log_archive_backend.as_deref(),
+            req.build_data_backend.as_deref(),
             s3_patch.as_ref(),
         )
         .map_err(|error| ApiError::internal("persist setup storage", &error))?;
@@ -724,16 +726,20 @@ async fn validate_setup_storage(
     let env = &startup.setup_env;
     let cli = &startup.setup_cli;
     let mut issues = Vec::new();
-    if req.log_archive_backend.is_some()
-        && (cli.log_archive_backend.is_some() || env.log_archive_backend.is_some())
+    if req.build_data_backend.is_some()
+        && (cli.build_data_backend.is_some()
+            || env.build_data_backend.is_some()
+            || cli.log_archive_backend.is_some()
+            || env.log_archive_backend.is_some())
     {
         issues.push(ValidationIssue {
-            path: "log_archive_backend".into(),
+            path: "build_data_backend".into(),
             message: "该值由命令行或环境变量控制，只读且不能由 Setup 覆盖".into(),
         });
     }
-    if let Some(backend) = &req.log_archive_backend {
-        file.storage.log_archive_backend = Some(backend.clone());
+    if let Some(backend) = &req.build_data_backend {
+        file.storage.build_data_backend = Some(backend.clone());
+        file.storage.log_archive_backend = None;
     }
     let mut patch = None;
     if let Some(input) = &req.s3 {

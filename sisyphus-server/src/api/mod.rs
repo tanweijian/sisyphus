@@ -166,7 +166,7 @@ pub struct AppState {
     pub logs: BuildLogStore,
     /// 任务终态日志归档（本地后端；旧 SQLite logs 仍并行可读）。
     pub(crate) log_archives: LocalLogArchiveStore,
-    /// 仅控制新归档写入目标；历史行仍按自身 backend 读取。
+    /// Common destination for newly created builds; historical rows retain their backend.
     pub(crate) log_archive_backend: LogArchiveBackend,
     /// 产物字节存储（票 #74，ADR-0004）：Agent 上传端点（写）与下载端点
     /// （读）两消费面，布局 data/artifacts/<build_id>/<name>。
@@ -221,6 +221,18 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub(crate) async fn build_data_backend(
+        &self,
+        build_id: i64,
+    ) -> Result<LogArchiveBackend, ApiError> {
+        let build = self
+            .builds
+            .get(build_id)
+            .await?
+            .ok_or_else(|| ApiError::resource_not_found("构建不存在"))?;
+        Ok(build.data_backend.unwrap_or(self.log_archive_backend))
+    }
+
     /// 由存储组合根装配；API 与 Engine 共享同一组仓储。
     pub async fn from_persistence(
         persistence: SqlitePersistence,
@@ -310,6 +322,9 @@ impl AppState {
         } else {
             LogArchiveBackend::Local
         };
+        self.engine = self
+            .engine
+            .with_build_data_backend(self.log_archive_backend);
         self.log_archives = self.log_archives.with_s3(self.s3.clone());
         self.logs = self.logs.with_archive(self.log_archives.clone());
         self
@@ -318,6 +333,7 @@ impl AppState {
     /// 配置层已确保 s3 仅在 S3 客户端存在时选择。
     pub fn with_log_archive_backend(mut self, backend: LogArchiveBackend) -> Self {
         self.log_archive_backend = backend;
+        self.engine = self.engine.with_build_data_backend(backend);
         self
     }
 

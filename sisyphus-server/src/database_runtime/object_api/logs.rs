@@ -17,7 +17,8 @@ use sisyphus_persistence::logs::{self, LogStore, postgres::log_archives::Archive
 use tokio::io::AsyncWriteExt;
 
 use super::{
-    Runtime, agent_job, authenticated, build_access, job_by_name, json_response, persistence,
+    Runtime, agent_job, authenticated, build_access, build_data_backend, job_by_name,
+    json_response, persistence,
 };
 use crate::api::error::ApiError;
 use crate::api::log_archives::BacklogQuery;
@@ -48,12 +49,18 @@ async fn own_archive(
     headers: &HeaderMap,
     job_id: i64,
     attempt: i32,
-) -> Result<sisyphus_persistence::PostgresPersistence, ApiError> {
+) -> Result<
+    (
+        sisyphus_persistence::PostgresPersistence,
+        sisyphus_persistence::execution::jobs::JobRow,
+    ),
+    ApiError,
+> {
     let (store, job) = agent_job(runtime, headers, job_id).await?;
     if job.attempt != attempt {
         return Err(ApiError::resource_not_found("任务不存在"));
     }
-    Ok(store)
+    Ok((store, job))
 }
 
 async fn grant_archive(
@@ -62,7 +69,7 @@ async fn grant_archive(
     Path((job_id, attempt)): Path<(i64, i32)>,
     Json(request): Json<GrantRequest>,
 ) -> Result<Response, ApiError> {
-    let store = own_archive(&runtime, &headers, job_id, attempt).await?;
+    let (store, job) = own_archive(&runtime, &headers, job_id, attempt).await?;
     let archives = store
         .log_archives(&runtime.config.data_dir)
         .with_s3(runtime.s3.clone());
@@ -76,7 +83,7 @@ async fn grant_archive(
     archives
         .record_execution_end(job_id, attempt, request.index.execution_finished_at_ms)
         .await?;
-    if runtime.config.log_archive_backend == LogArchiveBackend::Local {
+    if build_data_backend(&runtime, &store, job.build_id).await? == LogArchiveBackend::Local {
         archives
             .record_local_summary(job_id, attempt, &request.index)
             .await?;
@@ -103,7 +110,10 @@ async fn complete_archive(
     headers: HeaderMap,
     Path((job_id, attempt)): Path<(i64, i32)>,
 ) -> Result<Response, ApiError> {
-    let store = own_archive(&runtime, &headers, job_id, attempt).await?;
+    let (store, job) = own_archive(&runtime, &headers, job_id, attempt).await?;
+    if build_data_backend(&runtime, &store, job.build_id).await? != LogArchiveBackend::S3 {
+        return Err(ApiError::conflict("本构建使用本地存储"));
+    }
     let limits = runtime.config.artifact_transfer_limits;
     store
         .log_archives(&runtime.config.data_dir)
@@ -126,10 +136,10 @@ async fn upload_archive(
     Query(query): Query<ArchiveUploadQuery>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    if runtime.config.log_archive_backend != LogArchiveBackend::Local {
-        return Err(ApiError::conflict("当前日志归档后端为 S3"));
+    let (store, job) = own_archive(&runtime, request.headers(), job_id, attempt).await?;
+    if build_data_backend(&runtime, &store, job.build_id).await? != LogArchiveBackend::Local {
+        return Err(ApiError::conflict("本构建使用 S3"));
     }
-    let store = own_archive(&runtime, request.headers(), job_id, attempt).await?;
     let archives = store.log_archives(&runtime.config.data_dir);
     let index_raw = request
         .headers()

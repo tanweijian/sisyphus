@@ -134,6 +134,13 @@ impl Runtime {
             }
             _ => None,
         };
+        if let Some(store) = &persistence {
+            store
+                .execution()
+                .pin_legacy_data_backends()
+                .await
+                .map_err(|error| PgError::Query(format!("旧构建存储后端固定失败：{error}")))?;
+        }
         let setup_needed = match &persistence {
             Some(persistence) => persistence.setup_needed().await?,
             None => true,
@@ -478,7 +485,7 @@ async fn setup_config(
         "master_key_path":path(config.master_key_path.display().to_string(), config.master_key_source),
         "retention_days":setting(json!(config.retention_days), config.retention_days_source),
         "log_retention_days":setting(json!(config.log_retention_days), config.log_retention_days_source),
-        "log_archive_backend":setting(json!(match config.log_archive_backend { crate::config::LogArchiveBackend::Local => "local", crate::config::LogArchiveBackend::S3 => "s3" }), source(config.setup_cli.log_archive_backend.is_some(), config.setup_env.log_archive_backend.is_some(), file.storage.log_archive_backend.is_some())),
+        "build_data_backend":setting(json!(config.build_data_backend.as_str()), source(config.setup_cli.build_data_backend.is_some() || config.setup_cli.log_archive_backend.is_some(), config.setup_env.build_data_backend.is_some() || config.setup_env.log_archive_backend.is_some(), file.storage.build_data_backend.is_some() || file.storage.log_archive_backend.is_some())),
         "s3":s3_view,
         "restart_required":true,
     })))
@@ -698,12 +705,14 @@ async fn validate_storage(
             ));
         }
     }
-    if request.log_archive_backend.is_some()
-        && (config.setup_cli.log_archive_backend.is_some()
+    if request.build_data_backend.is_some()
+        && (config.setup_cli.build_data_backend.is_some()
+            || config.setup_env.build_data_backend.is_some()
+            || config.setup_cli.log_archive_backend.is_some()
             || config.setup_env.log_archive_backend.is_some())
     {
         return Err(ApiError::validation(
-            "日志归档后端由命令行/环境变量控制",
+            "构建数据存储后端由命令行/环境变量控制",
             vec![],
         ));
     }
@@ -718,8 +727,9 @@ async fn validate_storage(
     if let Some(days) = request.log_retention_days {
         file.retention.log_retention_days = Some(days);
     }
-    if let Some(backend) = &request.log_archive_backend {
-        file.storage.log_archive_backend = Some(backend.clone());
+    if let Some(backend) = &request.build_data_backend {
+        file.storage.build_data_backend = Some(backend.clone());
+        file.storage.log_archive_backend = None;
     }
     let mut patch = None;
     if let Some(input) = &request.s3 {
@@ -781,7 +791,7 @@ async fn validate_storage(
     }
     let changed = request.retention_days.is_some()
         || request.log_retention_days.is_some()
-        || request.log_archive_backend.is_some()
+        || request.build_data_backend.is_some()
         || patch.is_some();
     Ok((patch, changed))
 }
@@ -797,7 +807,7 @@ fn persist_storage(
             &runtime.config.data_dir.join(CONFIG_FILE_NAME),
             request.retention_days,
             request.log_retention_days,
-            request.log_archive_backend.as_deref(),
+            request.build_data_backend.as_deref(),
             s3,
         )
         .map_err(|e| ApiError::internal("persist setup storage", &e))?;
@@ -1960,8 +1970,11 @@ mod tests {
         assert_eq!(started.status(), StatusCode::ACCEPTED);
         let store = runtime.persistence.read().await.as_ref().unwrap().clone();
         let execution = store.execution();
-        let engine =
-            postgres_engine::PgEngine::new(store.clone(), runtime.config.master_key_path.clone());
+        let engine = postgres_engine::PgEngine::new(
+            store.clone(),
+            runtime.config.master_key_path.clone(),
+            runtime.config.build_data_backend,
+        );
         let agents = store.agents();
         execution_grpc::scheduler_pass(&execution, &agents, &engine, &sessions, 60_000)
             .await
@@ -2331,6 +2344,7 @@ mod tests {
         let triggers = postgres_trigger::PgTriggerEngine::new(
             store.clone(),
             runtime.config.master_key_path.clone(),
+            runtime.config.build_data_backend,
             probe.clone(),
             store.triggers(),
         );

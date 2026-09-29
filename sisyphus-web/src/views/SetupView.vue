@@ -21,7 +21,7 @@ const currentStep = ref<'paths' | 'storage' | 'admin'>('paths')
 const setupConfig = ref<SetupConfig | null>(null)
 const retentionDays = ref('')
 const logRetentionDays = ref('')
-const logArchiveBackend = ref('local')
+const buildDataBackend = ref('local')
 const databaseBackend = ref<'sqlite' | 'postgresql'>('sqlite')
 const postgresHost = ref('')
 const postgresPort = ref('5432')
@@ -43,8 +43,8 @@ const submitting = ref(false)
 const errorMessage = ref('')
 
 function onS3Toggle(): void {
-  if (!setupConfig.value?.s3.configured && setupConfig.value?.log_archive_backend.editable) {
-    logArchiveBackend.value = s3Enabled.value ? 's3' : 'local'
+  if (!setupConfig.value?.s3.configured && setupConfig.value?.build_data_backend.editable) {
+    buildDataBackend.value = s3Enabled.value ? 's3' : 'local'
   }
 }
 
@@ -57,7 +57,7 @@ async function verifyToken(): Promise<void> {
     setupConfig.value = await setupApi.config()
     retentionDays.value = String(setupConfig.value.retention_days.value)
     logRetentionDays.value = String(setupConfig.value.log_retention_days.value)
-    logArchiveBackend.value = setupConfig.value.log_archive_backend.value
+    buildDataBackend.value = setupConfig.value.build_data_backend.value
     const database = setupConfig.value.database
     databaseBackend.value = database?.backend.value === 'postgresql' ? 'postgresql' : 'sqlite'
     postgresHost.value = database?.postgres.host.value ?? ''
@@ -97,7 +97,7 @@ function resetOptionalSettings(): void {
   if (!config) return
   retentionDays.value = String(config.retention_days.value)
   logRetentionDays.value = String(config.log_retention_days.value)
-  logArchiveBackend.value = config.log_archive_backend.value
+  buildDataBackend.value = config.build_data_backend.value
   s3Enabled.value = config.s3.configured
   for (const key of s3TextKeys) s3Values.value[key] = config.s3[key].value
   s3PathStyle.value = config.s3.path_style.value
@@ -166,8 +166,8 @@ async function completeSetup(): Promise<void> {
     if (fields.ca_path.editable && postgresCaPath.value !== fields.ca_path.value) postgres.ca_path = postgresCaPath.value.trim()
     request.postgres = postgres
   }
-  if (config?.log_archive_backend.editable && (logArchiveBackend.value !== config.log_archive_backend.value || (s3Enabled.value && !config.s3.configured))) {
-    request.log_archive_backend = logArchiveBackend.value
+  if (config?.build_data_backend.editable && (buildDataBackend.value !== config.build_data_backend.value || (s3Enabled.value && !config.s3.configured))) {
+    request.build_data_backend = buildDataBackend.value
   }
   if (config && s3Enabled.value) {
     const s3: NonNullable<SetupCompleteRequest['s3']> = {}
@@ -325,15 +325,15 @@ async function completeSetup(): Promise<void> {
               <label><input v-model="s3PathStyle" type="checkbox" name="setup-s3-path-style" :disabled="!setupConfig.s3.path_style.editable" /> {{ t('setup.s3Fields.path_style') }}</label>
               <span class="setup-field-hint">{{ sourceLabel(setupConfig.s3.path_style) }} · {{ setupConfig.s3.path_style.editable ? t('setup.editable') : t('setup.readOnly') }}</span>
             </template>
-            <label for="setup-log-backend">{{ t('setup.logBackend') }}</label>
-            <select id="setup-log-backend" v-model="logArchiveBackend" name="setup-log-backend" :disabled="!setupConfig.log_archive_backend.editable">
+            <label for="setup-build-data-backend">{{ t('setup.buildDataBackend') }}</label>
+            <select id="setup-build-data-backend" v-model="buildDataBackend" name="setup-build-data-backend" :disabled="!setupConfig.build_data_backend.editable">
               <option value="local">local</option>
               <option value="s3" :disabled="!s3Enabled">S3</option>
             </select>
             <span class="setup-field-hint">
-              {{ setupConfig.log_archive_backend.value === 's3' ? 'S3' : 'local' }} {{ t('setup.activeValue') }} ·
-              {{ sourceLabel(setupConfig.log_archive_backend) }} ·
-              {{ setupConfig.log_archive_backend.editable ? t('setup.editable') : t('setup.readOnly') }}
+              {{ setupConfig.build_data_backend.value === 's3' ? 'S3' : 'local' }} {{ t('setup.activeValue') }} ·
+              {{ sourceLabel(setupConfig.build_data_backend) }} ·
+              {{ setupConfig.build_data_backend.editable ? t('setup.editable') : t('setup.readOnly') }}
             </span>
           </section>
           <section class="setup-config-card setup-retention-card">

@@ -1,5 +1,7 @@
 # 0027 - Agent 本地实时日志与任务终态归档
 
+> 日志归档独立选后端的规则已由 [ADR-0033](0033-bind-artifacts-and-log-archives-to-build-backend.md) 修订：新构建的产物和日志归档共用落点。下文保留原决策背景。
+
 状态：已接受
 
 ## 决策

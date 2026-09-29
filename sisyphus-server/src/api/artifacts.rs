@@ -660,7 +660,7 @@ pub async fn agent_preflight(
 ) -> Result<StatusCode, ApiError> {
     let job = load_own_job(&state, &agent, job_id).await?;
 
-    if state.s3.is_none() {
+    if state.build_data_backend(job.build_id).await? == crate::config::BuildDataBackend::Local {
         return Ok(StatusCode::NO_CONTENT);
     }
     let request: ArtifactPreflightRequest = parse_body(&body)?;
@@ -733,13 +733,13 @@ pub async fn agent_upload(
     Path((job_id, name)): Path<(i64, String)>,
     body: Body,
 ) -> Result<(StatusCode, Json<ArtifactUploadedResponse>), ApiError> {
-    if state.s3.is_some() {
-        return Err(ApiError::conflict(
-            "已配置 S3：请经预签名临时对象直传后再 complete",
-        ));
-    }
     validate_name(&name)?;
     let job = load_own_job(&state, &agent, job_id).await?;
+    if state.build_data_backend(job.build_id).await? == crate::config::BuildDataBackend::S3 {
+        return Err(ApiError::conflict(
+            "本构建使用 S3：请经预签名临时对象直传后再 complete",
+        ));
+    }
     // Keep local upload bytes and SQLite cleanup's metadata snapshot serialized.
     let _guard = state.persistence.lock_artifact_upload(job.build_id).await;
 
@@ -818,6 +818,9 @@ pub async fn agent_upload_url(
 ) -> Result<Json<ArtifactUploadUrlResponse>, ApiError> {
     validate_name(&name)?;
     let job = load_own_job(&state, &agent, job_id).await?;
+    if state.build_data_backend(job.build_id).await? != crate::config::BuildDataBackend::S3 {
+        return Err(ApiError::conflict("本构建使用本地存储"));
+    }
     let s3 = state
         .s3
         .as_ref()
@@ -868,6 +871,9 @@ pub async fn agent_complete(
 ) -> Result<(StatusCode, Json<ArtifactUploadedResponse>), ApiError> {
     validate_name(&name)?;
     let job = load_own_job(&state, &agent, job_id).await?;
+    if state.build_data_backend(job.build_id).await? != crate::config::BuildDataBackend::S3 {
+        return Err(ApiError::conflict("本构建使用本地存储"));
+    }
     let s3 = state
         .s3
         .as_ref()

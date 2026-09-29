@@ -12,7 +12,7 @@ use sisyphus_model::{
 use sisyphus_persistence::{PostgresPersistence, SqlitePersistence};
 
 use sisyphus_persistence::{
-    execution::builds::{BuildStatus, StartBuild, TriggerSource},
+    execution::builds::{BuildDataBackend, BuildStatus, StartBuild, TriggerSource},
     postgres::Connection,
     projects::repository::{NewProject, ScmType},
 };
@@ -80,6 +80,7 @@ fn start_input(project_id: i64, snapshot: BuildSnapshot) -> StartBuild {
         pipeline_name: "build".into(),
         trigger: TriggerSource::Manual,
         trigger_detail: "{}".into(),
+        data_backend: sisyphus_persistence::execution::BuildDataBackend::Local,
         snapshot,
     }
 }
@@ -321,6 +322,82 @@ async fn sqlite_backend_business_contract() {
             .expect("build 2")
             .number,
         2
+    );
+}
+
+#[tokio::test]
+async fn sqlite_upgrade_pins_legacy_builds_from_existing_metadata() {
+    let dir = test_data_dir();
+    let stores = SqlitePersistence::open(dir.path()).await.expect("sqlite");
+    let project_id = run_business_contract(&SqliteBackend { stores }).await;
+    let reopened = SqlitePersistence::open(dir.path())
+        .await
+        .expect("reopen sqlite");
+    let local_id = reopened
+        .builds()
+        .get_by_number(project_id, "build", 1)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let s3_id = reopened
+        .builds()
+        .get_by_number(project_id, "build", 2)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    sqlx::query("UPDATE builds SET data_backend = NULL WHERE id IN (?, ?)")
+        .bind(local_id)
+        .bind(s3_id)
+        .execute(reopened.pool())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO artifacts (build_id, name, path, size, sha256, created_at, retention_until, backend) VALUES (?, 'old.bin', 'old-key', 1, 'hash', 0, 0, 's3')")
+        .bind(s3_id)
+        .execute(reopened.pool())
+        .await
+        .unwrap();
+    reopened.builds().pin_legacy_data_backends().await.unwrap();
+    assert_eq!(
+        reopened
+            .builds()
+            .get(local_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .data_backend,
+        Some(BuildDataBackend::Local),
+    );
+    assert_eq!(
+        reopened
+            .builds()
+            .get(s3_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .data_backend,
+        Some(BuildDataBackend::S3),
+    );
+    sqlx::query("UPDATE builds SET data_backend = NULL WHERE id = ?")
+        .bind(local_id)
+        .execute(reopened.pool())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO s3_backend_identity (id, endpoint, region, bucket, prefix, recorded_at) VALUES (1, 'http://s3', 'r', 'b', 'p', 0)")
+        .execute(reopened.pool())
+        .await
+        .unwrap();
+    reopened.builds().pin_legacy_data_backends().await.unwrap();
+    assert_eq!(
+        reopened
+            .builds()
+            .get(local_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .data_backend,
+        Some(BuildDataBackend::S3),
     );
 }
 

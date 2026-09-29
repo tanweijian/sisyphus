@@ -36,6 +36,24 @@ impl BuildRepo {
         Self { pool }
     }
 
+    /// Pin pre-upgrade builds before accepting work under a changed instance setting.
+    /// Existing object metadata takes precedence over the previously recorded S3 identity.
+    pub async fn pin_legacy_data_backends(&self) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE builds SET data_backend = CASE
+                WHEN EXISTS (SELECT 1 FROM artifacts a WHERE a.build_id = builds.id AND a.backend = 's3')
+                  OR EXISTS (SELECT 1 FROM log_archives l JOIN jobs j ON j.id = l.job_id WHERE j.build_id = builds.id AND l.backend = 's3') THEN 's3'
+                WHEN EXISTS (SELECT 1 FROM artifacts a WHERE a.build_id = builds.id AND a.backend = 'local')
+                  OR EXISTS (SELECT 1 FROM log_archives l JOIN jobs j ON j.id = l.job_id WHERE j.build_id = builds.id AND l.backend = 'local') THEN 'local'
+                WHEN EXISTS (SELECT 1 FROM s3_backend_identity) THEN 's3'
+                ELSE 'local' END
+             WHERE data_backend IS NULL",
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// 开始一次构建：分配 per-pipeline 下一个构建号并落 queued 行。
     ///
     /// 并发触发同一 pipeline 时，事务内 `MAX(number)+1` + UNIQUE 约束
@@ -75,8 +93,8 @@ impl BuildRepo {
         let result = sqlx::query(
             "INSERT INTO builds
                 (project_id, pipeline_name, number, status, trigger, trigger_detail,
-                 attempt, snapshot, updated_at)
-             VALUES (?, ?, ?, 'queued', ?, ?, 1, ?, ?)",
+                 attempt, snapshot, updated_at, data_backend)
+             VALUES (?, ?, ?, 'queued', ?, ?, 1, ?, ?, ?)",
         )
         .bind(input.project_id)
         .bind(&input.pipeline_name)
@@ -85,6 +103,7 @@ impl BuildRepo {
         .bind(&input.trigger_detail)
         .bind(&snapshot)
         .bind(now)
+        .bind(input.data_backend.as_str())
         .execute(&mut *tx)
         .await;
 
@@ -108,6 +127,7 @@ impl BuildRepo {
             trigger_detail: input.trigger_detail.clone(),
             attempt: 1,
             snapshot,
+            data_backend: Some(input.data_backend),
             started_at: None,
             finished_at: None,
             cancelled_at: None,
@@ -188,7 +208,7 @@ impl BuildRepo {
                  WHERE project_id = ? AND pipeline_name = ? AND status = 'running'
              )
              RETURNING id, project_id, pipeline_name, number, status, trigger, trigger_detail,
-                       attempt, snapshot, started_at, finished_at, cancelled_at, updated_at",
+                       attempt, snapshot, started_at, finished_at, cancelled_at, updated_at, data_backend",
         )
         .bind(now)
         .bind(now)
@@ -209,7 +229,7 @@ impl BuildRepo {
     ) -> Result<Option<BuildRow>, StoreError> {
         let row = sqlx::query_as::<_, BuildTuple>(
             "SELECT id, project_id, pipeline_name, number, status, trigger, trigger_detail,
-                    attempt, snapshot, started_at, finished_at, cancelled_at, updated_at
+                    attempt, snapshot, started_at, finished_at, cancelled_at, updated_at, data_backend
              FROM builds
              WHERE project_id = ? AND pipeline_name = ? AND status = 'running'
              ORDER BY number LIMIT 1",
@@ -229,7 +249,7 @@ impl BuildRepo {
     ) -> Result<Option<BuildRow>, StoreError> {
         let row = sqlx::query_as::<_, BuildTuple>(
             "SELECT id, project_id, pipeline_name, number, status, trigger, trigger_detail,
-                    attempt, snapshot, started_at, finished_at, cancelled_at, updated_at
+                    attempt, snapshot, started_at, finished_at, cancelled_at, updated_at, data_backend
              FROM builds
              WHERE project_id = ? AND pipeline_name = ? AND status = 'queued'
              ORDER BY number LIMIT 1",
@@ -331,7 +351,7 @@ impl BuildRepo {
     pub async fn get(&self, id: i64) -> Result<Option<BuildRow>, StoreError> {
         let row = sqlx::query_as::<_, BuildTuple>(
             "SELECT id, project_id, pipeline_name, number, status, trigger, trigger_detail,
-                    attempt, snapshot, started_at, finished_at, cancelled_at, updated_at
+                    attempt, snapshot, started_at, finished_at, cancelled_at, updated_at, data_backend
              FROM builds WHERE id = ?",
         )
         .bind(id)
@@ -345,7 +365,7 @@ impl BuildRepo {
     pub async fn non_terminal(&self) -> Result<Vec<BuildRow>, StoreError> {
         let rows = sqlx::query_as::<_, BuildTuple>(
             "SELECT id, project_id, pipeline_name, number, status, trigger, trigger_detail,
-                    attempt, snapshot, started_at, finished_at, cancelled_at, updated_at
+                    attempt, snapshot, started_at, finished_at, cancelled_at, updated_at, data_backend
              FROM builds WHERE status IN ('queued', 'running') ORDER BY id",
         )
         .fetch_all(&self.pool)
@@ -363,7 +383,7 @@ impl BuildRepo {
     ) -> Result<Option<BuildRow>, StoreError> {
         let row = sqlx::query_as::<_, BuildTuple>(
             "SELECT id, project_id, pipeline_name, number, status, trigger, trigger_detail,
-                    attempt, snapshot, started_at, finished_at, cancelled_at, updated_at
+                    attempt, snapshot, started_at, finished_at, cancelled_at, updated_at, data_backend
              FROM builds WHERE project_id = ? AND pipeline_name = ? AND number = ?",
         )
         .bind(project_id)
@@ -378,7 +398,7 @@ impl BuildRepo {
     pub async fn list_by_project(&self, project_id: i64) -> Result<Vec<BuildRow>, StoreError> {
         let rows = sqlx::query_as::<_, BuildTuple>(
             "SELECT id, project_id, pipeline_name, number, status, trigger, trigger_detail,
-                    attempt, snapshot, started_at, finished_at, cancelled_at, updated_at
+                    attempt, snapshot, started_at, finished_at, cancelled_at, updated_at, data_backend
              FROM builds WHERE project_id = ? ORDER BY number DESC",
         )
         .bind(project_id)
@@ -403,7 +423,7 @@ impl BuildRepo {
             match status {
                 Some(status) => sqlx::query_as::<_, BuildTuple>(
                     "SELECT id, project_id, pipeline_name, number, status, trigger, trigger_detail,
-                        attempt, snapshot, started_at, finished_at, cancelled_at, updated_at
+                        attempt, snapshot, started_at, finished_at, cancelled_at, updated_at, data_backend
                  FROM builds
                  WHERE project_id = ? AND pipeline_name = ? AND status = ?
                  ORDER BY number DESC LIMIT ? OFFSET ?",
@@ -417,7 +437,7 @@ impl BuildRepo {
                 .await?,
                 None => sqlx::query_as::<_, BuildTuple>(
                     "SELECT id, project_id, pipeline_name, number, status, trigger, trigger_detail,
-                        attempt, snapshot, started_at, finished_at, cancelled_at, updated_at
+                        attempt, snapshot, started_at, finished_at, cancelled_at, updated_at, data_backend
                  FROM builds
                  WHERE project_id = ? AND pipeline_name = ?
                  ORDER BY number DESC LIMIT ? OFFSET ?",
@@ -478,7 +498,7 @@ impl BuildRepo {
     ) -> Result<Vec<BuildRow>, StoreError> {
         let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT id, project_id, pipeline_name, number, status, trigger, trigger_detail, \
-                    attempt, snapshot, started_at, finished_at, cancelled_at, updated_at \
+                    attempt, snapshot, started_at, finished_at, cancelled_at, updated_at, data_backend \
              FROM builds WHERE project_id = ",
         );
         query.push_bind(project_id);
@@ -526,19 +546,20 @@ impl BuildRepo {
 
 /// builds 行元组（列形态唯一收敛点，免逐查询散落 `Row::get`）。
 type BuildTuple = (
-    i64,         // id
-    i64,         // project_id
-    String,      // pipeline_name
-    i64,         // number
-    String,      // status
-    String,      // trigger
-    String,      // trigger_detail
-    i32,         // attempt
-    String,      // snapshot
-    Option<i64>, // started_at
-    Option<i64>, // finished_at
-    Option<i64>, // cancelled_at
-    i64,         // updated_at
+    i64,            // id
+    i64,            // project_id
+    String,         // pipeline_name
+    i64,            // number
+    String,         // status
+    String,         // trigger
+    String,         // trigger_detail
+    i32,            // attempt
+    String,         // snapshot
+    Option<i64>,    // started_at
+    Option<i64>,    // finished_at
+    Option<i64>,    // cancelled_at
+    i64,            // updated_at
+    Option<String>, // data_backend
 );
 
 /// 手工行映射（未知状态取值视为库损坏，与 ScmType 同纪律）。
@@ -553,6 +574,7 @@ fn from_tuple(row: BuildTuple) -> Result<BuildRow, StoreError> {
         trigger_detail: row.6,
         attempt: row.7,
         snapshot: row.8,
+        data_backend: row.13.as_deref().map(BuildDataBackend::parse).transpose()?,
         started_at: row.9,
         finished_at: row.10,
         cancelled_at: row.11,

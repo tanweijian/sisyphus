@@ -6,7 +6,9 @@
 pub use crate::sqlite::execution::builds;
 pub use crate::sqlite::execution::jobs;
 
-pub use builds::{BuildRepo, BuildRow, BuildStatus, BuildTransition, StartBuild, TriggerSource};
+pub use builds::{
+    BuildDataBackend, BuildRepo, BuildRow, BuildStatus, BuildTransition, StartBuild, TriggerSource,
+};
 pub use jobs::{DependencyState, JobRepo, JobRow, JobStatus, NewJob};
 
 use crate::database::StoreError;

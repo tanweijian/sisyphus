@@ -402,6 +402,7 @@ mod tests {
             trigger_detail: r#"{"by":"tester"}"#.into(),
             attempt: 1,
             snapshot: "{}".into(),
+            data_backend: None,
             started_at,
             finished_at,
             cancelled_at: None,

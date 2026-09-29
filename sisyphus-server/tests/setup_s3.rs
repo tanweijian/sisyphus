@@ -41,7 +41,7 @@ fn repo_dir() -> tempfile::TempDir {
 }
 
 #[tokio::test]
-async fn log_backend_requires_s3_and_can_be_corrected_before_setup_completes() {
+async fn build_data_backend_requires_s3_and_can_be_corrected_before_setup_completes() {
     let dir = repo_dir();
     let app = test_app_at(dir.path()).await;
     let cookie = setup_cookie(&app).await;
@@ -56,16 +56,16 @@ async fn log_backend_requires_s3_and_can_be_corrected_before_setup_completes() {
         .await,
     )
     .await;
-    assert_eq!(described["log_archive_backend"]["value"], "local");
-    assert_eq!(described["log_archive_backend"]["source"], "default");
-    assert_eq!(described["log_archive_backend"]["editable"], true);
+    assert_eq!(described["build_data_backend"]["value"], "local");
+    assert_eq!(described["build_data_backend"]["source"], "default");
+    assert_eq!(described["build_data_backend"]["editable"], true);
 
     let invalid = req_with_cookie(
         &app,
         "POST",
         "/api/v1/auth/setup/complete",
         Some(
-            r#"{"username":"owner","password":"owner-password","log_archive_backend":"s3"}"#.into(),
+            r#"{"username":"owner","password":"owner-password","build_data_backend":"s3"}"#.into(),
         ),
         Some(&cookie),
     )
@@ -77,7 +77,7 @@ async fn log_backend_requires_s3_and_can_be_corrected_before_setup_completes() {
         &app,
         "POST",
         "/api/v1/auth/setup/complete",
-        Some(r#"{"username":"owner","password":"owner-password","log_archive_backend":"local","log_retention_days":7}"#.into()),
+        Some(r#"{"username":"owner","password":"owner-password","build_data_backend":"local","log_retention_days":7}"#.into()),
         Some(&cookie),
     )
     .await;
@@ -92,7 +92,7 @@ async fn log_backend_requires_s3_and_can_be_corrected_before_setup_completes() {
     )
     .unwrap();
     assert_eq!(
-        restarted.log_archive_backend,
+        restarted.build_data_backend,
         sisyphus_server::config::LogArchiveBackend::Local
     );
     assert_eq!(restarted.log_retention_days, 7);
@@ -103,10 +103,10 @@ async fn log_backend_requires_s3_and_can_be_corrected_before_setup_completes() {
 }
 
 #[tokio::test]
-async fn cli_and_environment_log_settings_are_read_only_and_never_persisted_by_setup() {
+async fn cli_and_environment_backend_settings_are_read_only_and_never_persisted_by_setup() {
     let dir = repo_dir();
     let env = Overrides {
-        log_archive_backend: Some("local".into()),
+        build_data_backend: Some("local".into()),
         log_retention_days: Some("11".into()),
         ..Overrides::default()
     };
@@ -144,15 +144,15 @@ async fn cli_and_environment_log_settings_are_read_only_and_never_persisted_by_s
         .await,
     )
     .await;
-    assert_eq!(described["log_archive_backend"]["value"], "local");
-    assert_eq!(described["log_archive_backend"]["source"], "environment");
-    assert_eq!(described["log_archive_backend"]["editable"], false);
+    assert_eq!(described["build_data_backend"]["value"], "local");
+    assert_eq!(described["build_data_backend"]["source"], "environment");
+    assert_eq!(described["build_data_backend"]["editable"], false);
     assert_eq!(described["log_retention_days"]["value"], 13);
     assert_eq!(described["log_retention_days"]["source"], "cli");
     assert_eq!(described["log_retention_days"]["editable"], false);
     let before = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
 
-    for field in [r#""log_archive_backend":"s3""#, r#""log_retention_days":5"#] {
+    for field in [r#""build_data_backend":"s3""#, r#""log_retention_days":5"#] {
         let body = format!(r#"{{"username":"owner","password":"owner-password",{field}}}"#);
         let rejected = req_with_cookie(
             &app,
@@ -231,7 +231,7 @@ async fn invalid_s3_can_be_retried_then_activates_after_restart() {
     assert!(app.state.users.setup_needed().await.unwrap());
 
     let valid = serde_json::json!({
-        "username":"owner", "password":"owner-password", "log_archive_backend":"local",
+        "username":"owner", "password":"owner-password", "build_data_backend":"local",
         "s3":{"endpoint":endpoint,"region":"us-east-1","bucket":"artifacts","access_key_id":"key","secret_access_key":"private-secret"}
     }).to_string();
     let response = req_with_cookie(
@@ -246,7 +246,7 @@ async fn invalid_s3_can_be_retried_then_activates_after_restart() {
     assert_eq!(body_json(response).await["restart_required"], true);
     let saved = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
     assert!(saved.contains("private-secret"));
-    assert!(saved.contains("log_archive_backend = \"local\""));
+    assert!(saved.contains("build_data_backend = \"local\""));
     let legacy = dir.path().join("artifacts/legacy.bin");
     std::fs::write(&legacy, b"legacy").unwrap();
     drop(app);
@@ -259,7 +259,7 @@ async fn invalid_s3_can_be_retried_then_activates_after_restart() {
     .unwrap();
     assert!(restarted.s3.is_some());
     assert_eq!(
-        restarted.log_archive_backend,
+        restarted.build_data_backend,
         sisyphus_server::config::LogArchiveBackend::Local
     );
     let pool = common::sqlite::migrated_pool(dir.path()).await.unwrap();

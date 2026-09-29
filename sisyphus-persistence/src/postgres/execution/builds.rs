@@ -2,9 +2,11 @@ use sqlx::{Row, postgres::PgRow};
 
 use super::ExecutionStore;
 use crate::database::{StoreError, now_ms};
-use crate::execution::{BuildRow, BuildStatus, BuildTransition, StartBuild, TriggerSource};
+use crate::execution::{
+    BuildDataBackend, BuildRow, BuildStatus, BuildTransition, StartBuild, TriggerSource,
+};
 
-const COLUMNS: &str = "id, project_id, pipeline_name, number, status, trigger, trigger_detail, attempt, snapshot, started_at, finished_at, cancelled_at, updated_at";
+const COLUMNS: &str = "id, project_id, pipeline_name, number, status, trigger, trigger_detail, attempt, snapshot, started_at, finished_at, cancelled_at, updated_at, data_backend";
 
 fn build(row: PgRow) -> Result<BuildRow, StoreError> {
     Ok(BuildRow {
@@ -17,6 +19,11 @@ fn build(row: PgRow) -> Result<BuildRow, StoreError> {
         trigger_detail: row.try_get("trigger_detail")?,
         attempt: row.try_get("attempt")?,
         snapshot: row.try_get("snapshot")?,
+        data_backend: row
+            .try_get::<Option<String>, _>("data_backend")?
+            .as_deref()
+            .map(BuildDataBackend::parse)
+            .transpose()?,
         started_at: row.try_get("started_at")?,
         finished_at: row.try_get("finished_at")?,
         cancelled_at: row.try_get("cancelled_at")?,
@@ -26,6 +33,22 @@ fn build(row: PgRow) -> Result<BuildRow, StoreError> {
 
 #[allow(missing_docs)]
 impl ExecutionStore {
+    /// Pin pre-upgrade builds before accepting work under a changed instance setting.
+    pub async fn pin_legacy_data_backends(&self) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE builds SET data_backend = CASE
+                WHEN EXISTS (SELECT 1 FROM artifacts a WHERE a.build_id = builds.id AND a.backend = 's3')
+                  OR EXISTS (SELECT 1 FROM log_archives l JOIN jobs j ON j.id = l.job_id WHERE j.build_id = builds.id AND l.backend = 's3') THEN 's3'
+                WHEN EXISTS (SELECT 1 FROM artifacts a WHERE a.build_id = builds.id AND a.backend = 'local')
+                  OR EXISTS (SELECT 1 FROM log_archives l JOIN jobs j ON j.id = l.job_id WHERE j.build_id = builds.id AND l.backend = 'local') THEN 'local'
+                WHEN EXISTS (SELECT 1 FROM s3_backend_identity) THEN 's3'
+                ELSE 'local' END
+             WHERE data_backend IS NULL",
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
     /// Lock the pipeline row so concurrent starts and promotions share one
     /// serialization point. PostgreSQL's unique constraint remains a backstop.
     pub async fn start_build(&self, input: StartBuild) -> Result<BuildRow, StoreError> {
@@ -52,9 +75,9 @@ impl ExecutionStore {
             .bind(input.project_id).bind(&input.pipeline_name).fetch_one(&mut *tx).await?;
         let snapshot =
             serde_json::to_string(&input.snapshot).map_err(StoreError::DefinitionJson)?;
-        let row = sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO builds (project_id,pipeline_name,number,status,trigger,trigger_detail,attempt,snapshot,updated_at) VALUES ($1,$2,$3,'queued',$4,$5,1,$6,$7) RETURNING {COLUMNS}")))
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO builds (project_id,pipeline_name,number,status,trigger,trigger_detail,attempt,snapshot,updated_at,data_backend) VALUES ($1,$2,$3,'queued',$4,$5,1,$6,$7,$8) RETURNING {COLUMNS}")))
             .bind(input.project_id).bind(&input.pipeline_name).bind(number).bind(input.trigger.as_str())
-            .bind(&input.trigger_detail).bind(snapshot).bind(now_ms()).fetch_one(&mut *tx).await?;
+            .bind(&input.trigger_detail).bind(snapshot).bind(now_ms()).bind(input.data_backend.as_str()).fetch_one(&mut *tx).await?;
         tx.commit().await?;
         build(row)
     }

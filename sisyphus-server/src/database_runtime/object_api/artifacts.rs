@@ -19,7 +19,7 @@ use sisyphus_persistence::{
     object_store::ObjectStore,
 };
 
-use super::{Runtime, agent_job, build_access, json_response};
+use super::{Runtime, agent_job, build_access, build_data_backend, json_response};
 use crate::api::{
     artifacts::{
         ArtifactCompleteRequest, ArtifactSetRequest, ArtifactUploadGrantRequest,
@@ -553,10 +553,12 @@ async fn upload(
     Path((job_id, name)): Path<(i64, String)>,
     body: Body,
 ) -> Result<(StatusCode, Json<ArtifactUploadedResponse>), ApiError> {
-    if runtime.s3.is_some() {
-        return Err(ApiError::conflict("已配置 S3：请经预签名 URL 直传"));
-    }
     let (_store, job, repo) = own(&runtime, &headers, job_id, &name).await?;
+    if build_data_backend(&runtime, &_store, job.build_id).await?
+        == sisyphus_persistence::execution::BuildDataBackend::S3
+    {
+        return Err(ApiError::conflict("本构建使用 S3：请经预签名 URL 直传"));
+    }
     // Retention holds the same build row lock while removing local bytes.
     let guard = repo.lock_build_writes(job.build_id).await?;
     let expected = if name.starts_with(".set-") {
@@ -612,6 +614,11 @@ async fn upload_url(
     body: Bytes,
 ) -> Result<Json<ArtifactUploadUrlResponse>, ApiError> {
     let (_store, job, repo) = own(&runtime, &headers, job_id, &name).await?;
+    if build_data_backend(&runtime, &_store, job.build_id).await?
+        != sisyphus_persistence::execution::BuildDataBackend::S3
+    {
+        return Err(ApiError::conflict("本构建使用本地存储"));
+    }
     let _guard = repo.lock_build_writes(job.build_id).await?;
     let s3 = runtime
         .s3
@@ -646,6 +653,11 @@ async fn complete(
 ) -> Result<(StatusCode, Json<ArtifactUploadedResponse>), ApiError> {
     validate_artifact_name(&name).map_err(|e| ApiError::validation(e.to_string(), vec![]))?;
     let (store, job) = agent_job(&runtime, &headers, job_id).await?;
+    if build_data_backend(&runtime, &store, job.build_id).await?
+        != sisyphus_persistence::execution::BuildDataBackend::S3
+    {
+        return Err(ApiError::conflict("本构建使用本地存储"));
+    }
     let persistence = super::persistence(&runtime).await?;
     let repo = metadata(&runtime, &persistence);
     let _guard = repo.lock_build_writes(job.build_id).await?;

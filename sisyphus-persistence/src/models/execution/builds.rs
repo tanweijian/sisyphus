@@ -15,6 +15,36 @@ use sisyphus_model::validate::BuildSnapshot;
 
 use crate::database::StoreError;
 
+/// A build's immutable artifact and terminal log archive destination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildDataBackend {
+    /// Files on the Server data volume.
+    Local,
+    /// Objects in the configured S3-compatible store.
+    S3,
+}
+
+impl BuildDataBackend {
+    /// Database and configuration representation.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::S3 => "s3",
+        }
+    }
+
+    /// Reject unexpected persisted values rather than choosing another location.
+    pub fn parse(value: &str) -> Result<Self, StoreError> {
+        match value {
+            "local" => Ok(Self::Local),
+            "s3" => Ok(Self::S3),
+            other => Err(StoreError::InvalidStoredValue(format!(
+                "未知构建数据存储后端：{other}"
+            ))),
+        }
+    }
+}
+
 /// 构建状态（ADR-0006 生命周期；落库文本 `as_str()` 为契约值）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildStatus {
@@ -133,6 +163,8 @@ pub struct BuildRow {
     pub attempt: i32,
     /// BuildSnapshot JSON（整份定义 + revision；机密只存名）。
     pub snapshot: String,
+    /// Fixed when this build was created; None only for builds predating this setting.
+    pub data_backend: Option<BuildDataBackend>,
     /// queued→running 时刻（Unix 毫秒）。
     pub started_at: Option<i64>,
     /// 终态时刻（Unix 毫秒）。
@@ -156,4 +188,6 @@ pub struct StartBuild {
     pub trigger_detail: String,
     /// 构建快照（model 类型，repo 负责序列化落库）。
     pub snapshot: BuildSnapshot,
+    /// Artifact and terminal log archive destination for this build.
+    pub data_backend: BuildDataBackend,
 }

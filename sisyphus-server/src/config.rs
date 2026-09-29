@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::database_config::{DatabaseConfig, DatabaseFile, DatabaseOverrides};
 use serde::Deserialize;
 pub use sisyphus_persistence::artifacts::ARTIFACTS_DIR;
+pub use sisyphus_persistence::execution::BuildDataBackend;
 pub use sisyphus_persistence::maintenance::DEFAULT_RETENTION_DAYS;
 pub use sisyphus_storage::database::{BACKUPS_DIR, DB_FILE_NAME};
 pub use sisyphus_storage::object_store::S3Config;
@@ -144,14 +145,8 @@ pub enum LogFormat {
     Pretty,
 }
 
-/// 新终态归档的目标；既有归档始终按行记录的后端读取。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LogArchiveBackend {
-    /// Server 数据目录里的本地归档。
-    Local,
-    /// Agent 预签名直传的 S3 归档。
-    S3,
-}
+/// Legacy alias for older callers. New code uses BuildDataBackend.
+pub type LogArchiveBackend = BuildDataBackend;
 
 /// 合并后的启动配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,8 +192,8 @@ pub struct Config {
     pub metrics_auth: bool,
     /// 可选自托管 S3 兼容后端（ADR-0026：未配置时制品库入口不可用）。
     pub s3: Option<S3Config>,
-    /// 新终态日志归档后端；无 S3 时只能 local，配置 S3 后默认 s3。
-    pub log_archive_backend: LogArchiveBackend,
+    /// New builds pin this destination for both artifacts and log archives.
+    pub build_data_backend: BuildDataBackend,
     /// 产物大文件传输限额与分段参数。
     pub artifact_transfer_limits: ArtifactTransferLimits,
     /// Startup override layers retained for Setup validation without re-reading the environment.
@@ -247,7 +242,9 @@ pub struct Overrides {
     pub s3_path_style: Option<String>,
     /// S3 TLS CA 路径覆盖。
     pub s3_ca_path: Option<String>,
-    /// 日志归档后端覆盖（local/s3）。
+    /// Common destination override (local/s3).
+    pub build_data_backend: Option<String>,
+    /// Deprecated log-only override, accepted only when it agrees with artifact placement.
     pub log_archive_backend: Option<String>,
 }
 
@@ -323,12 +320,12 @@ pub fn persist_setup_settings(
     path: &Path,
     retention_days: Option<i64>,
     log_retention_days: Option<i64>,
-    log_archive_backend: Option<&str>,
+    build_data_backend: Option<&str>,
     s3: Option<&S3File>,
 ) -> Result<(), ConfigError> {
     if retention_days.is_none()
         && log_retention_days.is_none()
-        && log_archive_backend.is_none()
+        && build_data_backend.is_none()
         && s3.is_none()
     {
         return Ok(());
@@ -368,17 +365,18 @@ pub fn persist_setup_settings(
             retention.insert("log_retention_days".into(), toml::Value::Integer(days));
         }
     }
-    if log_archive_backend.is_some() || s3.is_some() {
+    if build_data_backend.is_some() || s3.is_some() {
         let storage = root
             .entry("storage".to_string())
             .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
             .as_table_mut()
             .ok_or_else(|| ConfigError::InvalidToml("[storage] 必须是表".into()))?;
-        if let Some(backend) = log_archive_backend {
+        if let Some(backend) = build_data_backend {
             storage.insert(
-                "log_archive_backend".into(),
+                "build_data_backend".into(),
                 toml::Value::String(backend.into()),
             );
+            storage.remove("log_archive_backend");
         }
         if let Some(s3) = s3 {
             let target = storage
@@ -631,7 +629,9 @@ pub struct MetricsFile {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StorageFile {
-    /// 新终态日志归档后端（local/s3；缺省随 S3 配置选择）。
+    /// Common destination for artifacts and terminal log archives.
+    pub build_data_backend: Option<String>,
+    /// Deprecated log-only selection, validated against legacy artifact placement.
     pub log_archive_backend: Option<String>,
     /// 单文件产物上限（GiB）。
     pub artifact_single_file_limit_gib: Option<u64>,
@@ -786,8 +786,8 @@ multipart_threshold_mib = 100
 multipart_part_size_mib = 64
 copy_object_limit_mib = 5120
 copy_part_size_mib = 512
-# 已配置 S3 时日志默认直传；如需 Server 本地归档，取消注释下一行。
-# log_archive_backend = "local"
+# 已配置 S3 时新构建的产物与日志归档默认写入 S3；如需两者写本地，取消注释下一行。
+# build_data_backend = "local" # local or s3, applies to artifacts and log archives
 
 # 可选自托管 S3 兼容后端（ADR-0026）。整段注释 = 未配置：Server 与既有本地产物
 # 照常工作，一级制品库入口提示不可用。任一必填字段生效则必须配齐，错误配置
@@ -855,6 +855,7 @@ impl Overrides {
             s3_secret_access_key: get("SISYPHUS_S3_SECRET_ACCESS_KEY"),
             s3_path_style: get("SISYPHUS_S3_PATH_STYLE"),
             s3_ca_path: get("SISYPHUS_S3_CA_PATH"),
+            build_data_backend: get("SISYPHUS_BUILD_DATA_BACKEND"),
             log_archive_backend: get("SISYPHUS_LOG_ARCHIVE_BACKEND"),
         }
     }
@@ -985,27 +986,46 @@ pub fn merge(
         None => file.metrics.auth.unwrap_or(DEFAULT_METRICS_AUTH),
     };
     let s3 = merge_s3(&data_dir, cli, env, file)?;
-    let log_archive_backend = match pick(
+    let selected = pick(
+        &cli.build_data_backend,
+        &env.build_data_backend,
+        file.storage.build_data_backend.as_deref(),
+    );
+    let legacy = pick(
         &cli.log_archive_backend,
         &env.log_archive_backend,
         file.storage.log_archive_backend.as_deref(),
-    )
-    .as_deref()
-    {
-        None if s3.is_some() => LogArchiveBackend::S3,
-        None | Some("local") => LogArchiveBackend::Local,
-        Some("s3") if s3.is_some() => LogArchiveBackend::S3,
-        Some("s3") => {
+    );
+    let default_backend = if s3.is_some() {
+        BuildDataBackend::S3
+    } else {
+        BuildDataBackend::Local
+    };
+    let parse_backend = |name: &str, value: &str| match value {
+        "local" => Ok(BuildDataBackend::Local),
+        "s3" => Ok(BuildDataBackend::S3),
+        other => Err(ConfigError::InvalidLogValue(format!(
+            "{name}={other}，期望 local/s3"
+        ))),
+    };
+    let build_data_backend = selected
+        .as_deref()
+        .map(|value| parse_backend("build_data_backend", value))
+        .transpose()?
+        .unwrap_or(default_backend);
+    if let Some(value) = legacy.as_deref() {
+        let legacy_backend = parse_backend("log_archive_backend", value)?;
+        if legacy_backend != build_data_backend {
             return Err(ConfigError::InvalidLogValue(
-                "log_archive_backend=s3 需要配置 S3".into(),
+                "旧 log_archive_backend 与产物存储位置冲突；请移除旧字段并设置 build_data_backend=local 或 s3".into(),
             ));
         }
-        Some(other) => {
-            return Err(ConfigError::InvalidLogValue(format!(
-                "log_archive_backend={other}，期望 local/s3"
-            )));
-        }
-    };
+    }
+    if build_data_backend == BuildDataBackend::S3 && s3.is_none() {
+        return Err(ConfigError::InvalidLogValue(
+            "build_data_backend=s3 需要配置 S3".into(),
+        ));
+    }
     let artifact_transfer_limits = merge_artifact_transfer_limits(&file.storage)?;
     let database =
         crate::database_config::merge(&data_dir, &cli.database, &env.database, &file.database)?;
@@ -1029,7 +1049,7 @@ pub fn merge(
         log_retention_days_source,
         metrics_auth,
         s3,
-        log_archive_backend,
+        build_data_backend,
         artifact_transfer_limits,
         setup_cli: cli.clone(),
         setup_env: env.clone(),
@@ -2163,6 +2183,42 @@ mod tests {
             "凭据不得出现在 Debug：{debug}"
         );
         assert!(debug.contains("***"), "Debug 应以 *** 脱敏：{debug}");
+    }
+
+    #[test]
+    fn shared_build_backend_defaults_to_s3_but_can_be_local_with_s3_configured() {
+        let mut file = FileConfig::default();
+        file.storage.s3 = Some(complete_s3_file());
+        let defaults = merge(
+            PathBuf::from("data"),
+            &Overrides::default(),
+            &Overrides::default(),
+            &file,
+        )
+        .unwrap();
+        assert_eq!(defaults.build_data_backend, BuildDataBackend::S3);
+        file.storage.build_data_backend = Some("local".into());
+        let local = merge(
+            PathBuf::from("data"),
+            &Overrides::default(),
+            &Overrides::default(),
+            &file,
+        )
+        .unwrap();
+        assert_eq!(local.build_data_backend, BuildDataBackend::Local);
+        file.storage.build_data_backend = None;
+        file.storage.log_archive_backend = Some("local".into());
+        assert!(
+            merge(
+                PathBuf::from("data"),
+                &Overrides::default(),
+                &Overrides::default(),
+                &file
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("旧 log_archive_backend 与产物存储位置冲突")
+        );
     }
 
     /// 票 #122：部分配置必须启动失败，不能静默当未配置。

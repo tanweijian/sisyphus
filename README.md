@@ -24,7 +24,7 @@ cargo build --workspace
 ./target/debug/sisyphus-server --data-dir ./data
 ```
 
-首次启动自动生成 `config.toml`，进入数据库选择与 Setup。全新实例会在 Server 的专用启动输出中显示一次 Setup Token。打开 http://localhost:8080，在 Web 输入该 Token，选择 SQLite 或 PostgreSQL，然后创建首位超级管理员。两种后端都提供项目、Pipeline、Agent、构建执行、产物和日志关系数据；产物与日志正文仍保存在本地目录或独立配置的 S3。重启前未完成初始化时，旧 Token 失效，以本次启动输出为准。
+首次启动自动生成 `config.toml`，进入数据库选择与 Setup。全新实例会在 Server 的专用启动输出中显示一次 Setup Token。打开 http://localhost:8080，在 Web 输入该 Token，选择 SQLite 或 PostgreSQL，然后创建首位超级管理员。两种数据库后端都提供项目、Pipeline、Agent、构建执行、产物和日志关系数据；每次构建的产物与终态日志归档共用本地目录或 S3 对象存储，运行中日志仍由 Agent 本地缓冲。重启前未完成初始化时，旧 Token 失效，以本次启动输出为准。
 
 PostgreSQL 需事先创建数据库和非超级用户的专用应用账号，账号应拥有 `public` schema 的建表与后续迁移权限。Setup 默认验证服务端 TLS 证书及主机名；私有 CA 可填写 CA 文件路径，禁用 TLS 须显式选择。数据库密码存入受限权限的 `config.toml`，Setup 不回显密码；CLI 与环境变量覆盖文件配置且在 Setup 中只读。完成后可在同一后端轮换连接信息，Server 会校验本地与数据库的 installation ID；跨后端切换需要显式迁移。升级 PostgreSQL 前请自行备份数据库，SQLite 仍保留迁移前文件备份。
 

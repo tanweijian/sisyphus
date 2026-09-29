@@ -36,7 +36,7 @@ const setupPaths = {
   master_key_path: { value: '/keys/master.key', source: 'config_file', editable: false },
   retention_days: { value: 30, source: 'default', editable: true, restart_required: true },
   log_retention_days: { value: 30, source: 'default', editable: true, restart_required: true },
-  log_archive_backend: { value: 'local', source: 'default', editable: true },
+  build_data_backend: { value: 'local', source: 'default', editable: true },
   s3: {
     configured: false,
     endpoint: { value: '', source: 'default', editable: true },
@@ -225,7 +225,7 @@ describe('first-run Setup', () => {
     await vi.waitFor(() => expect(wrapper.text()).toContain('初始化完成，请重启 Server'))
     const payload = JSON.parse((fetchMock.mock.calls[2]?.[1] as RequestInit).body as string)
     expect(payload.s3).toEqual({ endpoint: 'https://s3.example.test', region: 'us-east-1', bucket: 'artifacts', access_key_id: 'key', secret_access_key: 'secret' })
-    expect(payload.log_archive_backend).toBe('s3')
+    expect(payload.build_data_backend).toBe('s3')
     expect(router.currentRoute.value.name).toBe('setup')
     await button(wrapper, '登录').trigger('click')
     await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('login'))
@@ -263,7 +263,7 @@ describe('first-run Setup', () => {
   it('shows the active archive backend while submitting an explicit local choice with S3', async () => {
     const configured = structuredClone(setupPaths)
     configured.s3.configured = true
-    configured.log_archive_backend = { value: 's3', source: 'default', editable: true }
+    configured.build_data_backend = { value: 's3', source: 'default', editable: true }
     fetchMock
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
       .mockResolvedValueOnce(jsonResponse(200, configured))
@@ -273,19 +273,19 @@ describe('first-run Setup', () => {
     await button(wrapper, '验证').trigger('click')
     await advanceToStorage(wrapper)
     expect(wrapper.text()).toContain('S3 当前生效')
-    await wrapper.get('select[name="setup-log-backend"]').setValue('local')
+    await wrapper.get('select[name="setup-build-data-backend"]').setValue('local')
     await button(wrapper, '下一步').trigger('click')
     await wrapper.get('input[name="admin-password"]').setValue('owner-password')
     await button(wrapper, '创建管理员').trigger('click')
     await vi.waitFor(() => expect(wrapper.text()).toContain('初始化完成，请重启 Server'))
     const payload = JSON.parse((fetchMock.mock.calls[2]?.[1] as RequestInit).body as string)
-    expect(payload.log_archive_backend).toBe('local')
+    expect(payload.build_data_backend).toBe('local')
   })
 
   it('keeps an environment-controlled archive backend read only in the Web request', async () => {
     const configured = structuredClone(setupPaths)
     configured.s3.configured = true
-    configured.log_archive_backend = { value: 'local', source: 'environment', editable: false }
+    configured.build_data_backend = { value: 'local', source: 'environment', editable: false }
     fetchMock
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
       .mockResolvedValueOnce(jsonResponse(200, configured))
@@ -294,7 +294,7 @@ describe('first-run Setup', () => {
     await wrapper.get('input[name="setup-token"]').setValue('token')
     await button(wrapper, '验证').trigger('click')
     await advanceToStorage(wrapper)
-    expect((wrapper.get('select[name="setup-log-backend"]').element as HTMLSelectElement).disabled).toBe(true)
+    expect((wrapper.get('select[name="setup-build-data-backend"]').element as HTMLSelectElement).disabled).toBe(true)
     expect(wrapper.text()).toContain('local 当前生效')
     await wrapper.get('input[name="setup-log-retention-days"]').setValue('21')
     await button(wrapper, '下一步').trigger('click')
@@ -302,7 +302,7 @@ describe('first-run Setup', () => {
     await button(wrapper, '创建管理员').trigger('click')
     await vi.waitFor(() => expect(wrapper.text()).toContain('初始化完成，请重启 Server'))
     const payload = JSON.parse((fetchMock.mock.calls[2]?.[1] as RequestInit).body as string)
-    expect(payload).not.toHaveProperty('log_archive_backend')
+    expect(payload).not.toHaveProperty('build_data_backend')
     expect(payload.log_retention_days).toBe(21)
   })
 

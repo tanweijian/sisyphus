@@ -174,6 +174,7 @@ async fn harness() -> Harness {
             pipeline_name: "release".into(),
             trigger: TriggerSource::Manual,
             trigger_detail: "{}".into(),
+            data_backend: sisyphus_persistence::execution::BuildDataBackend::Local,
             snapshot,
         })
         .await

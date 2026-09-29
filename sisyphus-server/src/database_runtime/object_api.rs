@@ -9,7 +9,7 @@ use sisyphus_model::role::Permission;
 
 use sisyphus_persistence::{
     PostgresPersistence,
-    execution::{builds::BuildRow, jobs::JobRow},
+    execution::{BuildDataBackend, builds::BuildRow, jobs::JobRow},
 };
 
 use super::{Runtime, authenticated, management_api::project_access};
@@ -36,6 +36,21 @@ pub(super) async fn persistence(runtime: &Runtime) -> Result<PostgresPersistence
         .await
         .clone()
         .ok_or_else(ApiError::unauthorized)
+}
+
+async fn build_data_backend(
+    runtime: &Runtime,
+    store: &PostgresPersistence,
+    build_id: i64,
+) -> Result<BuildDataBackend, ApiError> {
+    let build = store
+        .execution()
+        .build(build_id)
+        .await?
+        .ok_or_else(|| ApiError::resource_not_found("构建不存在"))?;
+    Ok(build
+        .data_backend
+        .unwrap_or(runtime.config.build_data_backend))
 }
 
 async fn agent_job(

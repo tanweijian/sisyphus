@@ -456,6 +456,7 @@ mod tests {
             trigger_detail: "{}".into(),
             attempt: 1,
             snapshot: String::new(),
+            data_backend: None,
             started_at: None,
             finished_at: None,
             cancelled_at: None,

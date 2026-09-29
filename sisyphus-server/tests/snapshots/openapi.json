@@ -9934,19 +9934,19 @@
           "password"
         ],
         "properties": {
+          "build_data_backend": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Shared destination for new build artifacts and log archives."
+          },
           "database_backend": {
             "type": [
               "string",
               "null"
             ],
             "description": "Relational backend selection on a fresh installation."
-          },
-          "log_archive_backend": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Backend for new log archives, either local or s3."
           },
           "log_retention_days": {
             "type": [
@@ -10028,11 +10028,15 @@
           "master_key_path",
           "retention_days",
           "log_retention_days",
-          "log_archive_backend",
+          "build_data_backend",
           "s3",
           "restart_required"
         ],
         "properties": {
+          "build_data_backend": {
+            "$ref": "#/components/schemas/SetupTextResponse",
+            "description": "Effective shared destination for new build artifacts and log archives."
+          },
           "data_dir": {
             "$ref": "#/components/schemas/SetupPathResponse",
             "description": "Directory containing the database and local instance files."
@@ -10040,10 +10044,6 @@
           "local_artifacts": {
             "$ref": "#/components/schemas/SetupPathResponse",
             "description": "Local artifact directory, including artifacts created before S3 use."
-          },
-          "log_archive_backend": {
-            "$ref": "#/components/schemas/SetupTextResponse",
-            "description": "Effective log archive target for new logs."
           },
           "log_retention_days": {
             "$ref": "#/components/schemas/SetupRetentionResponse",

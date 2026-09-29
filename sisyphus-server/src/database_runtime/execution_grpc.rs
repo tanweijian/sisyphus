@@ -284,7 +284,11 @@ impl AgentChannel for PgAgentChannel {
         let sessions = self.sessions.clone();
         let logs = store.log_chunks();
         let archives = store.log_archives(&self.runtime.config.data_dir);
-        let engine = PgEngine::new(store, self.runtime.config.master_key_path.clone());
+        let engine = PgEngine::new(
+            store,
+            self.runtime.config.master_key_path.clone(),
+            self.runtime.config.build_data_backend,
+        );
         tokio::spawn(async move {
             session_loop(
                 Session {
@@ -518,7 +522,11 @@ pub(super) async fn scheduler_loop(runtime: Runtime, sessions: PgSessions) {
         }
         let execution = store.execution();
         let agents = store.agents();
-        let engine = PgEngine::new(store, runtime.config.master_key_path.clone());
+        let engine = PgEngine::new(
+            store,
+            runtime.config.master_key_path.clone(),
+            runtime.config.build_data_backend,
+        );
         let orphan_grace_ms = runtime.config.orphan_grace_minutes.saturating_mul(60_000);
         if let Err(error) =
             scheduler_pass(&execution, &agents, &engine, &sessions, orphan_grace_ms).await

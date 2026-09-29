@@ -128,7 +128,7 @@ export interface SetupConfig {
   master_key_path: SetupPath
   retention_days: SetupRetention
   log_retention_days: SetupRetention
-  log_archive_backend: SetupValue<string>
+  build_data_backend: SetupValue<string>
   s3: SetupS3
   restart_required: boolean
 }
@@ -140,7 +140,7 @@ export interface SetupCompleteRequest {
   postgres?: Partial<Record<'host' | 'database' | 'username' | 'password' | 'tls' | 'ca_path', string>> & { port?: number }
   retention_days?: number
   log_retention_days?: number
-  log_archive_backend?: string
+  build_data_backend?: string
   s3?: Partial<Record<'endpoint' | 'region' | 'bucket' | 'prefix' | 'access_key_id' | 'secret_access_key' | 'ca_path', string>> & { path_style?: boolean }
 }
 

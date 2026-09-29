@@ -40,7 +40,7 @@ use crate::security::MasterKey;
 use sisyphus_persistence::database::StoreError;
 use sisyphus_persistence::database::now_ms;
 use sisyphus_persistence::execution::{
-    BuildRepo, BuildRow, BuildStatus, StartBuild, TriggerSource,
+    BuildDataBackend, BuildRepo, BuildRow, BuildStatus, StartBuild, TriggerSource,
 };
 use sisyphus_persistence::execution::{JobRepo, JobRow, JobStatus, NewJob};
 use sisyphus_persistence::projects::pipelines::PipelineRepo;
@@ -64,6 +64,7 @@ pub struct StartBuildInput {
 /// 构建编排状态机（组合根装配：SqlitePersistence → repo → engine，API/sched/grpc 共享）。
 #[derive(Debug, Clone)]
 pub struct Engine {
+    build_data_backend: BuildDataBackend,
     builds: BuildRepo,
     jobs: JobRepo,
     pipelines: PipelineRepo,
@@ -82,6 +83,7 @@ impl Engine {
         bus: EventBus,
     ) -> Self {
         Self {
+            build_data_backend: BuildDataBackend::Local,
             builds: persistence.builds(),
             jobs: persistence.jobs(),
             pipelines: persistence.pipelines(),
@@ -90,6 +92,12 @@ impl Engine {
             master_key,
             bus,
         }
+    }
+
+    /// Select the destination pinned on each newly created build.
+    pub fn with_build_data_backend(mut self, backend: BuildDataBackend) -> Self {
+        self.build_data_backend = backend;
+        self
     }
 
     /// 事件总线引用（sched/grpc 订阅热通知）。
@@ -138,6 +146,7 @@ impl Engine {
                 trigger: input.trigger,
                 trigger_detail,
                 snapshot,
+                data_backend: self.build_data_backend,
             })
             .await?;
         self.bus.publish(Event::BuildCreated {

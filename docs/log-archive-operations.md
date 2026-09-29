@@ -12,13 +12,14 @@
 Server 启动前调整；默认值和 config.toml 值可随首位管理员创建一起写入 config.toml。
 写入成功后页面会明确提示重启，重启前运行中的 Server 仍使用原值。
 
-首次 Setup 还会显示新日志归档后端的当前生效值、来源和可编辑性。未配置 S3 时只能选
+首次 Setup 会显示构建产物与终态日志归档共用的后端选择及来源。未配置 S3 时只能选
 `local`；配置 S3 后默认 `s3`，也可显式选 `local`。Web 仅保存可编辑的选择到
-`[storage] log_archive_backend`；`--log-archive-backend` 和
-`SISYPHUS_LOG_ARCHIVE_BACKEND` 控制的值只读，优先级依次为 CLI、环境变量、
-`config.toml`、默认值。选择 `s3` 却没有完整可用的 S3 配置时，Setup 会报错并允许修改
-后重试，不会完成初始化。保存后需重启 Server；新 attempt 归档使用重启后生效的后端，
-已有归档按各自记录的 `local` 或 `s3` 后端继续读取。日志归档的
+`[storage] build_data_backend`；`--build-data-backend` 和
+`SISYPHUS_BUILD_DATA_BACKEND` 控制的值只读，优先级依次为 CLI、环境变量、
+`config.toml`、默认值。旧 `log_archive_backend` 若与产物原有后端冲突，启动会报错并要求
+移除旧字段及明确设置共同后端。选择 `s3` 却没有完整可用的 S3 配置时，Setup 会报错并允许修改
+后重试，不会完成初始化。保存后需重启 Server；新构建在入队时固定产物和归档的共同后端，
+已有构建继续沿用其位置，旧产物和归档按各自记录的后端读取。日志归档的
 `log_retention_days` 与本地产物的 `retention_days` 独立；S3 产物默认永久保留，
 不改变日志保留期。
 
