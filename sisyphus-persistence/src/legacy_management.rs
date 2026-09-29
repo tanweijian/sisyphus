@@ -10,7 +10,7 @@ use sqlx::{PgPool, Row};
 use crate::{
     artifacts::deletions::{DeletionJob, DeletionScope, DeletionState},
     database::{StoreError, now_ms},
-    projects::{
+    legacy_projects::{
         favorites::FavoriteRow,
         members::MemberRow,
         pipelines::{PipelineListItem, StoredPipeline},
@@ -19,7 +19,7 @@ use crate::{
         secrets::SecretRow,
         triggers::{TriggerInput, TriggerKind, TriggerRow},
     },
-    smtp_config::{SmtpConfigRow, SmtpTls},
+    legacy_smtp_config::{SmtpConfigRow, SmtpTls},
 };
 
 /// PostgreSQL implementations for project and administrative repositories.

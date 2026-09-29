@@ -2,16 +2,17 @@
 
 /// PostgreSQL execution repositories (builds and jobs).
 pub use crate::execution::PostgresExecutionStore as ExecutionStore;
+use crate::legacy_management::ManagementStore as LegacyManagementStore;
 /// PostgreSQL trigger repository backed by the same business management pool.
 pub use crate::triggers::PostgresTriggerRepo as TriggerStore;
 use sisyphus_model::{
     pipeline::{Pipeline, Revision},
     role::Role,
 };
+pub use sisyphus_storage::postgres::PgStore;
 use sisyphus_storage::{
     database::{StoreError, now_ms},
     execution::builds::BuildStatus,
-    postgres::{PgStore, management::ManagementStore as LegacyManagementStore},
     projects::{
         favorites::FavoriteRow,
         members::MemberRow,

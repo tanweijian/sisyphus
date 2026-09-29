@@ -1,14 +1,11 @@
-//! 关系数据、日志和对象字节存储的实现。
+//! 关系数据库与通用对象字节后端；日志等未迁移实现暂保留。
 //!
-//! Server 负责配置合并、授权和编排；本 crate 持有持久化实现与迁移。
+//! Server 负责配置合并、授权和编排；业务迁移及产物持久化归 persistence。
 
 pub mod agents;
-pub mod artifacts;
-pub mod bundle;
 pub mod database;
 pub mod execution;
 pub mod logs;
-pub mod maintenance;
 pub mod object_store;
 pub mod postgres;
 pub mod projects;

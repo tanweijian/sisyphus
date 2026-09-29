@@ -118,7 +118,7 @@ async fn cli_and_environment_log_settings_are_read_only_and_never_persisted_by_s
     let pool = common::sqlite::migrated_pool(dir.path()).await.unwrap();
     let key = sisyphus_server::secrets::ensure_master_key(&config.master_key_path).unwrap();
     let state = AppState::from_bundle(
-        sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool),
+        sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool),
         dir.path().to_path_buf(),
         false,
         key,
@@ -262,7 +262,7 @@ async fn invalid_s3_can_be_retried_then_activates_after_restart() {
     );
     let pool = common::sqlite::migrated_pool(dir.path()).await.unwrap();
     assert!(
-        sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool.clone())
+        sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool.clone())
             .prepare_s3(restarted.s3.as_ref())
             .await
             .unwrap()
@@ -295,7 +295,7 @@ async fn partial_environment_override_is_redacted_and_read_only() {
     let pool = common::sqlite::migrated_pool(dir.path()).await.unwrap();
     let key = sisyphus_server::secrets::ensure_master_key(&config.master_key_path).unwrap();
     let state = AppState::from_bundle(
-        sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool),
+        sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool),
         dir.path().to_path_buf(),
         false,
         key,

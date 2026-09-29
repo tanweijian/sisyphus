@@ -369,7 +369,7 @@ async fn purge_build(
 ) -> Result<CleanupReport, StoreError> {
     let mut report = CleanupReport::default();
     // Serialise with local uploads on this build before deciding which files may be removed.
-    let _guard = super::lock_build_objects(build_id).await;
+    let _guard = sisyphus_storage::postgres::lock_object_scope(build_id).await;
     let mut tx = pool.begin().await?;
     let status: Option<String> =
         sqlx::query_scalar("SELECT status FROM builds WHERE id=$1 FOR NO KEY UPDATE")

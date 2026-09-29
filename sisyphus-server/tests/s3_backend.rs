@@ -236,7 +236,7 @@ async fn prepare_s3_rejects_wrong_credentials() {
     let (addr, _mock) = spawn_mock("good-key", "sisy").await;
     let (_dir, pool) = pool().await;
     let cfg = s3_cfg(addr, "sisy", "bad-key", "secret");
-    let err = sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool)
+    let err = sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool)
         .prepare_s3(Some(&cfg))
         .await
         .expect_err("错误凭据应失败");
@@ -249,7 +249,7 @@ async fn prepare_s3_rejects_missing_bucket() {
     let (addr, _mock) = spawn_mock("good-key", "sisy").await;
     let (_dir, pool) = pool().await;
     let cfg = s3_cfg(addr, "no-such", "good-key", "secret");
-    let err = sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool)
+    let err = sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool)
         .prepare_s3(Some(&cfg))
         .await
         .expect_err("缺失 bucket 应失败");
@@ -261,7 +261,7 @@ async fn prepare_s3_records_identity_and_rejects_replacement_with_objects() {
     let (addr, _mock) = spawn_mock("good-key", "old").await;
     let (_dir, pool) = pool().await;
     let cfg = s3_cfg(addr, "old", "good-key", "secret");
-    let stores = sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool.clone());
+    let stores = sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool.clone());
     stores.prepare_s3(Some(&cfg)).await.expect("首次应成功");
 
     sqlx::query(
@@ -331,7 +331,7 @@ async fn test_connection_covers_required_ops_and_cleans_up() {
 #[tokio::test]
 async fn unconfigured_prepare_is_none() {
     let (_dir, pool) = pool().await;
-    let got = sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool)
+    let got = sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool)
         .prepare_s3(None)
         .await
         .expect("未配置应成功");

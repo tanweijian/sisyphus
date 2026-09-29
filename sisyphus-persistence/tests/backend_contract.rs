@@ -12,7 +12,6 @@ use sisyphus_model::{
 use sisyphus_persistence::{PostgresPersistence, SqlitePersistence};
 
 use sisyphus_storage::{
-    bundle::StoreBundle,
     execution::builds::{BuildStatus, StartBuild, TriggerSource},
     postgres::{Connection, PgStore},
     projects::repository::{NewProject, ScmType},
@@ -361,3 +360,5 @@ async fn postgres_backend_business_contract() {
         2
     );
 }
+
+use sisyphus_persistence::{bundle::StoreBundle, postgres_objects::PostgresObjects};

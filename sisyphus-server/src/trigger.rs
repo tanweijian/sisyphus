@@ -21,7 +21,7 @@ use chrono::{DateTime, Utc};
 use cron::Schedule;
 use serde::{Deserialize, Serialize};
 use sisyphus_persistence::SqlitePersistence;
-use sisyphus_storage::bundle::StoreBundle;
+use sisyphus_persistence::bundle::StoreBundle;
 
 use crate::engine::{Engine, StartBuildInput, TriggerDetail};
 use crate::scm::ScmProbe;

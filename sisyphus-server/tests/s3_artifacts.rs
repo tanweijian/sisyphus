@@ -406,7 +406,7 @@ async fn harness_with_setup_mode(
         )
         .unwrap();
         let initial_state = api::AppState::from_bundle(
-            sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool.clone()),
+            sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool.clone()),
             dir.path().to_path_buf(),
             false,
             master_key,
@@ -449,7 +449,7 @@ async fn harness_with_setup_mode(
     } else {
         None
     };
-    let client = sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool.clone())
+    let client = sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool.clone())
         .prepare_s3(
             restarted_config
                 .as_ref()
@@ -460,7 +460,7 @@ async fn harness_with_setup_mode(
         .expect("S3 启动校验")
         .expect("已配置");
     let mut state = api::AppState::from_bundle(
-        sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool.clone()),
+        sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool.clone()),
         dir.path().to_path_buf(),
         false,
         master_key,
@@ -638,6 +638,56 @@ async fn harness_with_setup_mode(
 
 fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+#[tokio::test]
+async fn complete_retries_after_ready_metadata_commit_fails() {
+    let h = harness().await;
+    let bytes = b"retry-publication";
+    let grant = agent_post_json(
+        &h,
+        &format!("/api/v1/agent/artifacts/{}/dist.bin/upload-url", h.job_a),
+        &serde_json::json!({"size":bytes.len()}).to_string(),
+    )
+    .await;
+    assert_eq!(grant.status(), StatusCode::OK);
+    let grant = common::body_json(grant).await;
+    http_client()
+        .put(grant["url"].as_str().unwrap())
+        .body(bytes.to_vec())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    sqlx::raw_sql(
+        "CREATE TRIGGER reject_artifact_ready BEFORE INSERT ON artifacts
+        WHEN NEW.state = 'ready' BEGIN SELECT RAISE(FAIL, 'injected commit failure'); END;",
+    )
+    .execute(&h.app.pool)
+    .await
+    .unwrap();
+    let path = format!("/api/v1/agent/artifacts/{}/dist.bin/complete", h.job_a);
+    let body = serde_json::json!({"size":bytes.len(),"sha256":sha256_hex(bytes)}).to_string();
+    assert_eq!(
+        agent_post_json(&h, &path, &body).await.status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    sqlx::raw_sql("DROP TRIGGER reject_artifact_ready")
+        .execute(&h.app.pool)
+        .await
+        .unwrap();
+    let retry = agent_post_json(&h, &path, &body).await;
+    assert_eq!(
+        retry.status(),
+        StatusCode::CREATED,
+        "{}",
+        common::body_text(retry).await
+    );
+    assert_eq!(
+        agent_post_json(&h, &path, &body).await.status(),
+        StatusCode::OK
+    );
 }
 
 fn two_frame_log_archive(job_id: i64) -> (Vec<u8>, serde_json::Value) {

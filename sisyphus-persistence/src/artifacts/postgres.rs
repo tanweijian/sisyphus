@@ -1,203 +1,23 @@
-//! 产物存储（票 #74/#121，ADR-0004/0026）：本地磁盘字节 + 可区分后端与
-//! 任务 attempt 归属的 SQLite 元数据两层。
-//!
-//! - **字节层**（[`LocalDiskArtifactStore`]）：布局 `data/artifacts/<build_id>/
-//!   <name>`（ADR-0004）。写入流式落 `.part` 临时文件、边写边算 SHA-256 与
-//!   字节数，成功后原子 rename 到最终名（半截文件不可见）；读取按 64 KiB
-//!   块流式回放（HTTP 下载响应体）。产物名即磁盘路径段：含路径分隔符或
-//!   `..` 的名在 [`validate_artifact_name`] 拒绝（API 层同规则 422，此处
-//!   防御性兜底）。
-//! - **元数据层**（[`ArtifactMetadataRepo`]）：`artifacts` 表记录后端、
-//!   build/job/attempt 归属、正文状态、路径、大小和校验和。历史行迁移为
-//!   `local/ready` 且保留原 30 天清理；旧 schema 无法恢复的 job/attempt
-//!   保持空。带任务归属的行按 `(build, job, attempt, name)` 隔离；无归属的
-//!   legacy 行继续保持 `(build, name)` 覆盖兼容。
-//!
-//! Agent 上传端点（`api::artifacts`，agent token 鉴权）消费两层：字节流经
-//! [`ArtifactStore::store`] 落盘、返回的元数据行经 [`ArtifactMetaRepo::record`]
-//! 落库；下载端点（Agent 依赖拉取 + 构建详情页）经 [`ArtifactMetaRepo::find`]
-//! 取大小/校验和做响应头、[`ArtifactStore::open`] 取字节流。
+//! PostgreSQL artifact metadata and directory manifests. Bodies stay in local/S3 storage.
 
-use std::path::{Path, PathBuf};
-
-use crate::object_store::{LocalObjectStore, ObjectError, ObjectStore};
-use sha2::{Digest, Sha256};
-use sqlx::{QueryBuilder, Sqlite, SqlitePool};
-
-use super::StoreError;
-use super::contract::{
-    ArtifactBackend, ArtifactMeta, ArtifactMetaRepo, ArtifactState, ArtifactStore, ByteStream,
+use crate::{
+    artifacts::{ArtifactBackend, ArtifactMeta, ArtifactMetaRepo, ArtifactState},
+    database::StoreError,
 };
+use sqlx::{PgPool, Postgres, QueryBuilder};
 
-/// 产物名长度上限（磁盘路径段 + URL 路径段的宽松界）。
-pub const ARTIFACT_NAME_MAX: usize = 128;
-
-/// 产物名校验：非空、无路径分隔符（`/` `\`）、非 `.`/`..`、无控制字符、
-/// 长度 <= [`ARTIFACT_NAME_MAX`]——产物名直接成为磁盘路径段与 URL 段，
-/// 非法名在这里与 API 层（422）双重拒绝。
-pub fn validate_artifact_name(name: &str) -> Result<(), StoreError> {
-    let invalid = |what: &str| StoreError::Invalid(format!("产物名非法（{what}）：{name}"));
-    if name.trim().is_empty() {
-        return Err(invalid("空名"));
-    }
-    if name.len() > ARTIFACT_NAME_MAX {
-        return Err(invalid(&format!("超过 {ARTIFACT_NAME_MAX} 字符")));
-    }
-    if name == "." || name == ".." || name.contains('/') || name.contains('\\') {
-        return Err(invalid("不得为路径段"));
-    }
-    if name.chars().any(char::is_control) {
-        return Err(invalid("含控制字符"));
-    }
-    Ok(())
-}
-
-/// 本地磁盘产物字节存储（[`ArtifactStore`] 的生产实现，ADR-0004 布局）。
-#[derive(Debug, Clone)]
-pub struct LocalDiskArtifactStore {
-    /// 产物根（数据目录 `artifacts/`，config 建好布局）。
-    objects: LocalObjectStore,
-}
-
-impl LocalDiskArtifactStore {
-    /// 以产物根构造（目录由 config 布局保证存在；此处不重复建）。
-    pub fn new(root: PathBuf) -> Self {
-        Self {
-            objects: LocalObjectStore::new(root),
-        }
-    }
-
-    /// 产物根目录（保留清理 / 手动删构建的字节裁剪面，与上传下载同根）。
-    pub fn root(&self) -> &Path {
-        self.objects.root()
-    }
-
-    /// 按任务 attempt 隔离磁盘正文，同时保留对外产物名。
-    pub async fn store_for_job(
-        &self,
-        build_id: i64,
-        job_id: i64,
-        attempt: i32,
-        public_name: &str,
-        content: ByteStream,
-    ) -> Result<ArtifactMeta, StoreError> {
-        // 产物名上限 128 字节，内部键不能简单拼接前缀后再过同一上限；
-        // 用摘要保留稳定、短且不含路径分隔符的任务隔离键。
-        let digest = format!("{:x}", Sha256::digest(public_name.as_bytes()));
-        let storage_name = format!(".j{job_id}-{attempt}-{}", &digest[..16]);
-        let mut meta = self.store(build_id, &storage_name, content).await?;
-        meta.name = public_name.to_string();
-        Ok(meta)
-    }
-}
-
-impl ArtifactStore for LocalDiskArtifactStore {
-    async fn store(
-        &self,
-        build_id: i64,
-        name: &str,
-        content: ByteStream,
-    ) -> Result<ArtifactMeta, StoreError> {
-        self.store_checked(build_id, name, content, None).await
-    }
-
-    async fn open(&self, build_id: i64, name: &str) -> Result<ByteStream, StoreError> {
-        self.open_stream(build_id, name).await
-    }
-
-    async fn open_meta(&self, meta: &ArtifactMeta) -> Result<ByteStream, StoreError> {
-        self.objects
-            .get(&meta.path)
-            .await
-            .map_err(object_store_error)
-    }
-
-    async fn inspect_state(&self, meta: &ArtifactMeta) -> Result<ArtifactState, StoreError> {
-        if meta.backend != ArtifactBackend::Local {
-            return Err(StoreError::Invalid("本地存储不能检查非本地产物".into()));
-        }
-        match self.objects.head(&meta.path).await {
-            Ok(info) if info.size == meta.size => Ok(ArtifactState::Ready),
-            Ok(_) | Err(ObjectError::NotFound(_)) => Ok(ArtifactState::Missing),
-            Err(e) => Err(object_store_error(e)),
-        }
-    }
-}
-
-impl LocalDiskArtifactStore {
-    /// 在正文可见前核验清单摘要与大小，错误内容只留在临时文件并清理。
-    pub async fn store_verified(
-        &self,
-        build_id: i64,
-        name: &str,
-        content: ByteStream,
-        size: u64,
-        sha256: &str,
-    ) -> Result<ArtifactMeta, StoreError> {
-        self.store_checked(build_id, name, content, Some((size, sha256)))
-            .await
-    }
-
-    async fn store_checked(
-        &self,
-        build_id: i64,
-        name: &str,
-        content: ByteStream,
-        expected: Option<(u64, &str)>,
-    ) -> Result<ArtifactMeta, StoreError> {
-        validate_artifact_name(name)?;
-        let key = format!("{build_id}/{name}");
-        let written = match expected {
-            Some(expected) => {
-                self.objects
-                    .put_checked(&key, content, Some(expected))
-                    .await
-            }
-            None => self.objects.put(&key, content).await,
-        }
-        .map_err(object_store_error)?;
-        Ok(ArtifactMeta {
-            build_id,
-            job_id: None,
-            attempt: None,
-            backend: ArtifactBackend::Local,
-            state: ArtifactState::Ready,
-            name: name.to_string(),
-            path: key,
-            size: written.size,
-            sha256: written.sha256,
-        })
-    }
-
-    async fn open_stream(&self, build_id: i64, name: &str) -> Result<ByteStream, StoreError> {
-        validate_artifact_name(name)?;
-        self.objects
-            .get(&format!("{build_id}/{name}"))
-            .await
-            .map_err(object_store_error)
-    }
-}
-
-fn object_store_error(error: ObjectError) -> StoreError {
-    match error {
-        ObjectError::NotFound(m) => StoreError::NotFound(m),
-        ObjectError::InvalidKey(m) | ObjectError::MissingBucket(m) | ObjectError::Backend(m) => {
-            StoreError::Invalid(m)
-        }
-        ObjectError::Access(m) => {
-            StoreError::Io(std::io::Error::new(std::io::ErrorKind::PermissionDenied, m))
-        }
-        ObjectError::Io(e) => StoreError::Io(e),
-    }
-}
-
-/// SQLite 产物元数据仓储（[`ArtifactMetaRepo`] 的生产实现）。
+/// PostgreSQL 产物元数据仓储。
 #[derive(Debug, Clone)]
 pub struct ArtifactMetadataRepo {
-    pool: SqlitePool,
+    pool: PgPool,
     /// 保留期天数（config `[retention]` 合并后的全局值，默认 30，ADR-0013；
     /// 上传完成记行的 `retention_until = 落库时刻 + 保留期`，每日清理扫描消费）。
     retention_days: i64,
+}
+
+/// Serialises publication and retention of a build's objects.
+pub struct BuildWriteGuard {
+    _lock: tokio::sync::OwnedMutexGuard<()>,
 }
 
 /// 列表条目（含上传时刻——[`ArtifactMeta`] 缝不含时间列，API 列表面消费）。
@@ -256,7 +76,7 @@ pub struct ArtifactRepositoryFilter {
     pub name: Option<String>,
 }
 
-fn append_repository_filter(query: &mut QueryBuilder<Sqlite>, filter: &ArtifactRepositoryFilter) {
+fn append_repository_filter(query: &mut QueryBuilder<Postgres>, filter: &ArtifactRepositoryFilter) {
     if let Some(project) = filter.project.as_deref().filter(|value| !value.is_empty()) {
         query.push(" AND project_name = ").push_bind(project);
     }
@@ -294,7 +114,7 @@ fn append_repository_filter(query: &mut QueryBuilder<Sqlite>, filter: &ArtifactR
     serde::Deserialize,
     utoipa::ToSchema,
 )]
-#[sqlx(type_name = "TEXT", rename_all = "lowercase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
 #[serde(rename_all = "lowercase")]
 pub enum ArtifactEntryKind {
     /// 普通文件。
@@ -305,7 +125,7 @@ pub enum ArtifactEntryKind {
 
 /// 完整清单的发布状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type, serde::Serialize, utoipa::ToSchema)]
-#[sqlx(type_name = "TEXT", rename_all = "lowercase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
 #[serde(rename_all = "lowercase")]
 pub enum ArtifactSetState {
     /// 全部正文尚未核验完成。
@@ -350,30 +170,7 @@ pub struct ArtifactSetEntry {
     pub artifact_name: Option<String>,
 }
 
-/// 尚未完成的 S3 multipart 上传会话。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MultipartUploadRow {
-    /// 构建 id。
-    pub build_id: i64,
-    /// 产物名。
-    pub name: String,
-    /// 上传任务行 id。
-    pub job_id: i64,
-    /// 任务 attempt。
-    pub attempt: i32,
-    /// S3 临时对象 key。
-    pub object_key: String,
-    /// S3 upload id。
-    pub upload_id: String,
-    /// 预声明字节数。
-    pub size: u64,
-    /// 分片字节数。
-    pub part_size: u64,
-    /// S3 完成 multipart 后已形成临时对象，尚未发布 ready。
-    pub completed: bool,
-    /// URL/会话过期时刻（Unix 毫秒）。
-    pub expires_at: i64,
-}
+pub use super::repository::MultipartUploadRow;
 
 /// 数据库行的具名形态；统一查询 `created_at`，避免多套长元组依赖列序。
 #[derive(sqlx::FromRow)]
@@ -415,6 +212,25 @@ impl ArtifactRow {
 }
 
 impl ArtifactMetadataRepo {
+    /// Hold the build lock used by retention while publishing bytes and metadata.
+    pub async fn lock_build_writes(&self, build_id: i64) -> Result<BuildWriteGuard, StoreError> {
+        let lock = sisyphus_storage::postgres::lock_object_scope(build_id).await;
+        let deleting: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM artifact_deletions d JOIN builds b ON b.id=$1
+             WHERE d.state!='completed' AND ((d.scope='build' AND d.build_id=b.id)
+               OR (d.scope='project' AND d.project_id=b.project_id)))
+             OR NOT EXISTS(SELECT 1 FROM builds b JOIN projects p ON p.id=b.project_id
+               WHERE b.id=$1 AND p.lifecycle='active')",
+        )
+        .bind(build_id)
+        .fetch_one(&self.pool)
+        .await?;
+        if deleting {
+            return Err(StoreError::Conflict("构建数据正在删除".into()));
+        }
+        Ok(BuildWriteGuard { _lock: lock })
+    }
+
     /// 按任务 attempt 查询 pending/ready 元数据，避免同名产物跨任务串读。
     pub async fn find_including_pending_for_job(
         &self,
@@ -426,7 +242,7 @@ impl ArtifactMetadataRepo {
         let row = sqlx::query_as::<_, ArtifactRow>(
             "SELECT build_id, job_id, attempt, backend, state, name, path, size, sha256,
                     created_at FROM artifacts
-             WHERE build_id = ? AND job_id = ? AND attempt = ? AND name = ?",
+             WHERE build_id = $1 AND job_id = $2 AND attempt = $3 AND name = $4",
         )
         .bind(build_id)
         .bind(job_id)
@@ -448,7 +264,7 @@ impl ArtifactMetadataRepo {
         let row = sqlx::query_as::<_, ArtifactRow>(
             "SELECT build_id, job_id, attempt, backend, state, name, path, size, sha256,
                     created_at FROM artifacts
-             WHERE build_id = ? AND job_id = ? AND attempt = ? AND name = ?
+             WHERE build_id = $1 AND job_id = $2 AND attempt = $3 AND name = $4
                AND state != 'pending'",
         )
         .bind(build_id)
@@ -471,12 +287,12 @@ impl ArtifactMetadataRepo {
     ) -> Result<(ArtifactSetRow, Vec<ArtifactSetEntry>), StoreError> {
         let mut tx = self.pool.begin().await?;
         let inserted = sqlx::query("INSERT INTO artifact_sets (build_id, job_id, attempt, name, state, created_at)
-                     VALUES (?, ?, ?, ?, 'pending', ?) ON CONFLICT (job_id, attempt, name) DO NOTHING")
+                     VALUES ($1, $2, $3, $4, 'pending', $5) ON CONFLICT (job_id, attempt, name) DO NOTHING")
             .bind(build_id).bind(job_id).bind(attempt).bind(name)
             .bind(crate::database::now_ms()).execute(&mut *tx).await?.rows_affected() != 0;
         let set = sqlx::query_as::<_, ArtifactSetRow>(
             "SELECT id, build_id, job_id, attempt, name, state, created_at FROM artifact_sets
-             WHERE job_id = ? AND attempt = ? AND name = ?",
+             WHERE job_id = $1 AND attempt = $2 AND name = $3",
         )
         .bind(job_id)
         .bind(attempt)
@@ -485,7 +301,7 @@ impl ArtifactMetadataRepo {
         .await?;
         let existing = sqlx::query_as::<_, ArtifactSetEntry>(
             "SELECT path, kind, size, sha256, executable, artifact_name FROM artifact_set_entries
-             WHERE set_id = ? ORDER BY path",
+             WHERE set_id = $1 ORDER BY path",
         )
         .bind(set.id)
         .fetch_all(&mut *tx)
@@ -498,7 +314,7 @@ impl ArtifactMetadataRepo {
                 sqlx::query(
                     "INSERT INTO artifact_set_entries
                              (set_id, path, kind, size, sha256, executable, artifact_name)
-                             VALUES (?, ?, ?, ?, ?, ?, ?)",
+                             VALUES ($1, $2, $3, $4, $5, $6, $7)",
                 )
                 .bind(set.id)
                 .bind(&entry.path)
@@ -523,7 +339,7 @@ impl ArtifactMetadataRepo {
         }
         let actual = sqlx::query_as::<_, ArtifactSetEntry>(
             "SELECT path, kind, size, sha256, executable, artifact_name FROM artifact_set_entries
-             WHERE set_id = ? ORDER BY path",
+             WHERE set_id = $1 ORDER BY path",
         )
         .bind(set.id)
         .fetch_all(&mut *tx)
@@ -543,8 +359,8 @@ impl ArtifactMetadataRepo {
         Ok(sqlx::query_as(
             "SELECT e.path, e.kind, e.size, e.sha256, e.executable, e.artifact_name FROM artifact_set_entries e
                            JOIN artifact_sets s ON s.id = e.set_id
-                           WHERE e.artifact_name = ? AND s.state = 'pending'
-                             AND s.build_id = ? AND s.job_id = ? AND s.attempt = ? AND e.kind = 'file'",
+                           WHERE e.artifact_name = $1 AND s.state = 'pending'
+                             AND s.build_id = $2 AND s.job_id = $3 AND s.attempt = $4 AND e.kind = 'file'",
         )
         .bind(artifact_name)
         .bind(build_id).bind(job_id).bind(attempt)
@@ -557,7 +373,7 @@ impl ArtifactMetadataRepo {
         Ok(sqlx::query_as(
             "SELECT s.id, s.build_id, s.job_id, s.attempt, s.name, s.state, s.created_at
              FROM artifact_sets s
-             WHERE s.build_id = ? AND s.state = 'ready'
+             WHERE s.build_id = $1 AND s.state = 'ready'
                AND NOT EXISTS (
                    SELECT 1 FROM artifact_deletions d
                    JOIN builds b ON b.id = s.build_id
@@ -578,7 +394,7 @@ impl ArtifactMetadataRepo {
         Ok(sqlx::query_as(
             "SELECT s.id, s.build_id, s.job_id, s.attempt, s.name, s.state, s.created_at
              FROM artifact_sets s
-             WHERE s.id = ?
+             WHERE s.id = $1
                AND NOT EXISTS (
                    SELECT 1 FROM artifact_deletions d
                    JOIN builds b ON b.id = s.build_id
@@ -602,7 +418,7 @@ impl ArtifactMetadataRepo {
     ) -> Result<Option<ArtifactSetRow>, StoreError> {
         Ok(sqlx::query_as(
             "SELECT id, build_id, job_id, attempt, name, state, created_at FROM artifact_sets
-                           WHERE job_id = ? AND attempt = ? AND name = ?",
+                           WHERE job_id = $1 AND attempt = $2 AND name = $3",
         )
         .bind(job_id)
         .bind(attempt)
@@ -615,7 +431,7 @@ impl ArtifactMetadataRepo {
     pub async fn set_entries(&self, set_id: i64) -> Result<Vec<ArtifactSetEntry>, StoreError> {
         Ok(sqlx::query_as(
             "SELECT path, kind, size, sha256, executable, artifact_name
-                           FROM artifact_set_entries WHERE set_id = ? ORDER BY path",
+                           FROM artifact_set_entries WHERE set_id = $1 ORDER BY path",
         )
         .bind(set_id)
         .fetch_all(&self.pool)
@@ -630,7 +446,7 @@ impl ArtifactMetadataRepo {
              LEFT JOIN artifacts a
              ON a.name = e.artifact_name AND a.state = 'ready'
                 AND a.build_id = s.build_id AND a.job_id = s.job_id AND a.attempt = s.attempt
-             WHERE e.set_id = ? AND e.kind = 'file'
+             WHERE e.set_id = $1 AND e.kind = 'file'
                AND (a.id IS NULL OR a.size != e.size OR a.sha256 != e.sha256)",
         )
         .bind(set_id)
@@ -641,7 +457,7 @@ impl ArtifactMetadataRepo {
                 "产物集还有 {missing} 个文件未完成校验"
             )));
         }
-        sqlx::query("UPDATE artifact_sets SET state = 'ready' WHERE id = ? AND state = 'pending'")
+        sqlx::query("UPDATE artifact_sets SET state = 'ready' WHERE id = $1 AND state = 'pending'")
             .bind(set_id)
             .execute(&mut *tx)
             .await?;
@@ -650,7 +466,7 @@ impl ArtifactMetadataRepo {
     }
     /// 从既有池装配（表已由迁移建好）。`retention_days` 为全局保留期天数
     /// （config `[retention]` 合并值；与日志共享 per-build 保留期，ADR-0013）。
-    pub fn new(pool: SqlitePool, retention_days: i64) -> Self {
+    pub fn new(pool: PgPool, retention_days: i64) -> Self {
         Self {
             pool,
             retention_days: retention_days.max(1),
@@ -671,13 +487,13 @@ impl ArtifactMetadataRepo {
             return Ok(Vec::new());
         }
 
-        let mut query = QueryBuilder::<Sqlite>::new(
+        let mut query = QueryBuilder::<Postgres>::new(
             r#"WITH items AS (
                 SELECT a.id AS item_id, 'file' AS kind, p.id AS project_id, p.name AS project_name,
                        b.pipeline_name, b.id AS build_id, b.number AS build_number,
                        a.job_id AS job_id, j.name AS job_name, a.attempt AS attempt,
                        NULL AS set_name, a.name AS name, a.size AS size, a.sha256 AS sha256,
-                       0 AS executable, a.backend AS backend, 'ready' AS availability, a.created_at AS created_at,
+                       FALSE AS executable, a.backend AS backend, 'ready' AS availability, a.created_at AS created_at,
                        NULL AS artifact_name
                 FROM artifacts a
                 JOIN builds b ON b.id = a.build_id
@@ -730,7 +546,7 @@ impl ArtifactMetadataRepo {
         if project_ids.is_empty() {
             return Ok(0);
         }
-        let mut query = QueryBuilder::<Sqlite>::new(
+        let mut query = QueryBuilder::<Postgres>::new(
             "SELECT COUNT(*) FROM artifacts a JOIN builds b ON b.id = a.build_id
              WHERE a.backend = 'local' AND a.state != 'pending' AND b.project_id IN (",
         );
@@ -754,7 +570,7 @@ impl ArtifactMetadataRepo {
         let rows = sqlx::query_as::<_, ArtifactRow>(
             "SELECT a.build_id, a.job_id, a.attempt, a.backend, a.state, a.name, a.path,
                     a.size, a.sha256, a.created_at FROM artifacts a
-             WHERE a.build_id = ? AND a.state != 'pending' AND a.name NOT LIKE '.set-%'
+             WHERE a.build_id = $1 AND a.state != 'pending' AND a.name NOT LIKE '.set-%'
                AND NOT EXISTS (
                    SELECT 1 FROM artifact_deletions d
                    JOIN builds b ON b.id = a.build_id
@@ -782,7 +598,7 @@ impl ArtifactMetadataRepo {
             "SELECT build_id, job_id, attempt, backend, state, name, path, size, sha256,
                     created_at
              FROM artifacts
-             WHERE build_id = ? AND name = ?",
+             WHERE build_id = $1 AND name = $2",
         )
         .bind(build_id)
         .bind(name)
@@ -799,8 +615,8 @@ impl ArtifactMetadataRepo {
         name: &str,
     ) -> Result<u64, StoreError> {
         let total: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(size), 0) FROM artifacts
-             WHERE job_id = ? AND attempt = ? AND name != ?",
+            "SELECT COALESCE(SUM(size), 0)::bigint FROM artifacts
+             WHERE job_id = $1 AND attempt = $2 AND name != $3",
         )
         .bind(job_id)
         .bind(attempt)
@@ -816,7 +632,7 @@ impl ArtifactMetadataRepo {
             "INSERT INTO artifact_multipart_uploads
                 (build_id, name, job_id, attempt, object_key, upload_id, size,
                  part_size, completed, expires_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             ON CONFLICT (build_id, job_id, attempt, name) DO UPDATE SET
                job_id = excluded.job_id, attempt = excluded.attempt,
                object_key = excluded.object_key, upload_id = excluded.upload_id,
@@ -851,7 +667,7 @@ impl ArtifactMetadataRepo {
         let row = sqlx::query_as::<_, MultipartUploadDbRow>(
             "SELECT build_id, name, job_id, attempt, object_key, upload_id, size,
                     part_size, completed, expires_at
-             FROM artifact_multipart_uploads WHERE build_id = ? AND job_id = ? AND attempt = ? AND name = ?",
+             FROM artifact_multipart_uploads WHERE build_id = $1 AND job_id = $2 AND attempt = $3 AND name = $4",
         )
         .bind(build_id)
         .bind(job_id)
@@ -870,7 +686,7 @@ impl ArtifactMetadataRepo {
         let rows = sqlx::query_as::<_, MultipartUploadDbRow>(
             "SELECT build_id, name, job_id, attempt, object_key, upload_id, size,
                     part_size, completed, expires_at
-             FROM artifact_multipart_uploads WHERE expires_at <= ? ORDER BY expires_at",
+             FROM artifact_multipart_uploads WHERE expires_at <= $1 ORDER BY expires_at",
         )
         .bind(now)
         .fetch_all(&self.pool)
@@ -886,7 +702,7 @@ impl ArtifactMetadataRepo {
         attempt: i32,
         name: &str,
     ) -> Result<(), StoreError> {
-        sqlx::query("DELETE FROM artifact_multipart_uploads WHERE build_id = ? AND job_id = ? AND attempt = ? AND name = ?")
+        sqlx::query("DELETE FROM artifact_multipart_uploads WHERE build_id = $1 AND job_id = $2 AND attempt = $3 AND name = $4")
             .bind(build_id)
             .bind(job_id)
             .bind(attempt)
@@ -905,7 +721,7 @@ impl ArtifactMetadataRepo {
         let mut tx = self.pool.begin().await?;
         let removed = sqlx::query(
             "DELETE FROM artifact_multipart_uploads
-             WHERE build_id = ? AND name = ? AND upload_id = ? AND expires_at <= ?",
+             WHERE build_id = $1 AND name = $2 AND upload_id = $3 AND expires_at <= $4",
         )
         .bind(row.build_id)
         .bind(&row.name)
@@ -916,7 +732,7 @@ impl ArtifactMetadataRepo {
         if removed.rows_affected() == 1 {
             sqlx::query(
                 "DELETE FROM artifacts
-                 WHERE build_id = ? AND name = ? AND job_id = ? AND attempt = ?
+                 WHERE build_id = $1 AND name = $2 AND job_id = $3 AND attempt = $4
                    AND state = 'pending'",
             )
             .bind(row.build_id)
@@ -939,8 +755,8 @@ impl ArtifactMetadataRepo {
         name: &str,
     ) -> Result<(), StoreError> {
         sqlx::query(
-            "UPDATE artifact_multipart_uploads SET completed = 1
-             WHERE build_id = ? AND job_id = ? AND attempt = ? AND name = ?",
+            "UPDATE artifact_multipart_uploads SET completed = TRUE
+             WHERE build_id = $1 AND job_id = $2 AND attempt = $3 AND name = $4",
         )
         .bind(build_id)
         .bind(job_id)
@@ -983,8 +799,20 @@ impl From<MultipartUploadDbRow> for MultipartUploadRow {
     }
 }
 
-impl ArtifactMetaRepo for ArtifactMetadataRepo {
-    async fn record(&self, meta: &ArtifactMeta) -> Result<(), StoreError> {
+impl ArtifactMetadataRepo {
+    /// Persist a local pending/restoration transition without restarting its lifetime.
+    pub(crate) async fn record_local_transition(
+        &self,
+        meta: &ArtifactMeta,
+    ) -> Result<(), StoreError> {
+        self.record_metadata(meta, true).await
+    }
+
+    async fn record_metadata(
+        &self,
+        meta: &ArtifactMeta,
+        preserve_lifetime: bool,
+    ) -> Result<(), StoreError> {
         // 带任务归属的行按 (build, job, attempt, name) 唯一；legacy 行继续
         // 保持 (build, name) 覆盖兼容。retention 自落库时刻起保留期（全局
         // 配置，默认 30 天，ADR-0013/B5-T6）。
@@ -997,34 +825,38 @@ impl ArtifactMetaRepo for ArtifactMetadataRepo {
         // 旧调用面没有任务归属，沿用历史 (build, name) 覆盖语义；新任务行
         // 使用完整四元组约束，允许同构建不同任务声明同名产物。
         if meta.job_id.is_none() || meta.attempt.is_none() {
-            sqlx::query("DELETE FROM artifacts WHERE build_id = ? AND name = ? AND job_id IS NULL")
-                .bind(meta.build_id)
-                .bind(&meta.name)
-                .execute(&self.pool)
-                .await?;
+            sqlx::query(
+                "DELETE FROM artifacts WHERE build_id = $1 AND name = $2 AND job_id IS NULL",
+            )
+            .bind(meta.build_id)
+            .bind(&meta.name)
+            .execute(&self.pool)
+            .await?;
         }
         let query = if meta.job_id.is_some() && meta.attempt.is_some() {
             sqlx::query(
                 "INSERT INTO artifacts
                 (build_id, job_id, attempt, backend, state, name, path, size, sha256,
                  created_at, retention_until)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
              ON CONFLICT (build_id, job_id, attempt, name) DO UPDATE SET
                job_id = excluded.job_id, attempt = excluded.attempt,
                backend = excluded.backend, state = excluded.state,
                path = excluded.path, size = excluded.size, sha256 = excluded.sha256,
-               created_at = excluded.created_at, retention_until = excluded.retention_until",
+               created_at = CASE WHEN $12 THEN artifacts.created_at ELSE excluded.created_at END,
+               retention_until = CASE WHEN $12 THEN artifacts.retention_until ELSE excluded.retention_until END",
             )
         } else {
             sqlx::query(
                 "INSERT INTO artifacts
                 (build_id, job_id, attempt, backend, state, name, path, size, sha256,
                  created_at, retention_until)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
              ON CONFLICT (build_id, job_id, attempt, name) DO UPDATE SET
                backend = excluded.backend, state = excluded.state,
                path = excluded.path, size = excluded.size, sha256 = excluded.sha256,
-               created_at = excluded.created_at, retention_until = excluded.retention_until",
+               created_at = CASE WHEN $12 THEN artifacts.created_at ELSE excluded.created_at END,
+               retention_until = CASE WHEN $12 THEN artifacts.retention_until ELSE excluded.retention_until END",
             )
         };
         query
@@ -1039,9 +871,16 @@ impl ArtifactMetaRepo for ArtifactMetadataRepo {
             .bind(&meta.sha256)
             .bind(now)
             .bind(retention_until)
+            .bind(preserve_lifetime)
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+}
+
+impl ArtifactMetaRepo for ArtifactMetadataRepo {
+    async fn record(&self, meta: &ArtifactMeta) -> Result<(), StoreError> {
+        self.record_metadata(meta, false).await
     }
 
     async fn find(&self, build_id: i64, name: &str) -> Result<Option<ArtifactMeta>, StoreError> {
@@ -1049,7 +888,7 @@ impl ArtifactMetaRepo for ArtifactMetadataRepo {
             "SELECT a.build_id, a.job_id, a.attempt, a.backend, a.state, a.name, a.path,
                     a.size, a.sha256, a.created_at
              FROM artifacts a
-             WHERE a.build_id = ? AND a.name = ? AND a.state != 'pending'
+             WHERE a.build_id = $1 AND a.name = $2 AND a.state != 'pending'
                AND NOT EXISTS (
                    SELECT 1 FROM artifact_deletions d
                    JOIN builds b ON b.id = a.build_id
@@ -1070,7 +909,7 @@ impl ArtifactMetaRepo for ArtifactMetadataRepo {
             "SELECT a.build_id, a.job_id, a.attempt, a.backend, a.state, a.name, a.path,
                     a.size, a.sha256, a.created_at
              FROM artifacts a
-             WHERE a.build_id = ? AND a.state != 'pending'
+             WHERE a.build_id = $1 AND a.state != 'pending'
                AND NOT EXISTS (
                    SELECT 1 FROM artifact_deletions d
                    JOIN builds b ON b.id = a.build_id
@@ -1094,7 +933,7 @@ impl ArtifactMetaRepo for ArtifactMetadataRepo {
         name: &str,
         state: ArtifactState,
     ) -> Result<(), StoreError> {
-        sqlx::query("UPDATE artifacts SET state = ? WHERE build_id = ? AND name = ?")
+        sqlx::query("UPDATE artifacts SET state = $1 WHERE build_id = $2 AND name = $3")
             .bind(state.as_str())
             .bind(build_id)
             .bind(name)
@@ -1112,8 +951,8 @@ impl ArtifactMetaRepo for ArtifactMetadataRepo {
         state: ArtifactState,
     ) -> Result<(), StoreError> {
         sqlx::query(
-            "UPDATE artifacts SET state = ?
-             WHERE build_id = ? AND job_id = ? AND attempt = ? AND name = ?",
+            "UPDATE artifacts SET state = $1
+             WHERE build_id = $2 AND job_id = $3 AND attempt = $4 AND name = $5",
         )
         .bind(state.as_str())
         .bind(build_id)
@@ -1123,380 +962,5 @@ impl ArtifactMetaRepo for ArtifactMetadataRepo {
         .execute(&self.pool)
         .await?;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use futures::stream::{self, StreamExt};
-
-    /// #121：0019 可直接升级已有行的 0012 schema，且不要求补造任务归属。
-    #[tokio::test]
-    async fn storage_compat_migration_backfills_legacy_rows() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("内存库");
-        sqlx::raw_sql(
-            "PRAGMA foreign_keys = ON;
-             CREATE TABLE builds (id INTEGER PRIMARY KEY);
-             CREATE TABLE jobs (id INTEGER PRIMARY KEY);
-             INSERT INTO builds (id) VALUES (7);
-             CREATE TABLE artifacts (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 build_id INTEGER NOT NULL REFERENCES builds(id),
-                 name TEXT NOT NULL,
-                 path TEXT NOT NULL,
-                 size INTEGER NOT NULL,
-                 sha256 TEXT NOT NULL,
-                 created_at INTEGER NOT NULL,
-                 retention_until INTEGER NOT NULL,
-                 UNIQUE (build_id, name)
-             );
-             CREATE INDEX idx_artifacts_retention ON artifacts(retention_until);
-             INSERT INTO artifacts
-                 (build_id, name, path, size, sha256, created_at, retention_until)
-             VALUES (7, 'legacy.bin', '7/legacy.bin', 3, 'abc', 10, 20);",
-        )
-        .execute(&pool)
-        .await
-        .expect("建旧 schema 与数据");
-
-        sqlx::raw_sql(include_str!(
-            "../../../../sisyphus-persistence/src/sqlite/migrations/0019_artifact_storage_compat.sql"
-        ))
-        .execute(&pool)
-        .await
-        .expect("升级旧数据");
-
-        let row: (String, Option<i64>, Option<i32>, String) = sqlx::query_as(
-            "SELECT backend, job_id, attempt, state FROM artifacts WHERE build_id = 7",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("读迁移结果");
-        assert_eq!(row, ("local".into(), None, None, "ready".into()));
-    }
-
-    /// 临时库装配：bootstrap（迁移含 0012 artifacts 表）+ 父行（项目/构建）。
-    async fn fixture() -> (
-        tempfile::TempDir,
-        LocalDiskArtifactStore,
-        ArtifactMetadataRepo,
-    ) {
-        let dir = tempfile::tempdir().expect("临时数据目录");
-        crate::test_support::prepare_layout(dir.path()).expect("目录布局");
-        let pool = crate::database::bootstrap(dir.path())
-            .await
-            .expect("bootstrap");
-        sqlx::query("INSERT INTO projects (name, scm_type, scm_url, created_at, updated_at) VALUES ('demo', 'git', 'https://example.com/r', 0, 0)")
-            .execute(&pool)
-            .await
-            .expect("建项目");
-        sqlx::query("INSERT INTO builds (project_id, pipeline_name, number, status, trigger, trigger_detail, attempt, snapshot, updated_at) VALUES (1, 'release', 1, 'running', 'manual', '{}', 1, '{}', 0)")
-            .execute(&pool)
-            .await
-            .expect("建构建");
-        let store = LocalDiskArtifactStore::new(dir.path().join("artifacts"));
-        let repo = ArtifactMetadataRepo::new(pool, crate::maintenance::DEFAULT_RETENTION_DAYS);
-        (dir, store, repo)
-    }
-
-    /// 字节流夹具。
-    fn bytes_stream(data: &[u8]) -> ByteStream {
-        let first = data[..data.len() / 2].to_vec();
-        let second = data[data.len() / 2..].to_vec();
-        stream::iter(vec![Ok(first), Ok(second)]).boxed()
-    }
-
-    /// sha256 hex（与存储侧同算法）。
-    fn sha256_hex(data: &[u8]) -> String {
-        format!("{:x}", Sha256::digest(data))
-    }
-
-    #[tokio::test]
-    async fn store_streams_to_disk_with_sha256_and_meta_path() {
-        let (dir, store, repo) = fixture().await;
-        let data = b"hello artifact bytes".repeat(100);
-        let meta = store
-            .store(1, "dist.bin", bytes_stream(&data))
-            .await
-            .expect("落盘");
-        assert_eq!(meta.build_id, 1);
-        assert_eq!(meta.name, "dist.bin");
-        assert_eq!(meta.path, "1/dist.bin");
-        assert_eq!(meta.size, data.len() as u64);
-        assert_eq!(meta.sha256, sha256_hex(&data));
-
-        // 磁盘布局：artifacts/<build_id>/<name>，无 .part 残留。
-        let file = dir.path().join("artifacts").join("1").join("dist.bin");
-        assert_eq!(tokio::fs::read(&file).await.expect("读回"), data);
-        let entries = list_dir(&dir.path().join("artifacts").join("1")).await;
-        assert_eq!(entries, vec!["dist.bin".to_string()], "无临时文件残留");
-
-        // 元数据落库 round-trip。
-        repo.record(&meta).await.expect("record");
-        let found = repo.find(1, "dist.bin").await.expect("find");
-        assert_eq!(found, Some(meta));
-    }
-
-    #[tokio::test]
-    async fn open_roundtrips_streaming_bytes() {
-        let (dir, store, _repo) = fixture().await;
-        let data = vec![7u8; 200_000]; // > 64 KiB，跨块。
-        store
-            .store(1, "big.bin", bytes_stream(&data))
-            .await
-            .expect("落盘");
-        let mut out = Vec::new();
-        let mut stream = store.open(1, "big.bin").await.expect("open");
-        while let Some(chunk) = stream.next().await {
-            out.extend_from_slice(&chunk.expect("块"));
-        }
-        assert_eq!(out, data);
-        assert!(dir.path().join("artifacts/1/big.bin").exists());
-    }
-
-    #[tokio::test]
-    async fn store_reupload_same_name_overwrites_atomically() {
-        let (_dir, store, repo) = fixture().await;
-        store
-            .store(1, "app.tar", bytes_stream(b"v1-bytes"))
-            .await
-            .expect("首传");
-        let meta_v2 = store
-            .store(1, "app.tar", bytes_stream(b"v2-longer-bytes"))
-            .await
-            .expect("再传");
-        repo.record(&meta_v2).await.expect("record v2");
-
-        let found = repo.find(1, "app.tar").await.expect("find");
-        assert_eq!(
-            found.as_ref().map(|m| m.sha256.clone()),
-            Some(sha256_hex(b"v2-longer-bytes"))
-        );
-        let rows = repo.list_by_build(1).await.expect("list");
-        assert_eq!(rows.len(), 1, "(build, name) 唯一——覆盖非新增");
-    }
-
-    #[tokio::test]
-    async fn record_is_idempotent_upsert() {
-        let (_dir, _store, repo) = fixture().await;
-        let meta = ArtifactMeta {
-            build_id: 1,
-            job_id: None,
-            attempt: None,
-            backend: ArtifactBackend::Local,
-            state: ArtifactState::Ready,
-            name: "x".into(),
-            path: "1/x".into(),
-            size: 3,
-            sha256: "abc".into(),
-        };
-        repo.record(&meta).await.expect("record 1");
-        repo.record(&meta).await.expect("record 2（幂等覆盖）");
-        assert_eq!(repo.list_by_build(1).await.unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn same_name_from_different_jobs_is_scoped_by_job_and_attempt() {
-        let (_dir, store, repo) = fixture().await;
-        sqlx::query("INSERT INTO jobs (id, build_id, stage_index, name, status, attempt, labels, timeout_minutes, retry_count, allow_failure) VALUES (11, 1, 0, 'linux', 'succeeded', 1, '[]', 0, 0, 0), (12, 1, 0, 'windows', 'succeeded', 1, '[]', 0, 0, 0)")
-            .execute(&repo.pool)
-            .await
-            .expect("建来源任务");
-        let first = store
-            .store_for_job(1, 11, 1, "bundle", bytes_stream(b"linux"))
-            .await
-            .expect("linux 产物");
-        let second = store
-            .store_for_job(1, 12, 1, "bundle", bytes_stream(b"windows"))
-            .await
-            .expect("windows 产物");
-        let mut first = first;
-        first.job_id = Some(11);
-        first.attempt = Some(1);
-        let mut second = second;
-        second.job_id = Some(12);
-        second.attempt = Some(1);
-        repo.record(&first).await.expect("记录 linux");
-        repo.record(&second).await.expect("记录 windows");
-
-        assert_eq!(repo.list_by_build(1).await.unwrap().len(), 2);
-        assert_eq!(
-            repo.find_for_job(1, 11, 1, "bundle")
-                .await
-                .unwrap()
-                .unwrap()
-                .sha256,
-            sha256_hex(b"linux")
-        );
-        assert_eq!(
-            repo.find_for_job(1, 12, 1, "bundle")
-                .await
-                .unwrap()
-                .unwrap()
-                .sha256,
-            sha256_hex(b"windows")
-        );
-    }
-
-    #[tokio::test]
-    async fn open_missing_artifact_is_not_found() {
-        let (_dir, store, repo) = fixture().await;
-        // ByteStream 无 Debug（expect_err 不可用）：.err() 折 Option 断言。
-        #[allow(clippy::err_expect)] // 成功型 ByteStream 未实现 Debug
-        let err = store
-            .open(1, "absent")
-            .await
-            .err()
-            .expect("缺失产物应 NotFound");
-        assert!(matches!(err, StoreError::NotFound(_)), "{err}");
-        assert!(repo.find(1, "absent").await.unwrap().is_none());
-    }
-
-    #[tokio::test]
-    async fn names_with_path_segments_are_rejected() {
-        let (_dir, store, _repo) = fixture().await;
-        for bad in [
-            "",
-            " ",
-            "..",
-            ".",
-            "a/b",
-            "a\\b",
-            &"a".repeat(ARTIFACT_NAME_MAX + 1),
-            "na\u{0}me",
-        ] {
-            let err = store
-                .store(1, bad, bytes_stream(b"x"))
-                .await
-                .expect_err("{bad:?} 应拒绝");
-            assert!(matches!(err, StoreError::Invalid(_)), "{bad:?}: {err}");
-        }
-        // 合法名（含空格以外的多字节字符、点号中缀）放行。
-        store
-            .store(1, "报告-2026.pdf", bytes_stream(b"x"))
-            .await
-            .expect("多字节名合法");
-    }
-
-    #[tokio::test]
-    async fn list_by_build_orders_by_name_and_scopes_to_build() {
-        let (dir, store, repo) = fixture().await;
-        let pool = &repo.pool;
-        sqlx::query("INSERT INTO builds (project_id, pipeline_name, number, status, trigger, trigger_detail, attempt, snapshot, updated_at) VALUES (1, 'release', 2, 'running', 'manual', '{}', 1, '{}', 0)")
-            .execute(pool)
-            .await
-            .expect("建构建 2");
-        for (build, name) in [(1, "b.bin"), (1, "a.bin"), (2, "c.bin")] {
-            let meta = store
-                .store(build, name, bytes_stream(b"x"))
-                .await
-                .expect("落盘");
-            repo.record(&meta).await.expect("record");
-        }
-        let names: Vec<String> = repo
-            .list_by_build(1)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|m| m.name)
-            .collect();
-        assert_eq!(names, vec!["a.bin".to_string(), "b.bin".to_string()]);
-        assert!(dir.path().join("artifacts/2/c.bin").exists());
-    }
-
-    #[tokio::test]
-    async fn failed_stream_write_cleans_tmp_and_leaves_no_artifact() {
-        let (dir, store, repo) = fixture().await;
-        // 中途报错的流：半截写入须清理，不产生可见产物。
-        let broken: ByteStream = stream::iter(vec![
-            Ok(b"half".to_vec()),
-            Err(std::io::Error::other("boom")),
-        ])
-        .boxed();
-        let err = store
-            .store(1, "broken.bin", broken)
-            .await
-            .expect_err("中途报错应失败");
-        assert!(matches!(err, StoreError::Io(_)), "{err}");
-        let entries = list_dir(&dir.path().join("artifacts").join("1")).await;
-        assert!(entries.is_empty(), "无 .part / 半截文件残留：{entries:?}");
-        assert!(repo.find(1, "broken.bin").await.unwrap().is_none());
-    }
-
-    #[tokio::test]
-    async fn repository_query_scopes_s3_items_and_expands_ready_sets() {
-        let (_dir, _store, repo) = fixture().await;
-        let pool = repo.pool.clone();
-        sqlx::query("INSERT INTO jobs (build_id, stage_index, name, status, attempt, labels) VALUES (1, 0, 'package', 'succeeded', 2, '[]')")
-            .execute(&pool)
-            .await
-            .expect("建任务");
-        let s3 = ArtifactMeta {
-            build_id: 1,
-            job_id: Some(1),
-            attempt: Some(2),
-            backend: ArtifactBackend::S3,
-            state: ArtifactState::Ready,
-            name: "bundle.zip".into(),
-            path: "1/bundle.zip".into(),
-            size: 12,
-            sha256: "a".repeat(64),
-        };
-        repo.record(&s3).await.expect("S3 单文件");
-        let local = ArtifactMeta {
-            backend: ArtifactBackend::Local,
-            name: "old.bin".into(),
-            path: "1/old.bin".into(),
-            ..s3.clone()
-        };
-        repo.record(&local).await.expect("历史本地文件");
-        sqlx::query("INSERT INTO artifact_sets (build_id, job_id, attempt, name, state, created_at) VALUES (1, 1, 2, 'bundle', 'ready', 0)")
-            .execute(&pool)
-            .await
-            .expect("建产物集");
-        sqlx::query("INSERT INTO artifact_set_entries (set_id, path, kind, size, sha256, executable, artifact_name) VALUES (1, 'dist/app.js', 'file', 12, ?, 0, '.set-1-0')")
-            .bind("b".repeat(64))
-            .execute(&pool)
-            .await
-            .expect("建清单");
-        let set_file = ArtifactMeta {
-            name: ".set-1-0".into(),
-            path: "1/.set-1-0".into(),
-            sha256: "b".repeat(64),
-            ..s3
-        };
-        repo.record(&set_file).await.expect("清单文件");
-
-        let rows = repo
-            .list_repository_items(
-                &[1],
-                &ArtifactRepositoryFilter {
-                    job: Some("package".into()),
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect("查询");
-        assert_eq!(rows.len(), 2, "S3 单文件 + 产物集条目；本地历史不混入");
-        assert!(
-            rows.iter()
-                .any(|row| row.kind == "set_entry" && row.name == "dist/app.js")
-        );
-        assert_eq!(repo.count_local_artifacts(&[1]).await.unwrap(), 1);
-    }
-
-    /// 枚举目录内文件名（tokio ReadDir 逐 next_entry）。
-    async fn list_dir(dir: &Path) -> Vec<String> {
-        let mut rd = tokio::fs::read_dir(dir).await.expect("枚举");
-        let mut out = Vec::new();
-        while let Some(entry) = rd.next_entry().await.expect("逐项") {
-            out.push(entry.file_name().to_string_lossy().into_owned());
-        }
-        out
     }
 }

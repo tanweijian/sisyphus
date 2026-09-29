@@ -590,7 +590,7 @@ impl LocalLogArchiveStore {
         &self,
         job_id: i64,
         attempt: i32,
-    ) -> Result<Option<crate::artifacts::ByteStream>, StoreError> {
+    ) -> Result<Option<crate::object_store::ObjectStream>, StoreError> {
         let Some(index) = self.load_index(job_id, attempt).await? else {
             return Ok(None);
         };

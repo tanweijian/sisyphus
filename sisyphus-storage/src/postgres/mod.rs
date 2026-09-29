@@ -9,29 +9,23 @@ use sqlx::{
 
 use crate::database::now_ms;
 
-pub mod artifacts;
-pub mod cleanup;
-pub mod consistency;
-pub mod deletions;
 pub mod execution;
 pub mod logs;
-pub mod management;
-pub mod s3_identity;
 
 /// Acquire object-operation locks before pool connections, so waiting uploads cannot
 /// exhaust the pool needed by an active publisher. The runtime supports one Server.
-pub(super) async fn lock_build_objects(build_id: i64) -> tokio::sync::OwnedMutexGuard<()> {
+pub async fn lock_object_scope(scope: i64) -> tokio::sync::OwnedMutexGuard<()> {
     type Locks = std::collections::HashMap<i64, std::sync::Weak<tokio::sync::Mutex<()>>>;
     static LOCKS: std::sync::LazyLock<std::sync::Mutex<Locks>> =
         std::sync::LazyLock::new(|| std::sync::Mutex::new(Locks::new()));
     let lock = {
         let mut locks = LOCKS.lock().unwrap_or_else(|poison| poison.into_inner());
         locks.retain(|_, value| value.strong_count() > 0);
-        match locks.get(&build_id).and_then(std::sync::Weak::upgrade) {
+        match locks.get(&scope).and_then(std::sync::Weak::upgrade) {
             Some(lock) => lock,
             None => {
                 let lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
-                locks.insert(build_id, std::sync::Arc::downgrade(&lock));
+                locks.insert(scope, std::sync::Arc::downgrade(&lock));
                 lock
             }
         }
@@ -115,21 +109,6 @@ impl PgStore {
     pub fn pool_for_maintenance(&self) -> &PgPool {
         &self.pool
     }
-    /// Artifact metadata for this installation.
-    pub fn artifacts(&self, retention_days: i64) -> artifacts::ArtifactMetadataRepo {
-        artifacts::ArtifactMetadataRepo::new(self.pool.clone(), retention_days)
-    }
-
-    /// Persisted deletion jobs for artifacts and projects.
-    pub fn deletions(&self) -> deletions::DeletionRepo {
-        deletions::DeletionRepo::new(self.pool.clone())
-    }
-
-    /// Record and validate the S3 backend identity before using object references.
-    pub fn s3_identity(&self) -> s3_identity::S3IdentityRepository {
-        s3_identity::S3IdentityRepository::new(self.pool.clone())
-    }
-
     /// Live log chunks for this installation.
     pub fn log_chunks(&self) -> logs::ChunkRepository {
         logs::ChunkRepository::new(self.pool.clone())
@@ -141,57 +120,6 @@ impl PgStore {
             self.pool.clone(),
             data_dir.join("log-archives"),
         )
-    }
-
-    /// Check metadata against local and S3 objects without changing either backend.
-    pub async fn check_consistency(
-        &self,
-        root: &Path,
-        s3: Option<&crate::object_store::S3Client>,
-        deep_hash: bool,
-    ) -> Result<consistency::ConsistencyReport, crate::database::StoreError> {
-        consistency::run(&self.pool, root, s3, deep_hash).await
-    }
-
-    /// Delete a terminal build's retained local data and archive bodies.
-    pub async fn delete_build_data(
-        &self,
-        root: &Path,
-        build_id: i64,
-        s3: Option<&crate::object_store::S3Client>,
-    ) -> Result<cleanup::CleanupReport, crate::database::StoreError> {
-        cleanup::delete_build_data_with_s3(&self.pool, root, build_id, s3).await
-    }
-
-    /// Remove archive bodies already marked permanently lost.
-    pub async fn cleanup_lost_archives(
-        &self,
-        s3: Option<&crate::object_store::S3Client>,
-    ) -> Result<(), crate::database::StoreError> {
-        cleanup::cleanup_lost_archives(&self.pool, s3).await
-    }
-
-    /// Run the normal daily retention policy.
-    pub async fn run_daily_cleanup(
-        &self,
-        root: std::path::PathBuf,
-        retention: i64,
-        log_retention: i64,
-        s3: Option<std::sync::Arc<crate::object_store::S3Client>>,
-    ) {
-        cleanup::run_daily_cleanup_with_log_retention(
-            self.pool.clone(),
-            root,
-            retention,
-            log_retention,
-            s3,
-        )
-        .await
-    }
-
-    /// Project and administration repositories backed by this installation.
-    pub fn management(&self) -> management::ManagementStore {
-        management::ManagementStore::new(self.pool.clone())
     }
 
     /// Agent registration, builds, jobs and upgrade metadata for this installation.

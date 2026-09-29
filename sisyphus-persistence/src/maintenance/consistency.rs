@@ -400,9 +400,9 @@ mod tests {
     use super::*;
 
     async fn fixture() -> (tempfile::TempDir, SqlitePool) {
-        let dir = tempfile::tempdir().expect("临时目录");
+        let dir = crate::test_support::tempdir().expect("临时目录");
         crate::test_support::prepare_layout(dir.path()).expect("布局");
-        let pool = crate::database::bootstrap(dir.path())
+        let pool = crate::test_support::bootstrap(dir.path())
             .await
             .expect("数据库");
         sqlx::query("INSERT INTO projects (name, scm_type, scm_url, created_at, updated_at) VALUES ('demo', 'git', 'https://example.invalid/repo', 0, 0)")

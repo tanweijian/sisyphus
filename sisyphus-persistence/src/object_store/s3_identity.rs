@@ -124,9 +124,9 @@ mod tests {
     use super::*;
 
     async fn fixture() -> (tempfile::TempDir, S3IdentityRepo) {
-        let dir = tempfile::tempdir().expect("临时数据目录");
+        let dir = crate::test_support::tempdir().expect("临时数据目录");
         crate::test_support::prepare_layout(dir.path()).expect("布局");
-        let pool = crate::database::bootstrap(dir.path())
+        let pool = crate::test_support::bootstrap(dir.path())
             .await
             .expect("bootstrap");
         (dir, S3IdentityRepo::new(pool))

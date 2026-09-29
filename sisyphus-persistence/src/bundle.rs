@@ -8,16 +8,16 @@ use sqlx::migrate::Migrator;
 use crate::{
     artifacts::{ArtifactMetadataRepo, deletions::DeletionRepo},
     database::StoreError,
-    execution::{builds::BuildRepo, jobs::JobRepo},
-    logs::{BuildLogStore, LocalLogArchiveStore, agent_log_buffers::LogBufferReport},
-    maintenance::{cleanup, consistency},
-    object_store::{S3BackendIdentity, S3Client, S3Config, S3IdentityRepo, StorageError},
-    projects::{
+    legacy_execution::{builds::BuildRepo, jobs::JobRepo},
+    legacy_projects::{
         favorites::FavoriteRepo, members::MemberRepo, pipelines::PipelineRepo,
         repository::ProjectRepo, scm_credentials::ScmCredentialRepo, secrets::SecretRepo,
         triggers::TriggerRepo,
     },
-    smtp_config::SmtpConfigRepo,
+    legacy_smtp_config::SmtpConfigRepo,
+    logs::{BuildLogStore, LocalLogArchiveStore, agent_log_buffers::LogBufferReport},
+    maintenance::{cleanup, consistency},
+    object_store::{S3BackendIdentity, S3Client, S3Config, S3IdentityRepo, StorageError},
     snapshot::{RecentBuild, Snapshot},
     sqlite::adapter::SqliteAdapter,
 };
@@ -115,7 +115,7 @@ impl StoreBundle {
     /// 在可见项目内列出最近活动的构建。
     pub async fn recent_builds(
         &self,
-        visible: &[crate::projects::repository::Project],
+        visible: &[crate::legacy_projects::repository::Project],
         limit: usize,
     ) -> Result<Vec<RecentBuild>, StoreError> {
         self.sqlite.recent_builds(visible, limit).await

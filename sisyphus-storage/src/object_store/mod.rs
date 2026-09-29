@@ -6,14 +6,11 @@ pub mod config;
 pub mod keys;
 pub mod local;
 pub mod s3;
-#[path = "../sqlite/object_store/s3_identity.rs"]
-pub mod s3_identity;
 
 use crate::database::StoreError;
 pub use config::S3Config;
-pub use s3_identity::{S3BackendIdentity, S3IdentityRepo};
 
-pub use keys::{ObjectClass, ObjectPhase, artifact_blob_name, object_key, probe_key};
+pub use keys::{ObjectClass, ObjectPhase, object_key, probe_key};
 pub use local::LocalObjectStore;
 pub use s3::{S3Client, S3PublicView};
 
@@ -247,20 +244,4 @@ pub struct ConnectionTestReport {
     pub ok: bool,
     /// 逐步结果。
     pub checks: Vec<ConnectionCheck>,
-}
-
-/// 从同一存储组合根取得身份仓储后装配 S3。
-pub async fn prepare_s3_with_identity(
-    identity: &S3IdentityRepo,
-    cfg: Option<&S3Config>,
-) -> Result<Option<S3Client>, StorageError> {
-    let Some(cfg) = cfg else {
-        return Ok(None);
-    };
-    let client = S3Client::new(cfg)?;
-    client.head_bucket().await?;
-    identity
-        .ensure_compatible(&S3BackendIdentity::from_config(cfg))
-        .await?;
-    Ok(Some(client))
 }

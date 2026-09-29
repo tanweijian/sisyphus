@@ -1,6 +1,6 @@
 //! 升级包行模型与本地磁盘字节存储（票 #76 / B5-T4，ADR-0017）。
 //!
-//! 与产物存储（[`crate::artifacts::repository`]）同构但更简：升级包是全局资源
+//! 与产物存储（通用对象后端）同构但更简：升级包是全局资源
 //! （按 `package_name` 唯一，不属任何 build），无保留期（管理员手动删旧包，
 //! ADR-0017）。包字节布局 `data/upgrade-packages/<package_name>`，元数据进
 //! `upgrade_packages` 表（迁移 0014）。
@@ -28,7 +28,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::StoreError;
 use super::registry::AgentVersion;
-use crate::artifacts::ByteStream;
+use crate::object_store::ObjectStream as ByteStream;
 
 /// 包名长度上限（`sisyphus-agent-<ver>-<os>-<arch>.tar.gz|.zip` 宽松界）。
 pub const PACKAGE_NAME_MAX: usize = 256;

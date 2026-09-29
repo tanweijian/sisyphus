@@ -5,3 +5,9 @@
 迁移文件沿用已发布的版本与内容。既有 SQLite/PostgreSQL schema 无需数据转换；SQLite 的连接参数及迁移前备份和 PostgreSQL 的连接、权限检查仍由 sisyphus-storage 执行。旧 StoreBundle 与部分兼容仓储在分阶段迁移期间保留，最终由 #188 移除。
 
 本地运行 `cargo test -p sisyphus-persistence` 和 `cargo test -p sisyphus-server --test rest_api` 验证 SQLite 与 Server 契约。真实 PostgreSQL 契约由 CI 的 PostgreSQL 14/18 矩阵运行。
+
+产物（#184）的元数据、产物集、S3 后端身份、历史对象 key 和上传发布由本 crate 协调，正文通过 storage 的通用 Local/S3 对象接口读写。SQLite 业务组合根 `StoreBundle` 与产物删除、一致性检查也随其依赖移入这里；PostgreSQL 过渡句柄通过 `PostgresObjects` 装配业务对象仓储。
+
+`ArtifactPublication` 在写对象前记录 pending，临时对象与最终对象核验成功后提交 ready，然后清理临时对象和 multipart 会话。对象复制成功但 ready 提交失败时，pending 元数据、临时正文与分片完成状态保留，同一 complete 请求可以重试。ready 后清理失败不会撤销发布，幂等 complete 和过期会话扫描会重试清理。数据库与对象存储没有跨系统事务。本地新上传在元数据或正文部分成功后保持 pending，并可重新上传；失败重传恢复此前的发布元数据、上传时间与保留期，原正文仍可下载。
+
+`cargo test -p sisyphus-persistence --test artifact_contract` 验证旧 schema、旧 Local/S3 key、pending/ready、产物集和分片元数据契约。PostgreSQL 用例需要真实数据库的 `SISYPHUS_TEST_POSTGRES_*` 配置并以 `--ignored` 运行，CI 使用独立数据库执行。Server 的 `artifacts_rest`、`s3_artifacts` 测试覆盖 REST 上传/下载、完整性校验和 ready 提交失败后的重试。

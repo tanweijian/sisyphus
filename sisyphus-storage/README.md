@@ -4,15 +4,13 @@ Server 的存储基础设施 crate。数据库连接、迁移运行能力与业�
 
 | 模块 | 内容 |
 | --- | --- |
-| `bundle.rs` | 尚未迁移的 SQLite 业务仓储组合根 |
 | `sqlite/` | SQLite 连接池、PRAGMA、迁移前备份及过渡查询实现 |
 | `projects/`、`execution/`、`agents/` | 项目、构建、Agent 的业务类型及仓储入口 |
-| `artifacts/`、`logs/` | 产物与日志的业务接口；SQLite 元数据实现位于 `sqlite/` |
+| `logs/` | 尚未迁移的日志业务接口和元数据实现 |
 | `security/` | 用户、会话、令牌及审计的共享数据类型；业务 SQL 和事务位于 `sisyphus-persistence`，哈希与加密由 Server 负责 |
-| `maintenance/` | 清理和一致性检查的业务类型；SQLite 查询位于 `sqlite/` |
-| `object_store/` | 通用 `ObjectStore` 对象生命周期、Local/S3 适配器；S3 分片和预签名由可选能力接口提供；SQLite 后端身份查询位于 `sqlite/` |
+| `object_store/` | 通用 `ObjectStore` 对象生命周期、Local/S3 适配器；S3 分片和预签名由可选能力接口提供；日志 key 暂随日志迁移保留 |
 
-`sisyphus-server` 负责配置合并、路径选择、授权与编排。生产启动通过 `sisyphus-persistence` 装配 SQLite 或 PostgreSQL；persistence 传入已发布业务迁移集合，storage 负责连接、执行迁移以及 SQLite 迁移前备份。旧 `StoreBundle` 与 `PgStore` 暂供其他业务路径使用。分层工作见 [#176](https://github.com/Godreach/sisyphus/issues/176)。
+`sisyphus-server` 负责配置合并、路径选择、授权与编排。生产启动通过 `sisyphus-persistence` 装配 SQLite 或 PostgreSQL；persistence 传入已发布业务迁移集合，storage 负责连接、执行迁移以及 SQLite 迁移前备份。`StoreBundle`、产物仓储、删除与一致性检查、S3 后端身份及产物 key 已迁入 persistence（#184）。`PgStore` 暂供剩余业务路径使用。分层工作见 [#176](https://github.com/Godreach/sisyphus/issues/176)。
 
 业务迁移 SQL 位于 `../sisyphus-persistence/src/{sqlite,postgres}/migrations/`，保持原有版本、内容和校验和。Server 在 `store`、`storage`、`logs` 下暂提供旧路径兼容导出，并直接拥有 `auth`、`secrets` 安全原语。运行 `cargo test -p sisyphus-storage` 检查基础设施和过渡仓储，运行 `cargo test -p sisyphus-persistence` 检查新组合入口。
 

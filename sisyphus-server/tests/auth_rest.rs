@@ -162,7 +162,7 @@ async fn setup_describes_effective_environment_paths_without_persisting_them() {
     let master_key = sisyphus_server::secrets::ensure_master_key(&config.master_key_path)
         .expect("active master key");
     let state = AppState::from_bundle(
-        sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(original.pool.clone()),
+        sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(original.pool.clone()),
         data_dir.clone(),
         config.registration_enabled,
         master_key,

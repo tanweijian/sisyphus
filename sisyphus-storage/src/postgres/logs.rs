@@ -39,7 +39,7 @@ impl LogStore for ChunkRepository {
         if chunks.is_empty() {
             return Ok(());
         }
-        let _guard = super::lock_build_objects(loc.build_id).await;
+        let _guard = super::lock_object_scope(loc.build_id).await;
         let mut tx = self.pool.begin().await?;
         sqlx::query("SELECT id FROM builds WHERE id=$1 FOR NO KEY UPDATE")
             .bind(loc.build_id)

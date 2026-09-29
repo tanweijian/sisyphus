@@ -62,12 +62,12 @@ use axum::http::Uri;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
+use sisyphus_persistence::bundle::StoreBundle;
 use sisyphus_persistence::{
     SqlitePersistence,
     execution::{BuildRepo, JobRepo},
     triggers::TriggerRepo as PersistenceTriggerRepo,
 };
-use sisyphus_storage::bundle::StoreBundle;
 
 pub use docs::ApiDoc;
 
@@ -285,8 +285,8 @@ impl AppState {
             log_archives,
             log_archive_backend: LogArchiveBackend::Local,
             artifacts: LocalDiskArtifactStore::new(data_dir.join(crate::config::ARTIFACTS_DIR)),
-            artifact_meta: stores.artifact_metadata(retention_days),
-            deletions: stores.deletions.clone(),
+            artifact_meta: persistence.artifact_metadata(retention_days),
+            deletions: persistence.deletions(),
             upgrade_packages: LocalDiskUpgradePackageStore::new(
                 data_dir.join(crate::config::UPGRADE_PACKAGES_DIR),
             ),

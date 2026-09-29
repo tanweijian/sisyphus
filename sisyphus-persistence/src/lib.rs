@@ -1,4 +1,23 @@
-//! 业务迁移和持久化组合入口。
+//! Business repositories, object publication and migration composition.
+
+/// Artifact metadata and publication coordination.
+pub mod artifacts;
+/// Transitional SQLite business composition root.
+pub mod bundle;
+/// Transitional PostgreSQL repositories awaiting their domain migrations.
+pub mod legacy_management;
+/// Business retention and consistency operations.
+pub mod maintenance;
+/// Object identity and business key rules.
+pub mod object_store;
+/// PostgreSQL object repository construction.
+pub mod postgres_objects;
+use bundle::StoreBundle;
+use legacy_management::ManagementStore;
+pub use sisyphus_storage::{database, logs, snapshot};
+use sisyphus_storage::{
+    execution as legacy_execution, projects as legacy_projects, smtp_config as legacy_smtp_config,
+};
 
 /// Build and Job business repositories.
 pub mod execution;
@@ -17,9 +36,8 @@ pub mod triggers;
 use std::path::Path;
 
 use sisyphus_storage::{
-    bundle::StoreBundle,
     database::{PostgresDatabase, SqliteDatabase, StoreError},
-    postgres::{Connection, InstanceLock, PgError, PgStore, management::ManagementStore},
+    postgres::{Connection, InstanceLock, PgError, PgStore},
 };
 use sqlx::migrate::Migrator;
 
@@ -81,6 +99,14 @@ impl SqlitePersistence {
         }
     }
 
+    /// Artifact metadata and manifest repository for this installation.
+    pub fn artifact_metadata(&self, retention_days: i64) -> artifacts::ArtifactMetadataRepo {
+        self.stores.artifact_metadata(retention_days)
+    }
+    /// Persisted artifact and project deletion work.
+    pub fn deletions(&self) -> artifacts::deletions::DeletionRepo {
+        self.stores.deletions.clone()
+    }
     /// User and Setup operations for this installation.
     pub fn users(&self) -> security::users::UserRepo {
         self.users.clone()
@@ -363,6 +389,26 @@ impl PostgresPersistence {
     /// Other business paths migrate in later tickets.
     pub fn into_legacy_store(self) -> PgStore {
         self.store
+    }
+}
+
+#[cfg(test)]
+mod test_support {
+    pub fn tempdir() -> std::io::Result<tempfile::TempDir> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
+        std::fs::create_dir_all(&root)?;
+        tempfile::tempdir_in(root)
+    }
+
+    pub fn prepare_layout(root: &std::path::Path) -> std::io::Result<()> {
+        for sub in ["artifacts", "upgrade-packages", "backups"] {
+            std::fs::create_dir_all(root.join(sub))?;
+        }
+        Ok(())
+    }
+
+    pub async fn bootstrap(root: &std::path::Path) -> Result<sqlx::SqlitePool, super::StoreError> {
+        sisyphus_storage::sqlite::bootstrap_with_migrations(root, &super::SQLITE_MIGRATIONS).await
     }
 }
 

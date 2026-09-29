@@ -14,8 +14,6 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 
-pub(crate) mod adapter;
-
 /// SQLite 数据库文件名。
 pub const DB_FILE_NAME: &str = "sisyphus.db";
 /// 迁移前备份目录名。

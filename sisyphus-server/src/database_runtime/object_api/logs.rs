@@ -13,6 +13,7 @@ use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::json;
 use sisyphus_model::role::Permission;
+use sisyphus_persistence::postgres_objects::PostgresObjects;
 use sisyphus_storage::{
     logs::{self, LogStore},
     postgres::logs::log_archives::ArchiveIndex,

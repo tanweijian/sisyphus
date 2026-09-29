@@ -37,7 +37,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use sisyphus_persistence::SqlitePersistence;
-use sisyphus_storage::bundle::StoreBundle;
+use sisyphus_persistence::bundle::StoreBundle;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::engine::Engine;

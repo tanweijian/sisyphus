@@ -2,7 +2,8 @@
 
 use std::path::Path;
 
-use sisyphus_storage::{bundle::StoreBundle, database::StoreError};
+use sisyphus_persistence::bundle::StoreBundle;
+use sisyphus_storage::database::StoreError;
 use sqlx::SqlitePool;
 
 /// Open the same persistence composition root used by the Server binary.

@@ -17,7 +17,6 @@ use sisyphus_model::{
 use sisyphus_persistence::postgres::{BusinessManagement, ManagementStore};
 use sisyphus_persistence::security::postgres_identity::PostgresIdentity;
 use sisyphus_storage::{
-    postgres::deletions::DeletionJob,
     projects::{
         repository::{NewProject, Project, UpdateProject},
         triggers::{TriggerInput, TriggerKind, TriggerRow},
@@ -1295,3 +1294,7 @@ async fn patch_trigger(
             .ok_or_else(ApiError::not_found)?,
     )?))
 }
+
+use sisyphus_persistence::postgres_objects::PostgresObjects;
+
+use sisyphus_persistence::artifacts::postgres_deletions::DeletionJob;

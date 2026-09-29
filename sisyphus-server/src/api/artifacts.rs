@@ -42,11 +42,8 @@ use super::builds::load_build;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::{RequireAdmin, RequireViewer};
 use crate::auth::{TokenFamily, token_family, token_hash};
-use crate::storage::{
-    MultipartObjectStore, ObjectClass, ObjectPhase, ObjectStore, PresignedObjectStore,
-    artifact_blob_name, object_key,
-};
-use crate::store::artifacts::{ArtifactSetEntry, ArtifactSetRow, MultipartUploadRow};
+use crate::storage::ObjectStore;
+use crate::store::artifacts::{ArtifactSetEntry, ArtifactSetRow};
 use crate::store::{ArtifactBackend, ArtifactMeta, ArtifactMetaRepo, ArtifactState, ArtifactStore};
 
 /// Agent 面认证通过的上下文（中间件注入请求扩展）。
@@ -159,9 +156,6 @@ pub struct ArtifactCompleteRequest {
 
 /// 预签名有效期（秒）：上传 PUT 与用户 GET 同为 5 分钟。
 const PRESIGN_SECS: i64 = 5 * 60;
-/// multipart 会话需容纳数 GiB 的实际传输时间；写 URL 仍只签发 5 分钟，
-/// Agent 重试申请时可在此窗口内复用会话并取得新的分片 URL。
-const MULTIPART_SESSION_SECS: i64 = 24 * 60 * 60;
 
 /// 产物条目（构建产物列表）。
 #[derive(Debug, Serialize, ToSchema)]
@@ -756,47 +750,19 @@ pub async fn agent_upload(
         .into_data_stream()
         .map(|r| r.map(|b| b.to_vec()).map_err(std::io::Error::other))
         .boxed();
-    let stored = if let Some(expected) = &expected {
+    if let Some(expected) = &expected {
         enforce_transfer_limits(&state, &job, &name, expected.size as u64).await?;
-        state
-            .artifacts
-            .store_verified(
-                job.build_id,
-                &name,
-                stream,
-                expected.size as u64,
-                &expected.sha256,
-            )
-            .await
-    } else {
-        // 保持首个/同任务上传的历史磁盘布局；仅在构建内已有其它任务同名
-        // 产物时切换到任务隔离键，兼容旧运维脚本与已有本地产物。
-        let collision = state
-            .artifact_meta
-            .list_by_build(job.build_id)
-            .await?
-            .into_iter()
-            .any(|meta| {
-                meta.name == name
-                    && (meta.job_id != Some(job.id) || meta.attempt != Some(job.attempt))
-            });
-        if collision {
-            state
-                .artifacts
-                .store_for_job(job.build_id, job.id, job.attempt, &name, stream)
-                .await
-        } else {
-            state.artifacts.store(job.build_id, &name, stream).await
-        }
-    };
-    let mut meta = stored.map_err(|e| ApiError::conflict(e.to_string()))?;
-    meta.job_id = Some(job.id);
-    meta.attempt = Some(job.attempt);
-    state
-        .artifact_meta
-        .record(&meta)
-        .await
-        .map_err(|e| ApiError::internal("产物元数据落库", &e))?;
+    }
+    let meta = ArtifactPublication::new(&state.artifact_meta)
+        .upload_local(
+            &state.artifacts,
+            &upload_target(&job, &name),
+            stream,
+            expected
+                .as_ref()
+                .map(|e| (e.size as u64, e.sha256.as_str())),
+        )
+        .await?;
     Ok((
         StatusCode::CREATED,
         Json(ArtifactUploadedResponse {
@@ -845,158 +811,18 @@ pub async fn agent_upload_url(
     ensure_set_file_content(&state, &job, &name, request.size, None).await?;
     enforce_transfer_limits(&state, &job, &name, request.size).await?;
 
-    let (tmp_key, final_key) = artifact_object_keys(s3.prefix(), &job, &name);
-    let existing = state
-        .artifact_meta
-        .find_including_pending_for_job(job.build_id, job.id, job.attempt, &name)
+    let grant = ArtifactPublication::new(&state.artifact_meta)
+        .grant(
+            s3.as_ref(),
+            s3.prefix(),
+            &upload_target(&job, &name),
+            request.size,
+            state.artifact_transfer_limits.into(),
+            PRESIGN_SECS,
+        )
         .await?;
-    if existing
-        .as_ref()
-        .is_some_and(|m| m.state == ArtifactState::Ready)
-    {
-        return Err(ApiError::conflict(format!(
-            "产物 {name} 已 ready，重试请 complete 同一摘要"
-        )));
-    }
-    state
-        .artifact_meta
-        .record(&ArtifactMeta {
-            build_id: job.build_id,
-            job_id: Some(job.id),
-            attempt: Some(job.attempt),
-            backend: ArtifactBackend::S3,
-            state: ArtifactState::Pending,
-            name: name.clone(),
-            path: final_key,
-            size: request.size,
-            sha256: String::new(),
-        })
-        .await
-        .map_err(|e| ApiError::internal("产物 pending 落库", &e))?;
-    let limits = state.artifact_transfer_limits;
-    if request.size >= limits.multipart_threshold && request.size > 0 {
-        let part_size =
-            crate::storage::s3::multipart_part_size(request.size, limits.multipart_part_size);
-        let part_count = request.size.div_ceil(part_size);
-        let now = crate::store::now_ms();
-        let upload_id = match state
-            .artifact_meta
-            .find_multipart(job.build_id, job.id, job.attempt, &name)
-            .await?
-        {
-            Some(existing)
-                if existing.job_id == job.id
-                    && existing.attempt == job.attempt
-                    && existing.object_key == tmp_key
-                    && existing.size == request.size
-                    && existing.part_size == part_size
-                    && existing.expires_at > now =>
-            {
-                existing.upload_id
-            }
-            existing => {
-                if let Some(existing) = existing {
-                    if !existing.completed {
-                        MultipartObjectStore::abort_multipart(
-                            s3.as_ref(),
-                            &existing.object_key,
-                            &existing.upload_id,
-                        )
-                        .await
-                        .map_err(|e| ApiError::internal("中止旧 multipart 上传", &e))?;
-                    }
-                    ObjectStore::delete(s3.as_ref(), &existing.object_key)
-                        .await
-                        .map_err(|e| ApiError::internal("清理旧临时对象", &e))?;
-                    state
-                        .artifact_meta
-                        .delete_multipart(job.build_id, job.id, job.attempt, &name)
-                        .await?;
-                }
-                let upload_id = s3
-                    .create_multipart(&tmp_key)
-                    .await
-                    .map_err(|e| ApiError::internal("创建 multipart 上传", &e))?;
-                state
-                    .artifact_meta
-                    .record_multipart(&MultipartUploadRow {
-                        build_id: job.build_id,
-                        name: name.clone(),
-                        job_id: job.id,
-                        attempt: job.attempt,
-                        object_key: tmp_key.clone(),
-                        upload_id: upload_id.clone(),
-                        size: request.size,
-                        part_size,
-                        completed: false,
-                        expires_at: now + MULTIPART_SESSION_SECS * 1000,
-                    })
-                    .await?;
-                upload_id
-            }
-        };
-        let mut parts = Vec::with_capacity(part_count as usize);
-        for part_number in 1..=part_count as u32 {
-            let url = match PresignedObjectStore::presign_upload_part(
-                s3.as_ref(),
-                &tmp_key,
-                &upload_id,
-                part_number,
-                PRESIGN_SECS,
-            ) {
-                Ok(url) => url,
-                Err(error) => {
-                    let _ =
-                        MultipartObjectStore::abort_multipart(s3.as_ref(), &tmp_key, &upload_id)
-                            .await;
-                    return Err(ApiError::internal("签发 multipart 分片 URL", &error));
-                }
-            };
-            parts.push(ArtifactUploadPart { part_number, url });
-        }
-        return Ok(Json(ArtifactUploadUrlResponse {
-            mode: ArtifactUploadMode::Multipart,
-            url: None,
-            upload_id: Some(upload_id),
-            part_size: Some(part_size),
-            parts,
-            expires_in: PRESIGN_SECS,
-        }));
-    }
-    if let Some(existing) = state
-        .artifact_meta
-        .find_multipart(job.build_id, job.id, job.attempt, &name)
-        .await?
-    {
-        if !existing.completed {
-            MultipartObjectStore::abort_multipart(
-                s3.as_ref(),
-                &existing.object_key,
-                &existing.upload_id,
-            )
-            .await
-            .map_err(|e| ApiError::internal("中止旧 multipart 上传", &e))?;
-        }
-        ObjectStore::delete(s3.as_ref(), &existing.object_key)
-            .await
-            .map_err(|e| ApiError::internal("清理旧临时对象", &e))?;
-        state
-            .artifact_meta
-            .delete_multipart(job.build_id, job.id, job.attempt, &name)
-            .await?;
-    }
-    let url = PresignedObjectStore::presign_put(s3.as_ref(), &tmp_key, PRESIGN_SECS)
-        .map_err(|e| ApiError::internal("签发上传 URL", &e))?;
-    Ok(Json(ArtifactUploadUrlResponse {
-        mode: ArtifactUploadMode::Single,
-        url: Some(url),
-        upload_id: None,
-        part_size: None,
-        parts: Vec::new(),
-        expires_in: PRESIGN_SECS,
-    }))
+    Ok(Json(upload_grant_response(grant)))
 }
-
 /// Agent 提交清单：流式核验临时对象 SHA-256，复制到最终 key 后 ready。
 #[utoipa::path(
     post,
@@ -1032,199 +858,43 @@ pub async fn agent_complete(
     let req: ArtifactCompleteRequest = parse_body(&body)?;
     let sha = req.sha256.to_ascii_lowercase();
 
-    if let Some(meta) = state
+    let ready = state
         .artifact_meta
         .find_including_pending_for_job(job.build_id, job.id, job.attempt, &name)
         .await?
-        && meta.state == ArtifactState::Ready
-        && meta.backend == ArtifactBackend::S3
-        && meta.job_id == Some(job.id)
-        && meta.attempt == Some(job.attempt)
-    {
-        if meta.size == req.size && meta.sha256 == sha {
-            return Ok((
-                StatusCode::OK,
-                Json(ArtifactUploadedResponse {
-                    name: meta.name,
-                    size: meta.size,
-                    sha256: meta.sha256,
-                }),
-            ));
-        }
-        return Err(ApiError::conflict(format!(
-            "产物 {name} 已 ready，摘要不一致"
-        )));
+        .is_some_and(|meta| {
+            meta.state == ArtifactState::Ready && meta.backend == ArtifactBackend::S3
+        });
+    if !ready {
+        ensure_declared_upload(&state, &job, &name).await?;
+        ensure_set_file_content(&state, &job, &name, req.size, Some(&sha)).await?;
+        enforce_transfer_limits(&state, &job, &name, req.size).await?;
     }
-    ensure_declared_upload(&state, &job, &name).await?;
-    ensure_set_file_content(&state, &job, &name, req.size, Some(&sha)).await?;
-
-    enforce_transfer_limits(&state, &job, &name, req.size).await?;
-    let pending = state
-        .artifact_meta
-        .find_including_pending_for_job(job.build_id, job.id, job.attempt, &name)
-        .await?
-        .filter(|meta| {
-            meta.state == ArtifactState::Pending
-                && meta.backend == ArtifactBackend::S3
-                && meta.job_id == Some(job.id)
-                && meta.attempt == Some(job.attempt)
-                && meta.size == req.size
-        })
-        .ok_or_else(|| {
-            ApiError::validation(
-                "上传许可与完成请求不一致",
-                vec![ValidationIssue {
-                    path: "size".into(),
-                    message: "请按已签发许可的文件大小重新申请上传".into(),
-                }],
-            )
-        })?;
-
-    let (tmp_key, final_key) = artifact_object_keys(s3.prefix(), &job, &name);
-    if pending.path != final_key {
-        return Err(ApiError::conflict("上传许可的最终对象不一致"));
-    }
-
-    if let Some(upload_id) = req.upload_id.as_deref() {
-        if req.parts.is_empty() {
-            return Err(ApiError::validation(
-                "multipart 完成清单为空",
-                vec![ValidationIssue {
-                    path: "parts".into(),
-                    message: "至少需要一个分片 ETag".into(),
-                }],
-            ));
-        }
-        let session = state
-            .artifact_meta
-            .find_multipart(job.build_id, job.id, job.attempt, &name)
-            .await?
-            .filter(|session| {
-                session.upload_id == upload_id
-                    && session.job_id == job.id
-                    && session.attempt == job.attempt
-                    && session.object_key == tmp_key
-                    && session.size == req.size
-            })
-            .ok_or_else(|| {
-                ApiError::validation(
-                    "multipart 上传会话不存在或已过期",
-                    vec![ValidationIssue {
-                        path: "upload_id".into(),
-                        message: "请重新申请上传许可".into(),
-                    }],
-                )
-            })?;
-        let mut parts = req
-            .parts
-            .iter()
-            .map(|part| (part.part_number, part.etag.clone()))
-            .collect::<Vec<_>>();
-        parts.sort_by_key(|(number, _)| *number);
-        if !session.completed {
-            if let Err(error) = s3.complete_multipart(&tmp_key, upload_id, &parts).await {
-                // S3 可能完成了对象但响应丢失；仅当完整哈希符合本次请求
-                // 时才把它视作已完成，否则保留会话供再次重试。
-                if ObjectStore::hash(s3.as_ref(), &tmp_key).await.ok()
-                    != Some((req.size, sha.clone()))
-                {
-                    return Err(ApiError::internal("完成 multipart 上传", &error));
-                }
-            }
-            state
-                .artifact_meta
-                .mark_multipart_completed(session.build_id, job.id, job.attempt, &session.name)
-                .await?;
-        }
-    } else if !req.parts.is_empty() {
-        return Err(ApiError::validation(
-            "multipart upload id 缺失",
-            vec![ValidationIssue {
-                path: "upload_id".into(),
-                message: "提交分片清单时必须提供 upload_id".into(),
-            }],
-        ));
-    }
-
-    let (size, digest) = match ObjectStore::hash(s3.as_ref(), &tmp_key).await {
-        Ok(v) => v,
-        Err(e) => {
-            return Err(ApiError::validation(
-                "临时对象校验失败",
-                vec![ValidationIssue {
-                    path: "upload".into(),
-                    message: e.to_string(),
-                }],
-            ));
-        }
-    };
-    if size != req.size || digest != sha {
-        let _ = ObjectStore::delete(s3.as_ref(), &tmp_key).await;
-        return Err(ApiError::validation(
-            "产物内容与声明不符",
-            vec![ValidationIssue {
-                path: "sha256".into(),
-                message: format!(
-                    "声明 size={}/sha256={}，实际 size={}/sha256={digest}",
-                    req.size, sha, size
-                ),
-            }],
-        ));
-    }
-    MultipartObjectStore::copy_adaptive(
-        s3.as_ref(),
-        &tmp_key,
-        &final_key,
-        size,
-        state.artifact_transfer_limits.copy_object_limit,
-        state.artifact_transfer_limits.copy_part_size,
-    )
-    .await
-    .map_err(|e| ApiError::internal("复制最终对象", &e))?;
-    let (final_size, final_digest) = match ObjectStore::hash(s3.as_ref(), &final_key).await {
-        Ok(v) => v,
-        Err(e) => {
-            let _ = ObjectStore::delete(s3.as_ref(), &final_key).await;
-            let _ = ObjectStore::delete(s3.as_ref(), &tmp_key).await;
-            return Err(ApiError::internal("校验最终对象", &e));
-        }
-    };
-    if final_size != size || final_digest != digest {
-        let _ = ObjectStore::delete(s3.as_ref(), &final_key).await;
-        let _ = ObjectStore::delete(s3.as_ref(), &tmp_key).await;
-        return Err(ApiError::validation(
-            "最终对象校验失败",
-            vec![ValidationIssue {
-                path: "sha256".into(),
-                message: "复制后最终对象与临时对象不一致".into(),
-            }],
-        ));
-    }
-    let _ = ObjectStore::delete(s3.as_ref(), &tmp_key).await;
-    let meta = ArtifactMeta {
-        build_id: job.build_id,
-        job_id: Some(job.id),
-        attempt: Some(job.attempt),
-        backend: ArtifactBackend::S3,
-        state: ArtifactState::Ready,
-        name: name.clone(),
-        path: final_key,
-        size,
-        sha256: digest.clone(),
-    };
-    state
-        .artifact_meta
-        .record(&meta)
-        .await
-        .map_err(|e| ApiError::internal("产物元数据落库", &e))?;
-    if req.upload_id.is_some() {
-        state
-            .artifact_meta
-            .delete_multipart(job.build_id, job.id, job.attempt, &name)
-            .await?;
-    }
+    let parts = req
+        .parts
+        .iter()
+        .map(|part| (part.part_number, part.etag.clone()))
+        .collect::<Vec<_>>();
+    let (meta, published) = ArtifactPublication::new(&state.artifact_meta)
+        .complete(
+            s3.as_ref(),
+            s3.prefix(),
+            &upload_target(&job, &name),
+            CompleteUpload {
+                size: req.size,
+                sha256: &sha,
+                upload_id: req.upload_id.as_deref(),
+                parts: &parts,
+            },
+            state.artifact_transfer_limits.into(),
+        )
+        .await?;
     Ok((
-        StatusCode::CREATED,
+        if published {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
         Json(ArtifactUploadedResponse {
             name: meta.name,
             size: meta.size,
@@ -1232,39 +902,16 @@ pub async fn agent_complete(
         }),
     ))
 }
-
 /// abort 并删除全部已过期 multipart 会话。失败行保留，供后台/下次请求重试。
 pub(crate) async fn cleanup_expired_multipart_uploads(state: &AppState) -> Result<(), ApiError> {
     let Some(s3) = state.s3.as_ref() else {
         return Ok(());
     };
-    let expired = state
-        .artifact_meta
-        .list_expired_multipart(crate::store::now_ms())
+    ArtifactPublication::new(&state.artifact_meta)
+        .cleanup_expired(s3.as_ref())
         .await?;
-    for upload in expired {
-        let aborted = upload.completed
-            || MultipartObjectStore::abort_multipart(
-                s3.as_ref(),
-                &upload.object_key,
-                &upload.upload_id,
-            )
-            .await
-            .is_ok();
-        if aborted
-            && ObjectStore::delete(s3.as_ref(), &upload.object_key)
-                .await
-                .is_ok()
-        {
-            state
-                .artifact_meta
-                .cleanup_expired_multipart(&upload)
-                .await?;
-        }
-    }
     Ok(())
 }
-
 /// Agent 依赖产物下载（agent token 鉴权，票 #74）：拉取本次构建内其它
 /// 任务的产物。`job_id` 定位构建，`source_job`/`name` 定位产物（声明的
 /// 来源任务名用于报错定位）。产物尚不存在 → 404 附清晰报错。
@@ -1774,23 +1421,45 @@ pub async fn agent_set_file(
     artifact_response(&state, meta).await
 }
 
-fn artifact_object_keys(
-    prefix: &str,
+pub(crate) fn upload_target<'a>(
     job: &sisyphus_persistence::execution::JobRow,
-    name: &str,
-) -> (String, String) {
-    let blob = artifact_blob_name(job.build_id, job.id, job.attempt, name);
-    (
-        object_key(
-            prefix,
-            ObjectClass::Artifacts,
-            ObjectPhase::Temporary,
-            &blob,
-        ),
-        object_key(prefix, ObjectClass::Artifacts, ObjectPhase::Final, &blob),
-    )
+    name: &'a str,
+) -> UploadTarget<'a> {
+    UploadTarget {
+        build_id: job.build_id,
+        job_id: job.id,
+        attempt: job.attempt,
+        name,
+    }
 }
 
+pub(crate) fn upload_grant_response(grant: UploadGrant) -> ArtifactUploadUrlResponse {
+    match grant {
+        UploadGrant::Single(url) => ArtifactUploadUrlResponse {
+            mode: ArtifactUploadMode::Single,
+            url: Some(url),
+            upload_id: None,
+            part_size: None,
+            parts: vec![],
+            expires_in: PRESIGN_SECS,
+        },
+        UploadGrant::Multipart {
+            upload_id,
+            part_size,
+            parts,
+        } => ArtifactUploadUrlResponse {
+            mode: ArtifactUploadMode::Multipart,
+            url: None,
+            upload_id: Some(upload_id),
+            part_size: Some(part_size),
+            parts: parts
+                .into_iter()
+                .map(|(part_number, url)| ArtifactUploadPart { part_number, url })
+                .collect(),
+            expires_in: PRESIGN_SECS,
+        },
+    }
+}
 fn declared_uploads(job: &sisyphus_persistence::execution::JobRow) -> Vec<String> {
     let Some(spec) = job.spec_json.as_deref() else {
         return Vec::new();
@@ -1873,36 +1542,28 @@ async fn artifact_response(state: &AppState, meta: ArtifactMeta) -> Result<Respo
     if meta.state == ArtifactState::Missing {
         return Err(ApiError::conflict(format!("产物 {} 的正文缺失", meta.name)));
     }
-    if meta.backend == ArtifactBackend::S3 {
-        let Some(s3) = state.s3.as_ref() else {
-            return Err(ApiError::conflict(format!(
-                "产物 {} 的存储后端未配置",
-                meta.name
-            )));
-        };
-        let url = PresignedObjectStore::presign_get(s3.as_ref(), &meta.path, PRESIGN_SECS)
-            .map_err(|e| ApiError::internal("签发下载 URL", &e))?;
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            header::LOCATION,
-            url.parse().expect("预签名 URL 为合法头值"),
-        );
-        headers.insert(
-            header::HeaderName::from_static("x-sisyphus-sha256"),
-            meta.sha256.parse().expect("sha256 hex 为合法头值"),
-        );
-        return Ok((StatusCode::FOUND, headers).into_response());
-    }
-    if meta.backend != ArtifactBackend::Local {
-        return Err(ApiError::conflict(format!(
-            "产物 {} 位于 {} 后端，当前下载 adapter 尚不可用",
-            meta.name,
-            meta.backend.as_str()
-        )));
-    }
-    let stream = match state.artifacts.open_meta(&meta).await {
-        Ok(stream) => stream,
-        Err(crate::store::StoreError::NotFound(_)) => {
+    let stream = match sisyphus_persistence::artifacts::publication::download(
+        &state.artifacts,
+        state.s3.as_deref(),
+        &meta,
+        PRESIGN_SECS,
+    )
+    .await
+    {
+        Ok(ArtifactDownload::Redirect(url)) => {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::LOCATION,
+                url.parse().expect("预签名 URL 为合法头值"),
+            );
+            headers.insert(
+                header::HeaderName::from_static("x-sisyphus-sha256"),
+                meta.sha256.parse().expect("sha256 hex 为合法头值"),
+            );
+            return Ok((StatusCode::FOUND, headers).into_response());
+        }
+        Ok(ArtifactDownload::Local(stream)) => stream,
+        Err(PublicationError::Missing(_)) => {
             if let (Some(job_id), Some(attempt)) = (meta.job_id, meta.attempt) {
                 state
                     .artifact_meta
@@ -1923,7 +1584,7 @@ async fn artifact_response(state: &AppState, meta: ArtifactMeta) -> Result<Respo
             .map_err(|e| ApiError::internal("产物状态更新", &e))?;
             return Err(ApiError::conflict(format!("产物 {} 的正文缺失", meta.name)));
         }
-        Err(e) => return Err(ApiError::internal("产物读取", &e)),
+        Err(e) => return Err(e.into()),
     };
     let body = Body::from_stream(stream.map(|r| r.map(axum::body::Bytes::from)));
     let mut headers = HeaderMap::new();
@@ -1944,3 +1605,8 @@ async fn artifact_response(state: &AppState, meta: ArtifactMeta) -> Result<Respo
     );
     Ok((StatusCode::OK, headers, body).into_response())
 }
+
+use sisyphus_persistence::artifacts::publication::{
+    ArtifactDownload, ArtifactPublication, CompleteUpload, PublicationError, UploadGrant,
+    UploadTarget,
+};

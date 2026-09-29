@@ -1,6 +1,6 @@
 use super::*;
+use crate::artifacts::ByteStream;
 use sha2::{Digest, Sha256};
-use sisyphus_storage::artifacts::ByteStream;
 use std::path::Path;
 
 #[cfg(test)]

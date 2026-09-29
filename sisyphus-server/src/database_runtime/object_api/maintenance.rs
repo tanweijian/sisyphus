@@ -8,11 +8,11 @@ use axum::{
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::json;
 use sisyphus_model::role::Permission;
-use sisyphus_persistence::postgres::BusinessManagement;
-use sisyphus_storage::{
-    object_store::{ObjectClass, ObjectPhase, artifact_blob_name, object_key},
-    postgres::{PgStore, artifacts::ArtifactRepositoryFilter, deletions::DeletionScope},
+use sisyphus_persistence::object_store::{
+    ObjectClass, ObjectPhase, artifact_blob_name, object_key,
 };
+use sisyphus_persistence::postgres::BusinessManagement;
+use sisyphus_storage::postgres::PgStore;
 
 use super::{Runtime, authenticated, build_access, json_response, store};
 use crate::api::{
@@ -324,33 +324,13 @@ async fn cleanup_multipart(
 ) -> Result<(), sisyphus_storage::database::StoreError> {
     let Some(s3) = &runtime.s3 else { return Ok(()) };
     let repo = store.artifacts(runtime.config.retention_days);
-    let now = sisyphus_storage::database::now_ms();
-    for row in repo.list_expired_multipart(now).await? {
-        let Ok(_guard) = repo.lock_build_writes(row.build_id).await else {
-            continue;
-        };
-        let Some(current) = repo
-            .find_multipart(row.build_id, row.job_id, row.attempt, &row.name)
-            .await?
-        else {
-            continue;
-        };
-        if current.upload_id != row.upload_id || current.expires_at > now {
-            continue;
-        }
-        if !current.completed
-            && let Err(error) = s3
-                .abort_multipart_upload(&current.object_key, &current.upload_id)
-                .await
-        {
-            tracing::warn!(%error, "过期分片会话中止失败，保留登记待重试");
-            continue;
-        }
-        if let Err(error) = s3.delete_object(&current.object_key).await {
-            tracing::warn!(%error, "过期分片对象删除失败，保留登记待重试");
-            continue;
-        }
-        repo.cleanup_expired_multipart(&current).await?;
-    }
-    Ok(())
+    sisyphus_persistence::artifacts::publication::ArtifactPublication::new(&repo)
+        .cleanup_expired_postgres(s3.as_ref())
+        .await
 }
+
+use sisyphus_persistence::postgres_objects::PostgresObjects;
+
+use sisyphus_persistence::artifacts::{
+    postgres::ArtifactRepositoryFilter, postgres_deletions::DeletionScope,
+};

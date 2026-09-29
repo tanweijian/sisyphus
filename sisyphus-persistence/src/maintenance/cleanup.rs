@@ -488,9 +488,9 @@ mod tests {
     /// 临时库装配：Config::load（建 artifacts/ 布局）+ bootstrap（迁移含
     /// 0011 logs / 0012 artifacts / 0016 索引）+ 项目行。
     async fn fixture() -> (tempfile::TempDir, SqlitePool, std::path::PathBuf) {
-        let dir = tempfile::tempdir().expect("临时数据目录");
+        let dir = crate::test_support::tempdir().expect("临时数据目录");
         crate::test_support::prepare_layout(dir.path()).expect("目录布局");
-        let pool = crate::database::bootstrap(dir.path())
+        let pool = crate::test_support::bootstrap(dir.path())
             .await
             .expect("bootstrap");
         sqlx::query("INSERT INTO projects (name, scm_type, scm_url, created_at, updated_at) VALUES ('demo', 'git', 'https://example.com/r', 0, 0)")

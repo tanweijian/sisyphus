@@ -8,13 +8,13 @@ use sqlx::migrate::Migrator;
 use crate::{
     artifacts::ArtifactMetadataRepo,
     database::StoreError,
+    legacy_projects::repository::Project,
     logs::{
         BuildLogStore, LocalLogArchiveStore,
         agent_log_buffers::{self, LogBufferReport},
     },
     maintenance::{cleanup, consistency},
     object_store::S3Client,
-    projects::repository::Project,
     snapshot::{self, RecentBuild, Snapshot},
 };
 
@@ -27,7 +27,7 @@ pub(crate) struct SqliteAdapter {
 impl SqliteAdapter {
     pub(crate) async fn open(data_dir: &Path, migrations: &Migrator) -> Result<Self, StoreError> {
         Ok(Self::from_pool(
-            super::bootstrap_with_migrations(data_dir, migrations).await?,
+            sisyphus_storage::sqlite::bootstrap_with_migrations(data_dir, migrations).await?,
         ))
     }
 

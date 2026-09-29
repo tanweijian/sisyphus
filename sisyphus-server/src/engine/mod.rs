@@ -34,7 +34,7 @@ use sisyphus_model::pipeline::{Job, Pipeline, Revision, Stage};
 pub use sisyphus_model::trigger::{ParameterOverride, TriggerDetail, trigger_by};
 use sisyphus_model::validate::BuildSnapshot;
 use sisyphus_persistence::SqlitePersistence;
-use sisyphus_storage::bundle::StoreBundle;
+use sisyphus_persistence::bundle::StoreBundle;
 
 use crate::events::{Event, EventBus};
 use crate::secrets::MasterKey;

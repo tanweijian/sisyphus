@@ -58,7 +58,7 @@ async fn harness() -> Harness {
     )
     .expect("测试主密钥");
     let state = api::AppState::from_bundle(
-        sisyphus_storage::bundle::StoreBundle::from_sqlite_pool(pool),
+        sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool),
         dir.path().to_path_buf(),
         false,
         master_key,

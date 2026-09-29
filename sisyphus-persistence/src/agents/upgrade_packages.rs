@@ -14,7 +14,7 @@ pub struct UpgradePackageRepo {
 
 impl UpgradePackageRepo {
     /// Assemble from the transitional SQLite bundle without exposing a driver pool to Server.
-    pub fn from_bundle(bundle: &sisyphus_storage::bundle::StoreBundle) -> Self {
+    pub fn from_bundle(bundle: &crate::bundle::StoreBundle) -> Self {
         Self::new(bundle.sqlite_pool_compat().clone())
     }
 

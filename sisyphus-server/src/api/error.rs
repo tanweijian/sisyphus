@@ -183,6 +183,19 @@ impl From<StoreError> for ApiError {
     }
 }
 
+impl From<sisyphus_persistence::artifacts::publication::PublicationError> for ApiError {
+    fn from(error: sisyphus_persistence::artifacts::publication::PublicationError) -> Self {
+        use sisyphus_persistence::artifacts::publication::PublicationError;
+        match error {
+            PublicationError::Validation(message) => Self::validation(message, vec![]),
+            PublicationError::Conflict(message) | PublicationError::Missing(message) => {
+                Self::conflict(message)
+            }
+            PublicationError::Backend(message) => Self::internal("产物发布", &message),
+        }
+    }
+}
+
 /// 解析 JSON 请求体：语法/形态错误统一落 422 校验形态（不经 axum 默认的
 /// 纯文本拒绝，`/api` 面错误形态全程可被客户端稳定解析）。
 pub(crate) fn parse_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {

@@ -4,6 +4,8 @@
 //! logs, and retention cleanup. An unselected installation never opens a
 //! SQLite database merely to present Setup.
 
+use sisyphus_persistence::object_store::S3BackendIdentity;
+use sisyphus_persistence::postgres_objects::PostgresObjects;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum::{
@@ -20,7 +22,7 @@ use sisyphus_persistence::{
     security::{postgres_auth::PostgresAuth, postgres_identity::PostgresIdentity},
 };
 use sisyphus_storage::{
-    object_store::{S3BackendIdentity, S3Client},
+    object_store::S3Client,
     postgres::{Connection, InstanceLock, PgError, PgStore},
 };
 
@@ -254,8 +256,9 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
     tokio::spawn(object_api::maintenance::run(runtime.clone()));
     let retention_runtime = runtime.clone();
     tokio::spawn(async move {
-        let mut ticker =
-            tokio::time::interval(sisyphus_storage::postgres::cleanup::CLEANUP_INTERVAL);
+        let mut ticker = tokio::time::interval(
+            sisyphus_persistence::maintenance::postgres_cleanup::CLEANUP_INTERVAL,
+        );
         loop {
             ticker.tick().await;
             let Ok(store) = object_api::store(&retention_runtime).await else {
@@ -264,15 +267,16 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
             if auth_store(&store).setup_needed().await.unwrap_or(true) {
                 continue;
             }
-            if let Err(error) = sisyphus_storage::postgres::cleanup::sweep_with_log_retention(
-                store.pool_for_maintenance(),
-                &retention_runtime.config.data_dir.join("artifacts"),
-                now_ms(),
-                retention_runtime.config.retention_days,
-                retention_runtime.config.log_retention_days,
-                retention_runtime.s3.as_deref(),
-            )
-            .await
+            if let Err(error) =
+                sisyphus_persistence::maintenance::postgres_cleanup::sweep_with_log_retention(
+                    store.pool_for_maintenance(),
+                    &retention_runtime.config.data_dir.join("artifacts"),
+                    now_ms(),
+                    retention_runtime.config.retention_days,
+                    retention_runtime.config.log_retention_days,
+                    retention_runtime.s3.as_deref(),
+                )
+                .await
             {
                 tracing::warn!(%error, "PostgreSQL 保留清理失败");
             }
