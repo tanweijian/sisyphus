@@ -345,7 +345,7 @@ impl AgentRepo {
         if !agent.online || agent.disabled {
             return Ok(false);
         }
-        if sisyphus_storage::logs::agent_log_buffers::latest(&self.pool, id)
+        if crate::logs::agent_log_buffers::latest(&self.pool, id)
             .await?
             .is_some_and(|usage| usage.pressured)
         {

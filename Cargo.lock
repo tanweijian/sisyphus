@@ -2726,7 +2726,10 @@ dependencies = [
 name = "sisyphus-persistence"
 version = "0.1.0"
 dependencies = [
+ "base64ct",
+ "flate2",
  "futures",
+ "rand_core 0.6.4",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2800,11 +2803,8 @@ dependencies = [
 name = "sisyphus-storage"
 version = "0.1.0"
 dependencies = [
- "base64ct",
  "chrono",
- "flate2",
  "futures",
- "rand_core 0.6.4",
  "reqwest",
  "serde",
  "serde_json",

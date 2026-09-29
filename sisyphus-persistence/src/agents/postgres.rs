@@ -1,10 +1,10 @@
 //! PostgreSQL Agent registration, heartbeat, dispatch eligibility, and upgrade metadata.
 
 use super::upgrade_packages::UpgradePackageMeta;
+use crate::logs::agent_log_buffers::LogBufferReport;
 use sisyphus_storage::{
     agents::registry::{AgentRow, AgentVersion, NewAgent, PendingUpgrade},
     database::{StoreError, now_ms},
-    logs::agent_log_buffers::LogBufferReport,
     postgres::PgStore,
 };
 use sqlx::{PgPool, Row, postgres::PgRow};

@@ -1,6 +1,6 @@
 //! 日志事件与编解码由 sisyphus-storage 持有。
 
-pub use sisyphus_storage::logs::*;
+pub use sisyphus_persistence::logs::*;
 
 /// SSE 层合成的任务终态事件；不落库。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

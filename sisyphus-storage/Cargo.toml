@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "sisyphus 关系数据、日志归档、本地文件和 S3 持久化"
+description = "sisyphus database and generic local/S3 object infrastructure"
 
 [lints]
 workspace = true
@@ -21,9 +21,6 @@ serde_json.workspace = true
 sqlx.workspace = true
 futures.workspace = true
 sha2.workspace = true
-base64ct = { workspace = true, features = ["std"] }
-rand_core.workspace = true
-flate2.workspace = true
 utoipa.workspace = true
 chrono.workspace = true
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "stream"] }

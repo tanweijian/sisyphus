@@ -13,3 +13,5 @@
 `cargo test -p sisyphus-persistence --test artifact_contract` 验证旧 schema、旧 Local/S3 key、pending/ready、产物集和分片元数据契约。PostgreSQL 用例需要真实数据库的 `SISYPHUS_TEST_POSTGRES_*` 配置并以 `--ignored` 运行，CI 使用独立数据库执行。Server 的 `artifacts_rest`、`s3_artifacts` 测试覆盖 REST 上传/下载、完整性校验和 ready 提交失败后的重试。
 
 Agent 升级包（#185）的名称、目标、元数据和正文协调由 `UpgradePackageStore` 持有，正文只调用 storage 的 `ObjectStore`。Server 提供以 `data/upgrade-packages/` 为根的 Local 适配器，包名仍是对象 key，既有文件无需重传。同名上传覆盖；正文成功后记录大小与摘要，删除保持元数据先删、正文尽力清理的既有行为，不提供跨系统事务。`upgrade_objects` 验证上传中断、覆盖、删除与 SQLite/PostgreSQL 契约；Server 的 `upgrade_roundtrip` 验证旧包读取、重启后的离线指令补发和完整升级闭环。
+
+日志与终态 Log Archive（#186）的事件编码、SQLite/PostgreSQL SQL、归档索引、对象 key、pending/ready/lost 状态及 Agent 缓冲快照归本 crate。正文通过 storage 的 `ObjectStore` 写入和按范围读取；既有本地绝对路径归档仍可读取。Server 的 `logs_pipeline`、`s3_artifacts` 覆盖直播、归档发布、重试、丢失标记及后端切换；PostgreSQL 运行时测试需要 `SISYPHUS_TEST_POSTGRES_*` 配置。

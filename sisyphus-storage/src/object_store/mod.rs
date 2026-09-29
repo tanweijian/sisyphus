@@ -10,7 +10,7 @@ pub mod s3;
 use crate::database::StoreError;
 pub use config::S3Config;
 
-pub use keys::{ObjectClass, ObjectPhase, object_key, probe_key};
+pub use keys::probe_key;
 pub use local::LocalObjectStore;
 pub use s3::{S3Client, S3PublicView};
 
@@ -77,6 +77,36 @@ pub trait ObjectStore: Send + Sync {
     async fn put(&self, key: &str, body: ObjectStream) -> Result<WrittenObject, ObjectError>;
     /// Open a streaming object body.
     async fn get(&self, key: &str) -> Result<ObjectStream, ObjectError>;
+    /// Read an inclusive byte range without interpreting the object format.
+    async fn get_range(&self, key: &str, start: u64, end: u64) -> Result<Vec<u8>, ObjectError> {
+        use futures::StreamExt;
+        let expected = end
+            .checked_sub(start)
+            .and_then(|n| n.checked_add(1))
+            .ok_or_else(|| ObjectError::InvalidKey("对象字节范围非法".into()))?;
+        let mut stream = self.get(key).await?;
+        let mut position = 0_u64;
+        let mut result = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(ObjectError::Io)?;
+            let chunk_end = position + chunk.len() as u64;
+            if chunk_end > start && position <= end {
+                let from = start.saturating_sub(position) as usize;
+                let to = (expected - result.len() as u64).min(chunk.len() as u64 - from as u64)
+                    as usize
+                    + from;
+                result.extend_from_slice(&chunk[from..to]);
+            }
+            position = chunk_end;
+            if result.len() as u64 == expected {
+                break;
+            }
+        }
+        if result.len() as u64 != expected {
+            return Err(ObjectError::Backend("对象字节范围超出正文".into()));
+        }
+        Ok(result)
+    }
     /// Read object metadata, distinguishing a missing object from backend failure.
     async fn head(&self, key: &str) -> Result<ObjectInfo, ObjectError>;
     /// List objects whose keys begin with `prefix`.

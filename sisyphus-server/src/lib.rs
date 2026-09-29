@@ -44,6 +44,10 @@ pub mod store {
         ARTIFACT_NAME_MAX, ArtifactBackend, ArtifactMeta, ArtifactMetaRepo, ArtifactMetadataRepo,
         ArtifactState, ArtifactStore, ByteStream, LocalDiskArtifactStore, validate_artifact_name,
     };
+    pub use sisyphus_persistence::logs::{
+        ArchiveIndex, ArchiveStatus, BuildLogStore, LocalLogArchiveStore, LogChunk, LogLocation,
+        LogStore,
+    };
     pub use sisyphus_persistence::maintenance::{
         CLEANUP_INTERVAL, CleanupReport, ConsistencyBacklog, ConsistencyFinding, ConsistencyReport,
         delete_build_data, delete_build_data_with_s3, run_daily_cleanup, run_daily_cleanup_with_s3,
@@ -53,14 +57,11 @@ pub mod store {
     pub use sisyphus_persistence::projects::scm_credentials::ScmCredentialRepo;
     pub use sisyphus_persistence::smtp_config::{SmtpConfigRepo, SmtpTls};
     pub use sisyphus_storage::database::{StoreError, now_ms};
-    pub use sisyphus_storage::logs::{
-        ArchiveIndex, ArchiveStatus, BuildLogStore, LocalLogArchiveStore, LogChunk, LogLocation,
-        LogStore,
-    };
 
     pub use sisyphus_persistence::agents::sqlite as agents;
     pub use sisyphus_persistence::agents::upgrade_packages;
     pub use sisyphus_persistence::artifacts::{deletions, repository as artifacts};
+    pub use sisyphus_persistence::logs::{agent_log_buffers, chunks as logs};
     pub use sisyphus_persistence::maintenance::{cleanup, consistency};
     pub use sisyphus_persistence::object_store::s3_identity;
     pub use sisyphus_persistence::projects::{
@@ -69,7 +70,6 @@ pub mod store {
     pub use sisyphus_persistence::security::{audit, sessions, tokens, users};
     pub use sisyphus_persistence::smtp_config;
     pub use sisyphus_storage::execution::{builds, jobs};
-    pub use sisyphus_storage::logs::{agent_log_buffers, chunks as logs};
     pub use sisyphus_storage::projects::triggers;
 }
 pub mod trigger;

@@ -3,7 +3,7 @@
 use futures::StreamExt;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use super::{
     ObjectError, ObjectInfo, ObjectStore, ObjectStream, WrittenObject, validate_object_key,
@@ -166,6 +166,31 @@ impl LocalObjectStore {
 }
 
 impl ObjectStore for LocalObjectStore {
+    async fn get_range(&self, key: &str, start: u64, end: u64) -> Result<Vec<u8>, ObjectError> {
+        let len = end
+            .checked_sub(start)
+            .and_then(|n| n.checked_add(1))
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| ObjectError::InvalidKey("对象字节范围非法".into()))?;
+        self.validate_local_key(key)?;
+        self.reject_symlink_components(key).await?;
+        let mut file = tokio::fs::File::open(self.root.join(key))
+            .await
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    ObjectError::NotFound(format!("对象 {key} 不存在"))
+                } else {
+                    ObjectError::Io(error)
+                }
+            })?;
+        file.seek(std::io::SeekFrom::Start(start))
+            .await
+            .map_err(ObjectError::Io)?;
+        let mut bytes = vec![0; len];
+        file.read_exact(&mut bytes).await.map_err(ObjectError::Io)?;
+        Ok(bytes)
+    }
+
     async fn put(&self, key: &str, body: ObjectStream) -> Result<WrittenObject, ObjectError> {
         self.put_checked(key, body, None).await
     }
@@ -352,6 +377,10 @@ mod tests {
             .unwrap()
             .concat();
         assert_eq!(bytes, b"hello world");
+        assert_eq!(
+            store.get_range("artifacts/42/file", 6, 10).await.unwrap(),
+            b"world"
+        );
         let hidden = futures::stream::once(async { Ok(b"visible".to_vec()) }).boxed();
         store.put("artifacts/42/.part-123-0", hidden).await.unwrap();
         assert!(

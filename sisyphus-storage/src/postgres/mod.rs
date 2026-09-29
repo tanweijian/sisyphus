@@ -1,6 +1,6 @@
 //! PostgreSQL adapter for installation, authentication and audit persistence.
 
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 
 use sqlx::{
     PgConnection, PgPool,
@@ -10,7 +10,6 @@ use sqlx::{
 use crate::database::now_ms;
 
 pub mod execution;
-pub mod logs;
 
 /// Acquire object-operation locks before pool connections, so waiting uploads cannot
 /// exhaust the pool needed by an active publisher. The runtime supports one Server.
@@ -109,19 +108,6 @@ impl PgStore {
     pub fn pool_for_maintenance(&self) -> &PgPool {
         &self.pool
     }
-    /// Live log chunks for this installation.
-    pub fn log_chunks(&self) -> logs::ChunkRepository {
-        logs::ChunkRepository::new(self.pool.clone())
-    }
-
-    /// Archive index and local archive body paths for this installation.
-    pub fn log_archives(&self, data_dir: &Path) -> logs::log_archives::LocalLogArchiveStore {
-        logs::log_archives::LocalLogArchiveStore::new(
-            self.pool.clone(),
-            data_dir.join("log-archives"),
-        )
-    }
-
     /// Agent registration, builds, jobs and upgrade metadata for this installation.
     pub fn execution(&self) -> execution::ExecutionStore {
         execution::ExecutionStore::new(self.pool.clone())

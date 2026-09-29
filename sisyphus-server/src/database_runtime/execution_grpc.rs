@@ -2,7 +2,14 @@
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use sisyphus_persistence::{agents::postgres::AgentRepo, postgres::ExecutionStore};
+use sisyphus_persistence::{
+    agents::postgres::AgentRepo,
+    logs::{
+        self, LogStore,
+        postgres::{ChunkRepository, PostgresLogs, log_archives::LocalLogArchiveStore},
+    },
+    postgres::ExecutionStore,
+};
 use sisyphus_proto::{
     agent::{
         CancelBuild, ChannelMessage, Handshake, LogSubscribe, LogUnsubscribe,
@@ -15,8 +22,6 @@ use sisyphus_storage::{
     agents::registry::AgentVersion,
     database::now_ms,
     execution::jobs::{DependencyState, JobStatus},
-    logs::LogStore,
-    postgres::logs::{ChunkRepository, log_archives::LocalLogArchiveStore},
 };
 use tokio::sync::{RwLock, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
@@ -357,7 +362,7 @@ async fn session_loop(session: Session, mut inbound: Streaming<ChannelMessage>) 
                     break;
                 }
                 if let Some(usage) = beat.log_buffer {
-                    let report = sisyphus_storage::logs::agent_log_buffers::LogBufferReport {
+                    let report = logs::agent_log_buffers::LogBufferReport {
                         bytes: usage.bytes.min(i64::MAX as u64) as i64,
                         capacity_bytes: usage.capacity_bytes.min(i64::MAX as u64) as i64,
                         pending_archives: usage.pending_archives.min(i64::MAX as u64) as i64,
@@ -434,11 +439,8 @@ async fn session_loop(session: Session, mut inbound: Streaming<ChannelMessage>) 
                 }
                 let events = crate::grpc::log_events_from_proto(&batch);
                 if !events.is_empty() {
-                    let loc = sisyphus_storage::logs::location(job.build_id, job_id, batch.attempt);
-                    if let Err(error) = logs
-                        .append(loc, vec![sisyphus_storage::logs::encode_chunk(&events)])
-                        .await
-                    {
+                    let loc = logs::location(job.build_id, job_id, batch.attempt);
+                    if let Err(error) = logs.append(loc, vec![logs::encode_chunk(&events)]).await {
                         tracing::warn!(job_id, %error, "PostgreSQL 日志 chunk 落库失败");
                     }
                 }

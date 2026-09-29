@@ -14,7 +14,9 @@ pub mod object_store;
 pub mod postgres_objects;
 use bundle::StoreBundle;
 use legacy_management::ManagementStore;
-pub use sisyphus_storage::{database, logs, snapshot};
+pub use sisyphus_storage::{database, snapshot};
+/// Log event format, chunk repositories and archive state.
+pub mod logs;
 use sisyphus_storage::{
     execution as legacy_execution, projects as legacy_projects, smtp_config as legacy_smtp_config,
 };

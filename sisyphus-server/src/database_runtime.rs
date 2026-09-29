@@ -1028,6 +1028,7 @@ async fn logout(State(runtime): State<Runtime>, headers: HeaderMap) -> Result<Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sisyphus_persistence::logs::postgres::PostgresLogs;
     use sisyphus_persistence::postgres::BusinessManagement;
 
     fn sample_pipeline() -> sisyphus_model::pipeline::Pipeline {
@@ -2107,14 +2108,14 @@ mod tests {
             sisyphus_persistence::artifacts::postgres::ArtifactSetState::Ready
         );
 
-        use sisyphus_storage::logs::{LogStore, LogStream, LogStreamEvent};
-        let loc = sisyphus_storage::logs::location(build.id, job_id, 1);
+        use sisyphus_persistence::logs::{LogStore, LogStream, LogStreamEvent};
+        let loc = sisyphus_persistence::logs::location(build.id, job_id, 1);
         let events = vec![LogStreamEvent::Output {
             seq: 0,
             stream: LogStream::Stdout,
             text: "postgres log\n".into(),
         }];
-        let chunk = sisyphus_storage::logs::encode_chunk(&events);
+        let chunk = sisyphus_persistence::logs::encode_chunk(&events);
         store
             .log_chunks()
             .append(loc, vec![chunk.clone(), chunk])
@@ -2148,7 +2149,7 @@ mod tests {
 
         use sha2::Digest;
         let sha256 = format!("{:x}", sha2::Sha256::digest(b"SYLOGA01"));
-        let index = sisyphus_storage::postgres::logs::log_archives::ArchiveIndex {
+        let index = sisyphus_persistence::logs::postgres::log_archives::ArchiveIndex {
             execution_finished_at_ms: Some(now_ms()),
             job_id: job_id.to_string(),
             attempt: 1,

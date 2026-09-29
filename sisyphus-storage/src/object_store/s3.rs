@@ -922,6 +922,12 @@ fn object_error(error: StorageError) -> ObjectError {
 }
 
 impl ObjectStore for S3Client {
+    async fn get_range(&self, key: &str, start: u64, end: u64) -> Result<Vec<u8>, ObjectError> {
+        validate_object_key(key)?;
+        S3Client::get_range(self, key, start, end)
+            .await
+            .map_err(object_error)
+    }
     async fn put(&self, key: &str, mut body: ObjectStream) -> Result<WrittenObject, ObjectError> {
         use futures::StreamExt;
         validate_object_key(key)?;

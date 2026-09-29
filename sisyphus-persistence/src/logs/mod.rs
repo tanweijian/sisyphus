@@ -1,15 +1,14 @@
 //! 日志事件、运行期 chunk 与终态归档。
 
-#[path = "../sqlite/logs/agent_log_buffers.rs"]
 pub mod agent_log_buffers;
-#[path = "../sqlite/logs/chunks.rs"]
 pub mod chunks;
 pub mod codec;
 pub mod contract;
-#[path = "../sqlite/logs/log_archives.rs"]
-mod log_archives;
+mod local_archive;
+pub mod log_archives;
+pub mod postgres;
 
-use crate::database::StoreError;
+use sisyphus_storage::database::StoreError;
 
 pub use chunks::BuildLogStore;
 /// SQLite-era name kept for callers outside the REST storage boundary.

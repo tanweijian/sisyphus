@@ -8,12 +8,14 @@ use futures::StreamExt;
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use sqlx::PgPool;
+use tokio::io::AsyncReadExt;
 
-use crate::object_store::{ObjectClass, ObjectPhase, S3Client, object_key};
+use crate::object_store::{
+    MultipartObjectStore, ObjectClass, ObjectPhase, ObjectStore, S3Client, object_key,
+};
 
-use super::StoreError;
+use sisyphus_storage::database::StoreError;
 
 /// 日志状态与最后可用信息，不暴露正文路径或签名 URL。
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema, sqlx::FromRow)]
@@ -78,7 +80,7 @@ pub struct ArchiveIndex {
 
 #[derive(Debug, Clone)]
 pub struct LocalLogArchiveStore {
-    pool: SqlitePool,
+    pool: PgPool,
     root: PathBuf,
     s3: Option<Arc<S3Client>>,
 }
@@ -89,7 +91,7 @@ impl LocalLogArchiveStore {
         job: i64,
         attempt: i32,
     ) -> Result<Option<ArchiveStatus>, StoreError> {
-        Ok(sqlx::QueryBuilder::<sqlx::Sqlite>::new(STATUS_QUERY)
+        Ok(sqlx::QueryBuilder::<sqlx::Postgres>::new(STATUS_QUERY)
             .push(" WHERE a.job_id=")
             .push_bind(job)
             .push(" AND a.attempt=")
@@ -104,10 +106,10 @@ impl LocalLogArchiveStore {
         agent: Option<&str>,
         offset: u32,
     ) -> Result<Vec<ArchiveStatus>, StoreError> {
-        Ok(sqlx::QueryBuilder::<sqlx::Sqlite>::new(STATUS_QUERY)
-            .push(" WHERE a.state IN ('pending', 'lost') AND (")
+        Ok(sqlx::QueryBuilder::<sqlx::Postgres>::new(STATUS_QUERY)
+            .push(" WHERE a.state IN ('pending', 'lost') AND (CAST(")
             .push_bind(agent)
-            .push(" IS NULL OR g.name=")
+            .push(" AS TEXT) IS NULL OR g.name=")
             .push_bind(agent)
             .push(") ORDER BY (a.state='pending') DESC, a.created_at DESC, a.job_id DESC, a.attempt DESC LIMIT 500 OFFSET ")
             .push_bind(i64::from(offset))
@@ -116,7 +118,7 @@ impl LocalLogArchiveStore {
             .await?)
     }
 
-    pub fn new(pool: SqlitePool, root: PathBuf) -> Self {
+    pub fn new(pool: PgPool, root: PathBuf) -> Self {
         Self {
             pool,
             root,
@@ -144,7 +146,7 @@ impl LocalLogArchiveStore {
         let index_path = self.index_path(job_id, attempt);
         sqlx::query(
             "INSERT INTO log_archives (job_id, attempt, state, path, index_path, created_at)
-             VALUES (?, ?, 'pending', ?, ?, ?)
+             VALUES ($1, $2, 'pending', $3, $4, $5)
              ON CONFLICT(job_id, attempt) DO UPDATE SET state = CASE WHEN log_archives.state IN ('ready', 'lost') THEN log_archives.state ELSE 'pending' END",
         )
         .bind(job_id)
@@ -169,8 +171,8 @@ impl LocalLogArchiveStore {
         let ended = ended.filter(|value| *value > 0).unwrap_or(now).min(now);
         sqlx::query(
             "UPDATE log_archives SET execution_finished_at =
-            CASE WHEN execution_finished_at IS NULL THEN ? ELSE MIN(execution_finished_at, ?) END
-            WHERE job_id=? AND attempt=?",
+            CASE WHEN execution_finished_at IS NULL THEN $1 ELSE LEAST(execution_finished_at, $2) END
+            WHERE job_id=$3 AND attempt=$4",
         )
         .bind(ended)
         .bind(ended)
@@ -199,8 +201,8 @@ impl LocalLogArchiveStore {
             return Err(StoreError::Invalid("日志归档摘要或归属非法".into()));
         }
         sqlx::query(
-            "UPDATE log_archives SET size=?, sha256=?, first_seq=?, last_seq=?
-            WHERE job_id=? AND attempt=? AND state='pending' AND backend='local'",
+            "UPDATE log_archives SET size=$1, sha256=$2, first_seq=$3, last_seq=$4
+            WHERE job_id=$5 AND attempt=$6 AND state='pending' AND backend='local'",
         )
         .bind(index.compressed_bytes as i64)
         .bind(&index.sha256)
@@ -239,10 +241,11 @@ impl LocalLogArchiveStore {
             ObjectPhase::Final,
             &format!("{job_id}/{attempt}.slog"),
         );
+        let mut tx = self.pool.begin().await?;
         let existing = sqlx::query_as::<_, (String, String, i64, String, Option<String>, Option<String>)>(
-            "SELECT state, backend, size, sha256, temp_path, index_json FROM log_archives WHERE job_id = ? AND attempt = ?",
+            "SELECT state, backend, size, sha256, temp_path, index_json FROM log_archives WHERE job_id = $1 AND attempt = $2 FOR UPDATE",
         )
-        .bind(job_id).bind(attempt).fetch_optional(&self.pool).await?;
+        .bind(job_id).bind(attempt).fetch_optional(&mut *tx).await?;
         if let Some((state, backend, size, sha, temp, old_index)) = existing {
             let index_matches = old_index
                 .as_deref()
@@ -280,16 +283,22 @@ impl LocalLogArchiveStore {
         let index_json =
             serde_json::to_string(index).map_err(|e| StoreError::Invalid(e.to_string()))?;
         let now = crate::database::now_ms();
-        sqlx::query(
+        let changed = sqlx::query(
             "INSERT INTO log_archives (job_id, attempt, state, path, index_path, size, sha256, first_seq, last_seq, created_at, backend, index_json, temp_path)
-             VALUES (?, ?, 'pending', ?, '', ?, ?, ?, ?, ?, 's3', ?, ?)
+             VALUES ($1, $2, 'pending', $3, '', $4, $5, $6, $7, $8, 's3', $9, $10)
              ON CONFLICT(job_id, attempt) DO UPDATE SET backend='s3', path=excluded.path, index_path='', size=excluded.size,
              sha256=excluded.sha256, first_seq=excluded.first_seq, last_seq=excluded.last_seq,
              index_json=excluded.index_json, temp_path=excluded.temp_path WHERE log_archives.state='pending'",
         )
         .bind(job_id).bind(attempt).bind(&final_key).bind(index.compressed_bytes as i64).bind(&index.sha256)
         .bind(index.first_seq.map(|v| v as i64)).bind(index.last_seq.map(|v| v as i64))
-        .bind(now).bind(index_json).bind(&temp_key).execute(&self.pool).await?;
+        .bind(now).bind(index_json).bind(&temp_key).execute(&mut *tx).await?;
+        if changed.rows_affected() != 1 {
+            return Err(StoreError::Conflict(
+                "日志归档状态已变化，未签发上传许可".into(),
+            ));
+        }
+        tx.commit().await?;
         Ok(Some(temp_key))
     }
 
@@ -306,7 +315,7 @@ impl LocalLogArchiveStore {
             .as_ref()
             .ok_or_else(|| StoreError::Conflict("S3 日志后端未配置".into()))?;
         let row = sqlx::query_as::<_, (String, String, String, i64, String, Option<String>, Option<String>)>(
-            "SELECT state, backend, path, size, sha256, index_json, temp_path FROM log_archives WHERE job_id=? AND attempt=?",
+            "SELECT state, backend, path, size, sha256, index_json, temp_path FROM log_archives WHERE job_id=$1 AND attempt=$2",
         ).bind(job_id).bind(attempt).fetch_optional(&self.pool).await?
             .ok_or_else(|| StoreError::NotFound("日志归档上传许可不存在".into()))?;
         let (state, backend, final_key, size, sha, index_json, temp_key) = row;
@@ -321,11 +330,15 @@ impl LocalLogArchiveStore {
         let index: ArchiveIndex = serde_json::from_str(index_json.as_deref().unwrap_or(""))
             .map_err(|e| StoreError::Invalid(e.to_string()))?;
         validate_index(&index, size as u64, &sha)?;
-        let magic = s3.get_range(&temp_key, 0, 7).await.map_err(s3_io)?;
+        let magic = ObjectStore::get_range(s3.as_ref(), &temp_key, 0, 7)
+            .await
+            .map_err(object_io)?;
         if magic != b"SYLOGA01" {
             return Err(StoreError::Invalid("日志归档魔数或版本非法".into()));
         }
-        let (actual_size, digest) = s3.hash_object(&temp_key).await.map_err(s3_io)?;
+        let (actual_size, digest) = ObjectStore::hash(s3.as_ref(), &temp_key)
+            .await
+            .map_err(object_io)?;
         if actual_size != size as u64 || digest != sha {
             return Err(StoreError::Conflict(
                 "日志归档大小或 SHA-256 校验失败".into(),
@@ -336,8 +349,8 @@ impl LocalLogArchiveStore {
         let candidate_key = format!("{final_key}.{}", random_nonce());
         let registered = sqlx::query(
             "INSERT INTO log_archive_publish_candidates (key, job_id, attempt, created_at)
-             SELECT ?, job_id, attempt, ? FROM log_archives
-             WHERE job_id=? AND attempt=? AND state='pending' AND backend='s3' AND path=? AND temp_path=?",
+             SELECT $1, job_id, attempt, $2 FROM log_archives
+             WHERE job_id=$3 AND attempt=$4 AND state='pending' AND backend='s3' AND path=$5 AND temp_path=$6",
         )
         .bind(&candidate_key)
         .bind(crate::database::now_ms())
@@ -354,7 +367,7 @@ impl LocalLogArchiveStore {
         }
         let mut copy_completed = false;
         let publish_result = async {
-            s3.copy_object_adaptive(
+            MultipartObjectStore::copy_adaptive(s3.as_ref(),
                 &temp_key,
                 &candidate_key,
                 actual_size,
@@ -362,15 +375,15 @@ impl LocalLogArchiveStore {
                 copy_part_size,
             )
             .await
-            .map_err(s3_io)?;
+            .map_err(object_io)?;
             copy_completed = true;
             let (final_size, final_digest) =
-                s3.hash_object(&candidate_key).await.map_err(s3_io)?;
+                ObjectStore::hash(s3.as_ref(), &candidate_key).await.map_err(object_io)?;
             if final_size != actual_size || final_digest != sha {
                 return Err(StoreError::Conflict("最终日志归档校验失败".into()));
             }
             let now = crate::database::now_ms();
-            let updated = sqlx::query("UPDATE log_archives SET state='ready', path=?, ready_at=? WHERE job_id=? AND attempt=? AND state='pending' AND backend='s3' AND path=? AND temp_path=?")
+            let updated = sqlx::query("UPDATE log_archives SET state='ready', path=$1, ready_at=$2 WHERE job_id=$3 AND attempt=$4 AND state='pending' AND backend='s3' AND path=$5 AND temp_path=$6")
                 .bind(&candidate_key).bind(now).bind(job_id).bind(attempt).bind(&final_key).bind(&temp_key)
                 .execute(&self.pool).await?;
             if updated.rows_affected() != 1 {
@@ -382,12 +395,12 @@ impl LocalLogArchiveStore {
         }
         .await;
         if let Err(error) = publish_result {
-            match s3.delete_object(&candidate_key).await {
+            match ObjectStore::delete(s3.as_ref(), &candidate_key).await {
                 Ok(()) => {
                     // 超时不等于 S3 停止复制；结果不确定时保留 key 供定期清理。
                     if copy_completed
                         && let Err(cleanup_error) =
-                            sqlx::query("DELETE FROM log_archive_publish_candidates WHERE key=?")
+                            sqlx::query("DELETE FROM log_archive_publish_candidates WHERE key=$1")
                                 .bind(&candidate_key)
                                 .execute(&self.pool)
                                 .await
@@ -401,16 +414,16 @@ impl LocalLogArchiveStore {
             }
             return Err(error);
         }
-        if let Err(error) = sqlx::query("DELETE FROM log_archive_publish_candidates WHERE key=?")
+        if let Err(error) = sqlx::query("DELETE FROM log_archive_publish_candidates WHERE key=$1")
             .bind(&candidate_key)
             .execute(&self.pool)
             .await
         {
             tracing::warn!(job_id, attempt, error = %error, "ready 候选对象登记清理失败，保留至归档清理");
         }
-        match s3.delete_object(&temp_key).await {
+        match ObjectStore::delete(s3.as_ref(), &temp_key).await {
             Ok(()) => {
-                sqlx::query("UPDATE log_archives SET temp_path=NULL WHERE job_id=? AND attempt=? AND state='ready' AND temp_path=?")
+                sqlx::query("UPDATE log_archives SET temp_path=NULL WHERE job_id=$1 AND attempt=$2 AND state='ready' AND temp_path=$3")
                     .bind(job_id).bind(attempt).bind(&temp_key).execute(&self.pool).await?;
             }
             Err(error) => {
@@ -452,54 +465,76 @@ impl LocalLogArchiveStore {
         if index.job_id != job_id.to_string() || index.attempt != attempt {
             return Err(StoreError::Invalid("日志归档索引归属不匹配".into()));
         }
-        tokio::fs::create_dir_all(&self.root).await?;
         let final_path = self.final_path(job_id, attempt);
         let index_path = self.index_path(job_id, attempt);
-        // 与丢失/清理动作串行：先取得 SQLite 写锁，避免清理之后迟到 rename。
+        // 锁住归档行，使发布与丢失标记、保留清理串行。
         let mut tx = self.pool.begin().await?;
-        sqlx::query("UPDATE log_archives SET state=state WHERE job_id=? AND attempt=?")
-            .bind(job_id)
-            .bind(attempt)
-            .execute(&mut *tx)
-            .await?;
-        if let Some((state, size, sha256)) = sqlx::query_as::<_, (String, i64, String)>(
-            "SELECT state, size, sha256 FROM log_archives WHERE job_id = ? AND attempt = ?",
+        let (state, backend, size, sha256) = sqlx::query_as::<_, (String, String, i64, String)>(
+            "SELECT state, backend, size, sha256 FROM log_archives
+             WHERE job_id = $1 AND attempt = $2 FOR UPDATE",
         )
         .bind(job_id)
         .bind(attempt)
         .fetch_optional(&mut *tx)
         .await?
-        {
-            if state == "lost" {
-                return Err(StoreError::Conflict("日志归档已过期并标记为 lost".into()));
-            }
-            if state == "ready" {
-                if size as u64 != expected_size || sha256 != expected_sha256 {
-                    return Err(StoreError::Conflict("ready 日志归档内容不可改写".into()));
-                }
-                tokio::fs::remove_file(temp_path).await?;
-                return Ok(());
-            }
+        .ok_or_else(|| StoreError::NotFound("日志归档上传许可不存在".into()))?;
+        if state == "lost" {
+            return Err(StoreError::Conflict("日志归档已过期并标记为 lost".into()));
         }
-        tokio::fs::rename(temp_path, &final_path).await?;
+        if state == "ready" {
+            if size as u64 != expected_size || sha256 != expected_sha256 {
+                return Err(StoreError::Conflict("ready 日志归档内容不可改写".into()));
+            }
+            tokio::fs::remove_file(temp_path).await?;
+            return Ok(());
+        }
+        if backend != "local" {
+            return Err(StoreError::Conflict("日志归档后端不匹配".into()));
+        }
         let index_data =
             serde_json::to_vec(index).map_err(|e| StoreError::Invalid(e.to_string()))?;
-        let index_tmp = index_path.with_extension("json.tmp");
-        tokio::fs::write(&index_tmp, index_data).await?;
-        tokio::fs::rename(&index_tmp, &index_path).await?;
         let now = crate::database::now_ms();
-        sqlx::query(
-            "INSERT INTO log_archives (job_id, attempt, state, path, index_path, size, sha256, first_seq, last_seq, created_at, ready_at)
-             VALUES (?, ?, 'ready', ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(job_id, attempt) DO UPDATE SET state=CASE WHEN log_archives.state='lost' THEN 'lost' ELSE 'ready' END, path=excluded.path, index_path=excluded.index_path,
-             size=excluded.size, sha256=excluded.sha256, first_seq=excluded.first_seq, last_seq=excluded.last_seq, ready_at=excluded.ready_at,
-             backend='local', index_json=NULL, temp_path=NULL",
+        // A prior S3 grant may have registered candidates. Keep the final S3
+        // location while those candidates exist so retention can still remove them.
+        let candidates: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM log_archive_publish_candidates WHERE job_id=$1 AND attempt=$2",
         )
-        .bind(job_id).bind(attempt).bind(final_path.to_string_lossy().as_ref()).bind(index_path.to_string_lossy().as_ref())
-        .bind(expected_size as i64).bind(expected_sha256)
-        .bind(index.first_seq.map(|v| v as i64)).bind(index.last_seq.map(|v| v as i64)).bind(now).bind(now)
-        .execute(&mut *tx).await?;
+        .bind(job_id)
+        .bind(attempt)
+        .fetch_one(&mut *tx)
+        .await?;
+        if candidates != 0 {
+            return Err(StoreError::Conflict("S3 日志归档复制仍在进行".into()));
+        }
+        super::super::local_archive::publish(
+            &self.root,
+            temp_path,
+            &final_path,
+            &index_path,
+            index_data,
+            expected_size,
+            expected_sha256,
+        )
+        .await?;
+        sqlx::query(
+            "UPDATE log_archives SET state='ready', path=$1, index_path=$2, size=$3,
+             sha256=$4, first_seq=$5, last_seq=$6, ready_at=$7, backend='local',
+             index_json=NULL, temp_path=NULL
+             WHERE job_id=$8 AND attempt=$9 AND state='pending' AND backend='local'",
+        )
+        .bind(final_path.to_string_lossy().as_ref())
+        .bind(index_path.to_string_lossy().as_ref())
+        .bind(expected_size as i64)
+        .bind(expected_sha256)
+        .bind(index.first_seq.map(|v| v as i64))
+        .bind(index.last_seq.map(|v| v as i64))
+        .bind(now)
+        .bind(job_id)
+        .bind(attempt)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
+        tokio::fs::remove_file(temp_path).await?;
         Ok(())
     }
 
@@ -509,7 +544,7 @@ impl LocalLogArchiveStore {
         attempt: i32,
     ) -> Result<Option<ArchiveIndex>, StoreError> {
         let Some((state, backend, path, index_json, size, sha)) = sqlx::query_as::<_, (String, String, String, Option<String>, i64, String)>(
-            "SELECT state, backend, index_path, index_json, size, sha256 FROM log_archives WHERE job_id = ? AND attempt = ?",
+            "SELECT state, backend, index_path, index_json, size, sha256 FROM log_archives WHERE job_id = $1 AND attempt = $2",
         )
         .bind(job_id)
         .bind(attempt)
@@ -526,7 +561,7 @@ impl LocalLogArchiveStore {
                 .ok_or_else(|| StoreError::Invalid("S3 日志归档索引缺失".into()))?
                 .into_bytes()
         } else {
-            tokio::fs::read(path).await?
+            super::super::local_archive::read_index(&self.root, Path::new(&path)).await?
         };
         let index: ArchiveIndex =
             serde_json::from_slice(&data).map_err(|e| StoreError::Invalid(e.to_string()))?;
@@ -597,7 +632,7 @@ impl LocalLogArchiveStore {
         attempt: i32,
     ) -> Result<(String, String), StoreError> {
         sqlx::query_as::<_, (String, String)>(
-            "SELECT backend, path FROM log_archives WHERE job_id=? AND attempt=? AND state='ready'",
+            "SELECT backend, path FROM log_archives WHERE job_id=$1 AND attempt=$2 AND state='ready'",
         )
         .bind(job_id)
         .bind(attempt)
@@ -618,10 +653,20 @@ impl LocalLogArchiveStore {
                 .as_ref()
                 .ok_or_else(|| StoreError::Invalid("S3 日志后端未配置".into()))?;
             let end = frame.offset + frame.compressed_len - 1;
-            let bytes = s3.get_range(path, frame.offset, end).await.map_err(s3_io)?;
+            let bytes = ObjectStore::get_range(s3.as_ref(), path, frame.offset, end)
+                .await
+                .map_err(object_io)?;
             decode_frame_values(bytes).await
         } else {
-            read_frame_values(Path::new(path), frame).await
+            let end = frame.offset + frame.compressed_len - 1;
+            let bytes = super::super::local_archive::read_range(
+                &self.root,
+                Path::new(path),
+                frame.offset,
+                end,
+            )
+            .await?;
+            decode_frame_values(bytes).await
         }
     }
 }
@@ -632,19 +677,8 @@ fn random_nonce() -> String {
     nonce.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn s3_io(error: crate::object_store::StorageError) -> StoreError {
+fn object_io(error: crate::object_store::ObjectError) -> StoreError {
     StoreError::Io(std::io::Error::other(error))
-}
-
-async fn read_frame_values(
-    path: &Path,
-    frame: &ArchiveFrameIndex,
-) -> Result<Vec<serde_json::Value>, StoreError> {
-    let mut file = tokio::fs::File::open(path).await?;
-    file.seek(std::io::SeekFrom::Start(frame.offset)).await?;
-    let mut compressed = vec![0; frame.compressed_len as usize];
-    file.read_exact(&mut compressed).await?;
-    decode_frame_values(compressed).await
 }
 
 async fn decode_frame_values(compressed: Vec<u8>) -> Result<Vec<serde_json::Value>, StoreError> {
@@ -731,6 +765,12 @@ fn is_sha256(value: &str) -> bool {
 }
 
 fn validate_index(index: &ArchiveIndex, size: u64, sha256: &str) -> Result<(), StoreError> {
+    if size > i64::MAX as u64
+        || index.first_seq.is_some_and(|seq| seq > i64::MAX as u64)
+        || index.last_seq.is_some_and(|seq| seq > i64::MAX as u64)
+    {
+        return Err(StoreError::Invalid("日志归档大小或序号超出存储范围".into()));
+    }
     if index.compressed_bytes != size || index.sha256 != sha256 {
         return Err(StoreError::Conflict("日志归档索引摘要或大小不匹配".into()));
     }

@@ -6,10 +6,31 @@ use std::sync::Arc;
 #[path = "log_archives.rs"]
 pub mod log_archives;
 
-use crate::{
-    database::{StoreError, now_ms},
-    logs::{self, LogChunk, LogLocation, LogStore},
-};
+use crate::logs::{self, LogChunk, LogLocation, LogStore};
+use sisyphus_storage::database::{StoreError, now_ms};
+use sisyphus_storage::postgres::PgStore;
+use std::path::Path;
+
+/// Construct PostgreSQL log repositories on the installation's connection pool.
+pub trait PostgresLogs {
+    /// Live and legacy compressed chunks.
+    fn log_chunks(&self) -> ChunkRepository;
+    /// Terminal archive metadata and bodies.
+    fn log_archives(&self, data_dir: &Path) -> log_archives::LocalLogArchiveStore;
+}
+
+impl PostgresLogs for PgStore {
+    fn log_chunks(&self) -> ChunkRepository {
+        ChunkRepository::new(self.pool_for_maintenance().clone())
+    }
+
+    fn log_archives(&self, data_dir: &Path) -> log_archives::LocalLogArchiveStore {
+        log_archives::LocalLogArchiveStore::new(
+            self.pool_for_maintenance().clone(),
+            data_dir.join("log-archives"),
+        )
+    }
+}
 
 /// PostgreSQL log chunks, optionally reading published archives.
 #[derive(Debug, Clone)]
@@ -39,7 +60,7 @@ impl LogStore for ChunkRepository {
         if chunks.is_empty() {
             return Ok(());
         }
-        let _guard = super::lock_object_scope(loc.build_id).await;
+        let _guard = sisyphus_storage::postgres::lock_object_scope(loc.build_id).await;
         let mut tx = self.pool.begin().await?;
         sqlx::query("SELECT id FROM builds WHERE id=$1 FOR NO KEY UPDATE")
             .bind(loc.build_id)

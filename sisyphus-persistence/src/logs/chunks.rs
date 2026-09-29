@@ -157,10 +157,10 @@ mod tests {
     /// 临时库装配：bootstrap（迁移含 0011 logs 表）+ BuildLogStore。
     async fn fixture() -> (tempfile::TempDir, BuildLogStore) {
         let dir = tempfile::tempdir().expect("临时数据目录");
-        crate::test_support::prepare_layout(dir.path()).expect("目录布局");
-        let pool = crate::database::bootstrap(dir.path())
-            .await
-            .expect("bootstrap");
+        let pool =
+            crate::database::bootstrap_with_migrations(dir.path(), &crate::SQLITE_MIGRATIONS)
+                .await
+                .expect("bootstrap");
         // 外键参照完整性：建父行（项目→pipeline 无需行、builds 只需 project）。
         sqlx::query("INSERT INTO projects (name, scm_type, scm_url, created_at, updated_at) VALUES ('demo', 'git', 'https://example.com/r', 0, 0)")
             .execute(&pool)
