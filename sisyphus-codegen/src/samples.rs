@@ -80,7 +80,7 @@ fn base() -> Pipeline {
 }
 
 /// 全变体合法 Pipeline——快照用，覆盖每个枚举/Option 的 present 分支。
-fn full() -> Pipeline {
+pub(crate) fn full() -> Pipeline {
     Pipeline {
         name: "demo".into(),
         parameters: vec![
@@ -248,7 +248,7 @@ fn full() -> Pipeline {
 
 /// 全默认 Pipeline——快照用，覆盖 Option 的 absent 分支（notification/revision 与
 /// 任务级 exec_env/when/allow_failure/retry_count/timeout_minutes 全缺省）。
-fn minimal() -> Pipeline {
+pub(crate) fn minimal() -> Pipeline {
     Pipeline {
         name: "min".into(),
         parameters: vec![],

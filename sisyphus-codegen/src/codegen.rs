@@ -4,15 +4,18 @@
 //! 产出：
 //! - `pipeline.ts`：三级结构 + 枚举 + tagged 形态的 TS 类型（serde JSON 形态镜像）。
 //! - `codes.ts`：`ValidationCode` 镜像（`as const` 数组 + 字面量联合类型）。
-//! - `pipeline.snapshot.ts`：扎根 serde JSON 的类型化字面量——vue-tsc 据此对账
-//!   TS 类型与 serde 形态（excess/missing/错 tag/错变体/null-where-required）。
+//! - `pipeline.snapshot.ts`：serde JSON 类型化字面量与字段集合、必填性断言，
+//!   vue-tsc 据此检查 TS 声明与 Rust 序列化形态。
 //! - `reconcile.fixtures.json`：`{ rules, samples[] }`，前端对账测试消费。
 
-use std::format;
+use std::{collections::BTreeSet, format};
 
 use serde_json::Value;
+use sisyphus_model::pipeline::{
+    CacheSpec, ExecutionEnv, Notification, Parameter, ParameterType, Shell, Step,
+};
 
-use crate::samples::{ALL_CODES, Sample};
+use crate::samples::{self, ALL_CODES, Sample};
 
 /// 生成文件相对路径 → 内容（`gen` 写盘 / `check` diff 用同一份，保证一致）。
 pub fn generated() -> Vec<(&'static str, String)> {
@@ -211,21 +214,239 @@ fn snapshot_ts() -> String {
             id = s.id
         ));
     }
+    let shape_checks = wire_shape_checks();
     format!(
         "{header}\n\
 /// 扎根 sisyphus-model serde JSON 的类型化字面量——vue-tsc 据此对账 `pipeline.ts`\n\
-/// 的 TS 类型与 serde 形态（excess/missing/错 tag/错变体/null-where-required）。\n\
+/// 的 TS 类型与 serde 形态（字段集合、必填性、错 tag/错变体及字段值类型）。\n\
 ///\n\
-/// 护栏非对称：抓不到「TS 标可选但 serde 永发」（如 `CacheSpec.paths`——present 总满足\n\
-/// optional）；该方向以 `pipeline.ts` 的 serde→TS 映射为准（人工评审）。\n\
+/// 字段集合与必填性由 Rust 实例的 serde 输出推导，避免 TS 把永发字段误标可选。\n\
 /// 本文件由 sisyphus-codegen 生成，勿手改。`cargo run -p sisyphus-codegen -- check` 校验漂移。\n\
 \n\
-import type {{ Pipeline }} from './pipeline'\n\
+import type {{ ArtifactDownload, ArtifactUpload, CacheSpec, EnvVar, ExecutionEnv, Job, Notification, Parameter, ParameterType, Pipeline, Revision, Shell, Stage, Step }} from './pipeline'\n\
 \n\
-{literals}\n",
+{literals}\n\n{shape_checks}\n",
         header = HEADER,
-        literals = literals.join("\n\n")
+        literals = literals.join("\n\n"),
     )
+}
+
+/// The full fixture covers present optional fields; the minimal fixture captures
+/// fields serde always emits. These assertions catch both missing TS keys and
+/// incorrectly optional TS keys without hand-writing a second field list.
+fn wire_shape_checks() -> String {
+    let full = samples::full();
+    let minimal = samples::minimal();
+    let full_job = &full.stages[0].jobs[0];
+    let minimal_job = &minimal.stages[0].jobs[0];
+    let shell_full = serde_json::to_value(Step::Shell {
+        command: "echo".into(),
+        shell: Some(Shell::Bash),
+        when: Some("true".into()),
+    })
+    .unwrap();
+    let shell_minimal = serde_json::to_value(Step::Shell {
+        command: "echo".into(),
+        shell: None,
+        when: None,
+    })
+    .unwrap();
+    let checkout_full = serde_json::to_value(Step::Checkout {
+        submodules: true,
+        when: Some("true".into()),
+    })
+    .unwrap();
+    let checkout_minimal = serde_json::to_value(Step::Checkout {
+        submodules: false,
+        when: None,
+    })
+    .unwrap();
+    let host = serde_json::to_value(ExecutionEnv::Host).unwrap();
+    let container = serde_json::to_value(ExecutionEnv::Container {
+        image: "image".into(),
+    })
+    .unwrap();
+    let cache_minimal = serde_json::to_value(CacheSpec {
+        key: "key".into(),
+        paths: vec![],
+        files: vec![],
+    })
+    .unwrap();
+    let parameter_minimal = serde_json::to_value(Parameter {
+        name: "name".into(),
+        r#type: ParameterType::String,
+        required: false,
+        default: None,
+        description: None,
+        choices: vec![],
+    })
+    .unwrap();
+
+    let shapes: Vec<(&str, &str, Vec<Value>, Value)> = vec![
+        (
+            "Pipeline",
+            "Pipeline",
+            vec![serde_json::to_value(&full).unwrap()],
+            serde_json::to_value(&minimal).unwrap(),
+        ),
+        (
+            "Parameter",
+            "Parameter",
+            full.parameters
+                .iter()
+                .map(|p| serde_json::to_value(p).unwrap())
+                .collect(),
+            parameter_minimal,
+        ),
+        (
+            "EnvVar",
+            "EnvVar",
+            vec![serde_json::to_value(&full.env[0]).unwrap()],
+            serde_json::to_value(&full.env[0]).unwrap(),
+        ),
+        (
+            "Notification",
+            "Notification",
+            vec![serde_json::to_value(full.notification.as_ref().unwrap()).unwrap()],
+            serde_json::to_value(Notification::default()).unwrap(),
+        ),
+        (
+            "Revision",
+            "Revision",
+            vec![serde_json::to_value(full.revision.as_ref().unwrap()).unwrap()],
+            serde_json::to_value(full.revision.as_ref().unwrap()).unwrap(),
+        ),
+        (
+            "Stage",
+            "Stage",
+            vec![serde_json::to_value(&full.stages[0]).unwrap()],
+            serde_json::to_value(&minimal.stages[0]).unwrap(),
+        ),
+        (
+            "Job",
+            "Job",
+            vec![serde_json::to_value(full_job).unwrap()],
+            serde_json::to_value(minimal_job).unwrap(),
+        ),
+        (
+            "ArtifactUpload",
+            "ArtifactUpload",
+            vec![serde_json::to_value(&full_job.artifact_uploads[0]).unwrap()],
+            serde_json::to_value(&full_job.artifact_uploads[0]).unwrap(),
+        ),
+        (
+            "ArtifactDownload",
+            "ArtifactDownload",
+            vec![serde_json::to_value(&full_job.artifact_downloads[0]).unwrap()],
+            serde_json::to_value(&full_job.artifact_downloads[0]).unwrap(),
+        ),
+        (
+            "CacheSpec",
+            "CacheSpec",
+            vec![serde_json::to_value(&full_job.caches[0]).unwrap()],
+            cache_minimal,
+        ),
+        (
+            "Host",
+            "Extract<ExecutionEnv, { type: 'host' }>",
+            vec![host.clone()],
+            host,
+        ),
+        (
+            "Container",
+            "Extract<ExecutionEnv, { type: 'container' }>",
+            vec![container.clone()],
+            container.clone(),
+        ),
+        (
+            "ContainerConfig",
+            "Extract<ExecutionEnv, { type: 'container' }>['config']",
+            vec![container["config"].clone()],
+            container["config"].clone(),
+        ),
+        (
+            "ShellStep",
+            "Extract<Step, { type: 'shell' }>",
+            vec![shell_full.clone()],
+            shell_minimal.clone(),
+        ),
+        (
+            "ShellConfig",
+            "Extract<Step, { type: 'shell' }>['config']",
+            vec![shell_full["config"].clone()],
+            shell_minimal["config"].clone(),
+        ),
+        (
+            "CheckoutStep",
+            "Extract<Step, { type: 'checkout' }>",
+            vec![checkout_full.clone()],
+            checkout_minimal.clone(),
+        ),
+        (
+            "CheckoutConfig",
+            "Extract<Step, { type: 'checkout' }>['config']",
+            vec![checkout_full["config"].clone()],
+            checkout_minimal["config"].clone(),
+        ),
+    ];
+    let mut checks = String::from(
+        "// Field sets and required keys are derived from Rust serde output.\n\
+type Assert<T extends true> = T\n\
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false\n\
+type RequiredKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? never : K }[keyof T]\n",
+    );
+    for (name, ts_type, full_values, minimal_value) in shapes {
+        let all_keys: BTreeSet<String> = full_values.iter().flat_map(object_keys).collect();
+        let required_keys = object_keys(&minimal_value);
+        assert!(
+            required_keys.is_subset(&all_keys),
+            "{name}: minimal keys missing from full fixture"
+        );
+        checks.push_str(&format!(
+            "export type _{name}Fields = Assert<Equal<keyof {ts_type}, {}>>\nexport type _{name}Required = Assert<Equal<RequiredKeys<{ts_type}>, {}>>\n",
+            ts_union(&all_keys),
+            ts_union(&required_keys),
+        ));
+    }
+    let parameter_types: BTreeSet<String> = [
+        ParameterType::String,
+        ParameterType::Number,
+        ParameterType::Bool,
+        ParameterType::Enum,
+    ]
+    .into_iter()
+    .map(|kind| serde_json::to_string(&kind).unwrap())
+    .collect();
+    let shells: BTreeSet<String> = [Shell::Sh, Shell::Bash, Shell::Pwsh, Shell::Cmd]
+        .into_iter()
+        .map(|shell| serde_json::to_string(&shell).unwrap())
+        .collect();
+    checks.push_str(&format!(
+        "export type _ParameterTypeValues = Assert<Equal<ParameterType, {}>>\nexport type _ShellValues = Assert<Equal<Shell, {}>>",
+        parameter_types.into_iter().collect::<Vec<_>>().join(" | "),
+        shells.into_iter().collect::<Vec<_>>().join(" | "),
+    ));
+    checks
+}
+
+fn object_keys(value: &Value) -> BTreeSet<String> {
+    value
+        .as_object()
+        .expect("wire shape is an object")
+        .keys()
+        .cloned()
+        .collect()
+}
+
+fn ts_union(keys: &BTreeSet<String>) -> String {
+    if keys.is_empty() {
+        "never".into()
+    } else {
+        keys.iter()
+            .map(|key| serde_json::to_string(key).unwrap())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
 }
 
 /// `reconcile.fixtures.json`：`{ rules, samples[] }`，前端对账测试消费。

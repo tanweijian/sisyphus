@@ -4,7 +4,7 @@
 
 ## 定位
 
-把 `sisyphus-model` 的 Rust 类型与校验规则投影成 TypeScript，喂给 `sisyphus-web` 前端，并用对账测试守住"模型 ↔ 前端"不漂移。`publish = false`，不在 workspace 的 `default-members`（4 产品 crate）里——`cargo build`/`cargo run`（无 `-p`）不动它，但 `--workspace` 仍含本 crate，CI 的 build-and-test 跑 `cargo run -p sisyphus-codegen -- check`。
+把 `sisyphus-model` 的 Rust 类型与校验规则投影成 TypeScript，喂给 `sisyphus-web` 前端，并用对账测试检查模型与前端的漂移。`pipeline.ts` 的 TS 声明仍是手写模板；本工具用 Rust serde 样本生成类型快照、字段集合与必填性断言，但不能代替对新增可选字段的人工审查。`publish = false`，不在 workspace 的 `default-members` 里；`cargo build`/`cargo run`（无 `-p`）不动它，但 `--workspace` 仍含本 crate，CI 会运行 `cargo run -p sisyphus-codegen -- check`。
 
 ## 用法
 
@@ -21,10 +21,10 @@ cargo run -p sisyphus-codegen -- check  # 内存重生与盘上逐文件 diff，
 | --- | --- |
 | `pipeline.ts` | 三级结构 + 枚举 + tagged 形态的 TS 类型——`sisyphus-model` 的 serde JSON 形态镜像 |
 | `codes.ts` | `ValidationCode` 镜像（`as const` 数组 + 字面量联合类型） |
-| `pipeline.snapshot.ts` | 扎根 serde JSON 的类型化字面量——vue-tsc 据此对账 TS 类型与 serde 形态（excess/missing/错 tag/错变体/null-where-required） |
+| `pipeline.snapshot.ts` | serde JSON 类型化字面量与从 Rust 样本推导的字段集合、必填性断言；vue-tsc 检查 TS 声明 |
 | `reconcile.fixtures.json` | `{ rules, samples[] }`——前端对账测试消费 |
 
-`pipeline.ts` 的类型文本与 `sisyphus-model/src/pipeline.rs` 的 serde 属性一一对应（Option 的 `null` vs `undefined`、Vec 的必填 vs 可选、tagged enum 的判别联合）。**勿手改产物**——`check` 守漂移。
+`pipeline.ts` 的类型文本按 `sisyphus-model/src/pipeline.rs` 的 serde 属性维护（Option 的 `null` vs `undefined`、Vec 的必填 vs 可选、tagged enum 的判别联合）。**勿手改产物**——修改模板后运行 `gen`，`check` 仅保证盘上产物与生成器一致；Rust 样本导出的 TS 断言还需通过前端类型检查。
 
 ## 模块结构
 
@@ -32,7 +32,7 @@ cargo run -p sisyphus-codegen -- check  # 内存重生与盘上逐文件 diff，
 | --- | --- |
 | `src/main.rs` | CLI 入口（`gen`/`check`）+ 自检 `#[test]` |
 | `src/codegen.rs` | 生成器：`generated()` 产出 4 文件 |
-| `src/samples.rs` | 对账样本集：合法 + 各规则破坏样本，每条带声明 `expected_codes`；`ALL_CODES` 14 条规则码规范序 |
+| `src/samples.rs` | 对账样本集：合法 + 各规则破坏样本，每条带声明 `expected_codes`；`ALL_CODES` 17 条规则码规范序 |
 
 ## 自检（`cargo test -p sisyphus-codegen`）
 

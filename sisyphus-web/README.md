@@ -14,8 +14,8 @@ rust-embed 内嵌该目录产物对外提供静态服务与 SPA fallback（relea
   按 code 分支、校验清单 `detail.errors` 按字段路径定位）+ `http-singleton.ts`
   （模块级单实例）+ `client.ts`（端点级封装：auth/setup）+ `types.ts`
   （错误形态类型）。
-- `src/model/`：sisyphus-model 生成产物落点（ADR-0009，B4-T7 建立生成/对账
-  管线；本批次为空目录，类型以 API 客户端 DTO 先行）。
+- `src/model/`：`sisyphus-codegen` 生成的 Pipeline 类型、规则码与对账样本，
+  加上手写的编辑器辅助和实时校验；Rust serde 样本的类型断言由 `typecheck` 检查。
 - `src/i18n/`：zh 源语言 + en 全量对译 catalog（`locales/`）+ 装配
   （`index.ts`）。key 集合一致性由 `npm run i18n:check` 强制（CI 挂）。
 - `src/stores/`：Pinia store（auth 等）。

@@ -2,10 +2,9 @@
 // `validate.ts` 校验，提供编辑器装配用的纯函数——新建脚手架、保存载荷清洗、
 // 错误清单按字段路径定位。
 //
-// 本文件**手写**（非 codegen 产物）：不存类型/校验规则事实——规则单一事实源
-// 仍在 `pipeline.ts`/`validate.ts`（生成）与 `sisyphus-model`（Rust，票 B4-T7
-// 对账管线锚定）。改 model 后跑 `cargo run -p sisyphus-codegen -- gen` 重生
-// 生成物；本文件随生成物的类型变化由 vue-tsc 兜底（类型错即编译红）。
+// 本文件**手写**（非 codegen 产物）；`pipeline.ts` 由手写生成模板产出，
+// `validate.ts` 是手写的 Rust 校验端口，并通过 Rust 样本对账。改 model 后跑
+// `cargo run -p sisyphus-codegen -- gen` 更新生成物；vue-tsc 检查类型变化。
 
 import type { Pipeline, Stage, Job, Step } from './pipeline'
 
