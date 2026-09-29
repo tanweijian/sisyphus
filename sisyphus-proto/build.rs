@@ -16,11 +16,12 @@ fn main() {
         std::env::set_var("PROTOC", protoc);
     }
 
-    let proto_files = std::fs::read_dir(&proto_dir)
+    let mut proto_files = std::fs::read_dir(&proto_dir)
         .expect("proto dir")
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|x| x == "proto"))
         .collect::<Vec<_>>();
+    proto_files.sort();
 
     let mut prost_config = prost_build::Config::new();
     // 大 oneof 变体（JobSpec 超 300 字节）boxed，避免 clippy large_enum_variant

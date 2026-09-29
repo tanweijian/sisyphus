@@ -8,20 +8,22 @@ Agent/Server 唯一共享契约：`.proto` 源文件 + tonic/prost 生成物（A
 
 ## 契约概览
 
-源文件位于 `proto/`（当前 `agent.proto`）。单一 gRPC 双向流 service `AgentChannel`，一条连接多路复用全部消息：
+源文件位于 `proto/`，按通道、Agent 上行、Server 下行分文件。单一 gRPC 双向流 service `AgentChannel`，一条连接多路复用全部消息：
 
 | 面向 | 消息 |
 | --- | --- |
 | 下行（Server → Agent） | `JobSpec`（任务下发）、`CancelBuild`（取消）、`UpgradeCommand`（升级）、`WorkspaceCommand`（工作区列表/清理）、`CacheCommand`（缓存列表/删除） |
 | 上行（Agent → Server） | `Handshake`（握手）、`Heartbeat`（心跳 + 磁盘占用）、`JobAck`（回执）、`JobStatus`（状态）、`LogBatch`（日志流）、`JobReported`（在途任务上报）、`UpgradeStatus`、`WorkspaceList`、`CacheList` |
 
-上行/下行统一收在 `ChannelMessage` 的 `oneof kind` 里，每帧一个变体。
+上行/下行统一收在 `ChannelMessage` 的 `oneof kind` 里，每帧一个变体。`Handshake` 也用于 Server 的握手回执。
 
 ## 模块结构
 
 | 路径 | 说明 |
 | --- | --- |
-| `proto/agent.proto` | 契约源文件（`package sisyphus.v1`） |
+| `proto/channel.proto` | 公共的 `Version`、`Handshake`、`ChannelMessage` 与 `AgentChannel`（`package sisyphus.v1`） |
+| `proto/a2s.proto` | Agent → Server 的上行消息及其数据类型 |
+| `proto/s2a.proto` | Server → Agent 的下行消息及其数据类型 |
 | `build.rs` | 用 vendored protoc（`protoc-bin-vendored`）现场生成 tonic/prost 代码到 `OUT_DIR`；大 oneof（`JobSpec`）boxed 免 `large_enum_variant`；关 `build_transport` 避免 `connect(dst)` 与 RPC 方法名碰撞 |
 | `src/lib.rs` | `pub mod agent`：`include!` 生成物 `sisyphus.v1.rs`（消息 + `AgentChannel` service）；`pub mod version` |
 | `src/version.rs` | 本发行版本常量 `VERSION` 与兼容窗口判定（见下） |

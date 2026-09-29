@@ -1,0 +1,155 @@
+// Agent -> Server 消息定义。
+
+syntax = "proto3";
+
+package sisyphus.v1;
+
+// 心跳与资源占用（ADR-0007/0019/0027）
+message Heartbeat {
+  // 随心跳携带的构建机磁盘占用（ADR-0019）。
+  DiskUsage disk = 1;
+  LogBufferUsage log_buffer = 2;
+}
+
+// 持久日志缓冲实际占用与独立归档积压（ADR-0027）。
+message LogBufferUsage {
+  uint64 bytes = 1;
+  uint64 capacity_bytes = 2;
+  uint64 pending_archives = 3;
+  bool pressured = 4;
+  string last_error = 5;
+}
+
+message DiskUsage {
+  // 卷级剩余/总量（字节），多卷逐项。
+  repeated VolumeUsage volumes = 1;
+  // 缓存占用（记账值，ADR-0012 registry）。
+  int64 cache_bytes = 2;
+  // 工作区占用最近采样（ADR-0019）。
+  int64 workspace_bytes = 3;
+}
+
+message VolumeUsage {
+  string mount_point = 1;
+  int64 total_bytes = 2;
+  int64 free_bytes = 3;
+}
+// ============================================================
+// 回执 / 状态 / 在途任务
+// ============================================================
+
+message JobAck {
+  string job_id = 1;
+  bool accepted = 2;
+  string error = 3;
+}
+
+// 任务状态（ADR-0008）：running / unknown 中间态 + 终态。
+enum JobPhase {
+  JOB_UNSPECIFIED = 0;
+  JOB_RUNNING = 1;
+  JOB_UNKNOWN = 2;   // Agent 离线期间（Server 侧），ADR-0008
+  JOB_SUCCEEDED = 3;
+  JOB_FAILED = 4;
+  JOB_CANCELLED = 5;
+  JOB_TIMEOUT = 6;
+  JOB_ABORTED = 7;   // Agent 重启丢任务上报 aborted（ADR-0008）
+}
+
+message JobStatus {
+  string job_id = 1;
+  JobPhase phase = 2;
+  // 终态附带：退出码、失败任务名、耗时。
+  optional int32 exit_code = 3;
+  string detail = 4;
+  // 执行结束时刻（不包含归档即时重试/离线等待），旧 Agent 可省略。
+  optional int64 execution_finished_at_ms = 5;
+}
+
+// 在途任务上报：Agent 重连后上报仍在运行的任务（ADR-0008/0011）。
+message JobReported {
+  repeated string job_ids = 1;
+}
+
+// 日志流（ADR-0013）
+// 每 job 一 stream，按到达顺序交织输出块与步骤生命周期事件。
+// seq 按 attempt 计、per-job 单调（ADR-0013）。
+message LogBatch {
+  string job_id = 1;
+  int32 attempt = 2;
+  uint64 start_seq = 3;   // 本批起始 seq
+  repeated LogEvent events = 4;
+}
+
+message LogEvent {
+  uint64 seq = 1;
+  oneof kind {
+    OutputChunk output = 2;
+    StepEvent step = 3;
+    Truncated truncated = 4;  // 超限截断标记（不判败，ADR-0013）
+  }
+}
+
+message OutputChunk {
+  Stream stream = 1;    // stdout/stderr 合流、带 stream 标记
+  bytes data = 2;       // 原样（含 ANSI 色码，前端剥离）
+}
+
+enum Stream {
+  STREAM_STDOUT = 0;
+  STREAM_STDERR = 1;
+}
+
+// 步骤生命周期事件（ADR-0013：start 含命令回显 / end 含退出码与耗时）。
+message StepEvent {
+  int32 seq = 1;              // 步骤序号
+  int64 step_started_at_ms = 2;
+  int64 step_ended_at_ms = 3;
+  optional int32 exit_code = 4;  // None = start，Some = end
+  string command = 5;         // 命令回显（step start 事件携带）
+}
+
+// 日志截断标记（ADR-0013：超限丢弃、插入标记事件、不判败）。
+message Truncated {
+  uint64 dropped_bytes = 1;
+}
+
+// 工作区列表响应（ADR-0011）
+message WorkspaceList {
+  repeated WorkspaceEntry entries = 1;
+}
+
+message WorkspaceEntry {
+  string pipeline = 1;
+  string job = 2;
+  string path = 3;
+  int64 last_used_at_ms = 4;
+}
+
+// 缓存列表响应（ADR-0012）
+message CacheList {
+  repeated CacheEntry entries = 1;
+}
+
+message CacheEntry {
+  string key = 1;
+  string pipeline = 2;
+  int64 size_bytes = 3;
+  int64 last_used_at_ms = 4;
+}
+
+// 升级状态（ADR-0017）
+// 升级阶段（ADR-0017：排空/下载/换入/启动失败退回）。
+enum UpgradePhase {
+  UPGRADE_UNSPECIFIED = 0;
+  UPGRADE_DRAINING = 1;      // 排空：停接新任务、等运行中任务终态
+  UPGRADE_DOWNLOADING = 2;
+  UPGRADE_SWAPPING = 3;      // 原子换入 + spawn
+  UPGRADE_RESTARTING = 4;
+  UPGRADE_FALLBACK = 5;      // 连续 3 次启动失败退回 .old
+}
+
+message UpgradeStatus {
+  UpgradePhase phase = 1;
+  string error = 2;
+}

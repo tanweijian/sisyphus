@@ -1,0 +1,62 @@
+// Agent/Server 共享通道契约（ADR-0007）。
+// 消息定义按流向分别见 a2s.proto 与 s2a.proto。
+// 仅加字段、unknown field 忽略，N-1 兼容窗口。
+
+syntax = "proto3";
+
+package sisyphus.v1;
+
+import "a2s.proto";
+import "s2a.proto";
+
+// ============================================================
+// 基础语义
+// ============================================================
+
+// 语义版本号（ADR-0010/0017：Server/Agent 同版本成对发布，N-1 兼容窗口）。
+message Version {
+  uint32 major = 1;
+  uint32 minor = 2;
+  uint32 patch = 3;
+}
+
+// 双向流中的上行/下行消息，每帧一个变体。
+message ChannelMessage {
+  oneof kind {
+    // --- 下行（Server -> Agent）---
+    JobSpec job_spec = 1;        // 任务下发（ADR-0008）
+    CancelBuild cancel = 2;      // 取消指令（build 级，ADR-0008）
+    UpgradeCommand upgrade = 3;  // 升级指令（ADR-0017）
+    WorkspaceCommand workspace_cmd = 4;  // 工作区列表/清理指令（ADR-0011）
+    CacheCommand cache_cmd = 5;  // 缓存列表/删除指令（ADR-0012）
+    LogSubscribe log_subscribe = 6;  // 按需订阅 Agent 本地日志（ADR-0027）
+    LogUnsubscribe log_unsubscribe = 7;  // 最后一名观看者离开时退订
+
+    // --- 上行（Agent -> Server）---
+    Handshake handshake = 10;         // Agent 首帧发送，Server 回发（ADR-0017）
+    Heartbeat heartbeat = 11;         // 心跳（ADR-0007/0019）
+    JobAck job_ack = 12;              // 任务回执（ADR-0008）
+    JobStatus job_status = 13;        // 状态上报（ADR-0008）
+    LogBatch log_batch = 14;          // 日志流（ADR-0013）
+    JobReported job_reported = 15;    // 在途任务上报（ADR-0008/0011）
+    UpgradeStatus upgrade_status = 16; // 升级状态上报（ADR-0017）
+    WorkspaceList workspace_list = 17; // 工作区列表响应（ADR-0011）
+    CacheList cache_list = 18;         // 缓存列表响应（ADR-0012）
+  }
+}
+
+// 双方共用的握手消息：Agent 首帧发送，Server 回发版本。
+message Handshake {
+  Version agent_version = 1;
+  string agent_name = 2;   // 主机名，仅标识
+}
+
+// ============================================================
+// 服务定义
+// ============================================================
+
+// Agent 主动外连的双向流（ADR-0007）：任务控制、心跳、日志、状态、
+// 取消全走此通道多路复用。产物上传走独立 HTTP 端点（不进本通道）。
+service AgentChannel {
+  rpc Connect(stream ChannelMessage) returns (stream ChannelMessage);
+}
