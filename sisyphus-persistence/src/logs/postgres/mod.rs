@@ -8,29 +8,6 @@ pub mod log_archives;
 
 use crate::logs::{self, LogChunk, LogLocation, LogStore};
 use sisyphus_storage::database::{StoreError, now_ms};
-use sisyphus_storage::postgres::PgStore;
-use std::path::Path;
-
-/// Construct PostgreSQL log repositories on the installation's connection pool.
-pub trait PostgresLogs {
-    /// Live and legacy compressed chunks.
-    fn log_chunks(&self) -> ChunkRepository;
-    /// Terminal archive metadata and bodies.
-    fn log_archives(&self, data_dir: &Path) -> log_archives::LocalLogArchiveStore;
-}
-
-impl PostgresLogs for PgStore {
-    fn log_chunks(&self) -> ChunkRepository {
-        ChunkRepository::new(self.pool_for_maintenance().clone())
-    }
-
-    fn log_archives(&self, data_dir: &Path) -> log_archives::LocalLogArchiveStore {
-        log_archives::LocalLogArchiveStore::new(
-            self.pool_for_maintenance().clone(),
-            data_dir.join("log-archives"),
-        )
-    }
-}
 
 /// PostgreSQL log chunks, optionally reading published archives.
 #[derive(Debug, Clone)]

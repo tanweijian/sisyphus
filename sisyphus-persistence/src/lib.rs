@@ -239,6 +239,22 @@ impl PostgresPersistence {
         execution::PostgresExecutionStore::new(store.pool_for_maintenance().clone())
     }
 
+    /// Assemble migrated live log chunks from the transitional handle.
+    pub fn log_chunks_from_legacy_store(store: &PgStore) -> logs::postgres::ChunkRepository {
+        logs::postgres::ChunkRepository::new(store.pool_for_maintenance().clone())
+    }
+
+    /// Assemble terminal log archives from the transitional handle.
+    pub fn log_archives_from_legacy_store(
+        store: &PgStore,
+        data_dir: &Path,
+    ) -> logs::postgres::log_archives::LocalLogArchiveStore {
+        logs::postgres::log_archives::LocalLogArchiveStore::new(
+            store.pool_for_maintenance().clone(),
+            data_dir.join("log-archives"),
+        )
+    }
+
     /// Assemble trigger repositories from the transitional PostgreSQL store.
     pub fn triggers_from_legacy_store(store: &PgStore) -> triggers::PostgresTriggerRepo {
         triggers::PostgresTriggerRepo::new(store.pool_for_maintenance().clone())

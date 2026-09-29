@@ -58,7 +58,8 @@ impl SqliteAdapter {
         &self,
         agents: snapshot::AgentStats,
     ) -> Result<Snapshot, StoreError> {
-        snapshot::compute(&self.pool, agents).await
+        let log_bytes = crate::logs::chunks::legacy_chunk_bytes(&self.pool).await?;
+        snapshot::compute(&self.pool, agents, log_bytes).await
     }
 
     pub(crate) async fn recent_builds(

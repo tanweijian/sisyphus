@@ -1,4 +1,4 @@
-//! 日志事件与编解码由 sisyphus-storage 持有。
+//! 日志事件与编解码由 sisyphus-persistence 持有。
 
 pub use sisyphus_persistence::logs::*;
 

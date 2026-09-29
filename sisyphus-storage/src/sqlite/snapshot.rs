@@ -5,9 +5,7 @@
 //! - **只展示当前值**（stat 卡，普通轮询），不做内存时序与历史曲线；
 //! - **事实型警示态**（零阈值配置）：存在无匹配 Agent 的任务 / 有 Agent
 //!   离线 / 存在排空·不兼容 Agent——全部由 DB 行推导，不猜阈值；
-//! - 数据全从 SQLite 聚合（真相源），不遍历磁盘（产物字节 = `SUM(size)`
-//!   元数据；日志字节 = `SUM(LENGTH(data))` 压缩体——与保留清理的
-//!   per-build 语义同源）。
+//! - 数据从 SQLite 聚合（真相源），不遍历磁盘；日志字节由业务日志仓储提供。
 //!
 //! 队列深度按等待原因分类（ADR-0019「含无匹配 Agent/缺标签原因分类」）：
 //! 依据 `jobs.waiting_detail` 的文案前缀归类——文案由调度器的
@@ -126,13 +124,16 @@ impl RecentBuild {
 
 /// 聚合全部当前值（DB 真相源）。任意聚合失败即整体失败（快照端点 500——
 /// 概览是低负载轮询面，不做部分成功；DB 故障时 UI 已有 loadError 降级面）。
-pub async fn compute(pool: &SqlitePool, agents: AgentStats) -> Result<Snapshot, StoreError> {
+pub async fn compute(
+    pool: &SqlitePool,
+    agents: AgentStats,
+    log_bytes: u64,
+) -> Result<Snapshot, StoreError> {
     let queue = queue_by_reason(pool).await?;
     let slots_used = slot_stats(pool).await?;
     let builds_terminal = terminal_counts(pool).await?;
     let builds_today = terminal_counts_today(pool).await?;
     let artifact_bytes = scalar_sum(pool, "SELECT COALESCE(SUM(size), 0) FROM artifacts").await?;
-    let log_bytes = scalar_sum(pool, "SELECT COALESCE(SUM(LENGTH(data)), 0) FROM logs").await?;
 
     // 无匹配 agent（no_online_agent / missing_labels）才是「构建无法下发」；
     // no_slot 是「有匹配 agent 但无空槽」——调度仍会推进，不该点亮警示

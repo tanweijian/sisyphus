@@ -6,7 +6,7 @@ use sisyphus_persistence::{
     agents::postgres::AgentRepo,
     logs::{
         self, LogStore,
-        postgres::{ChunkRepository, PostgresLogs, log_archives::LocalLogArchiveStore},
+        postgres::{ChunkRepository, log_archives::LocalLogArchiveStore},
     },
     postgres::ExecutionStore,
 };
@@ -282,8 +282,11 @@ impl AgentChannel for PgAgentChannel {
             let _ = self.sessions.send(agent.id, cancel_message(&job)).await;
         }
         let sessions = self.sessions.clone();
-        let logs = store.log_chunks();
-        let archives = store.log_archives(&self.runtime.config.data_dir);
+        let logs = sisyphus_persistence::PostgresPersistence::log_chunks_from_legacy_store(&store);
+        let archives = sisyphus_persistence::PostgresPersistence::log_archives_from_legacy_store(
+            &store,
+            &self.runtime.config.data_dir,
+        );
         let engine = PgEngine::new(store, self.runtime.config.master_key_path.clone());
         tokio::spawn(async move {
             session_loop(

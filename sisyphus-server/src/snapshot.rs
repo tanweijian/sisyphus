@@ -34,7 +34,10 @@ mod tests {
     async fn snapshot(pool: &SqlitePool) -> Snapshot {
         let agents = crate::store::agents::AgentRepo::new(pool.clone());
         let stats = agents.snapshot_stats().await.expect("Agent 统计");
-        compute(pool, stats).await.expect("快照")
+        sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool.clone())
+            .snapshot(stats)
+            .await
+            .expect("快照")
     }
 
     #[test]

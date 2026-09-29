@@ -13,10 +13,8 @@ use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::json;
 use sisyphus_model::role::Permission;
-use sisyphus_persistence::logs::{
-    self, LogStore,
-    postgres::{PostgresLogs, log_archives::ArchiveIndex},
-};
+use sisyphus_persistence::PostgresPersistence;
+use sisyphus_persistence::logs::{self, LogStore, postgres::log_archives::ArchiveIndex};
 use sisyphus_persistence::postgres_objects::PostgresObjects;
 use tokio::io::AsyncWriteExt;
 
@@ -67,9 +65,9 @@ async fn grant_archive(
     Json(request): Json<GrantRequest>,
 ) -> Result<Response, ApiError> {
     let store = own_archive(&runtime, &headers, job_id, attempt).await?;
-    let archives = store
-        .log_archives(&runtime.config.data_dir)
-        .with_s3(runtime.s3.clone());
+    let archives =
+        PostgresPersistence::log_archives_from_legacy_store(&store, &runtime.config.data_dir)
+            .with_s3(runtime.s3.clone());
     if archives
         .status(job_id, attempt)
         .await?
@@ -109,8 +107,7 @@ async fn complete_archive(
 ) -> Result<Response, ApiError> {
     let store = own_archive(&runtime, &headers, job_id, attempt).await?;
     let limits = runtime.config.artifact_transfer_limits;
-    store
-        .log_archives(&runtime.config.data_dir)
+    PostgresPersistence::log_archives_from_legacy_store(&store, &runtime.config.data_dir)
         .with_s3(runtime.s3.clone())
         .publish_s3(
             job_id,
@@ -134,7 +131,8 @@ async fn upload_archive(
         return Err(ApiError::conflict("当前日志归档后端为 S3"));
     }
     let store = own_archive(&runtime, request.headers(), job_id, attempt).await?;
-    let archives = store.log_archives(&runtime.config.data_dir);
+    let archives =
+        PostgresPersistence::log_archives_from_legacy_store(&store, &runtime.config.data_dir);
     let index_raw = request
         .headers()
         .get("x-sisyphus-archive-index")
@@ -189,8 +187,7 @@ async fn backlog(
     }
     let store = store(&runtime).await?;
     Ok(Json(
-        store
-            .log_archives(&runtime.config.data_dir)
+        PostgresPersistence::log_archives_from_legacy_store(&store, &runtime.config.data_dir)
             .backlog(query.agent.as_deref(), query.offset.unwrap_or(0))
             .await?,
     )
@@ -215,7 +212,8 @@ async fn mark_lost(
         return Err(ApiError::validation("必须填写丢失原因", vec![]));
     }
     let store = store(&runtime).await?;
-    let archives = store.log_archives(&runtime.config.data_dir);
+    let archives =
+        PostgresPersistence::log_archives_from_legacy_store(&store, &runtime.config.data_dir);
     sisyphus_persistence::PostgresPersistence::mark_log_archive_lost(
         &store,
         job_id,
@@ -268,8 +266,7 @@ async fn status(
     )
     .await?;
     Ok(Json(
-        store
-            .log_archives(&runtime.config.data_dir)
+        PostgresPersistence::log_archives_from_legacy_store(&store, &runtime.config.data_dir)
             .status(job.id, attempt)
             .await?,
     )
@@ -285,9 +282,9 @@ async fn download(
         &runtime, &headers, &project, &pipeline, number, &name, attempt,
     )
     .await?;
-    let archives = store
-        .log_archives(&runtime.config.data_dir)
-        .with_s3(runtime.s3.clone());
+    let archives =
+        PostgresPersistence::log_archives_from_legacy_store(&store, &runtime.config.data_dir)
+            .with_s3(runtime.s3.clone());
     if let Some(status) = archives.status(job.id, attempt).await?
         && status.state == "lost"
     {
@@ -309,7 +306,10 @@ async fn download(
     }
     let loc = logs::location(job.build_id, job.id, attempt);
     let mut events = Vec::new();
-    for chunk in store.log_chunks().read_from(loc, 0).await? {
+    for chunk in PostgresPersistence::log_chunks_from_legacy_store(&store)
+        .read_from(loc, 0)
+        .await?
+    {
         if let Ok(mut decoded) = logs::decode_chunk(&chunk) {
             events.append(&mut decoded);
         }
@@ -372,7 +372,8 @@ async fn stream(
             .parse::<u64>()
             .map_err(|_| ApiError::validation("from 非法", vec![]))?,
     };
-    let archive = store.log_archives(&runtime.config.data_dir);
+    let archive =
+        PostgresPersistence::log_archives_from_legacy_store(&store, &runtime.config.data_dir);
     if let Some(status) = archive.status(job.id, attempt).await?
         && status.state == "lost"
     {
@@ -422,10 +423,9 @@ async fn stream(
             if tail.finished {
                 return None;
             }
-            let archives = tail
-                .store
-                .log_archives(&tail.data_dir)
-                .with_s3(tail.s3.clone());
+            let archives =
+                PostgresPersistence::log_archives_from_legacy_store(&tail.store, &tail.data_dir)
+                    .with_s3(tail.s3.clone());
             if let Ok(Some(status)) = archives.status(tail.loc.job_id, tail.loc.attempt).await
                 && status.state == "lost"
             {
@@ -434,9 +434,7 @@ async fn stream(
                     .json_data(json!({"type":"log_unavailable","reason":status.lost_reason.unwrap_or_else(|| "permanently_lost".into())})).unwrap();
                 return Some((Ok(event), tail));
             }
-            let chunks = tail
-                .store
-                .log_chunks()
+            let chunks = PostgresPersistence::log_chunks_from_legacy_store(&tail.store)
                 .with_archive(archives)
                 .read_from(tail.loc, tail.cursor)
                 .await;

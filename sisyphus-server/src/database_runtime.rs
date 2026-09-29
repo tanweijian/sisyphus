@@ -1028,7 +1028,6 @@ async fn logout(State(runtime): State<Runtime>, headers: HeaderMap) -> Result<Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sisyphus_persistence::logs::postgres::PostgresLogs;
     use sisyphus_persistence::postgres::BusinessManagement;
 
     fn sample_pipeline() -> sisyphus_model::pipeline::Pipeline {
@@ -2116,13 +2115,16 @@ mod tests {
             text: "postgres log\n".into(),
         }];
         let chunk = sisyphus_persistence::logs::encode_chunk(&events);
-        store
-            .log_chunks()
+        PostgresPersistence::log_chunks_from_legacy_store(&store)
             .append(loc, vec![chunk.clone(), chunk])
             .await
             .unwrap();
         assert_eq!(
-            store.log_chunks().read_from(loc, 0).await.unwrap().len(),
+            PostgresPersistence::log_chunks_from_legacy_store(&store)
+                .read_from(loc, 0)
+                .await
+                .unwrap()
+                .len(),
             1,
             "replay is idempotent"
         );
@@ -2178,7 +2180,8 @@ mod tests {
                 .status(),
             StatusCode::OK
         );
-        let archives = store.log_archives(&runtime.config.data_dir);
+        let archives =
+            PostgresPersistence::log_archives_from_legacy_store(&store, &runtime.config.data_dir);
         assert_eq!(archives.load_index(job_id, 1).await.unwrap(), Some(index));
         assert_eq!(
             archives.status(job_id, 1).await.unwrap().unwrap().state,
@@ -2213,8 +2216,7 @@ mod tests {
         assert_eq!(cleanup.artifact_meta_deleted, 1);
         assert_eq!(cleanup.logs_deleted, 1);
         assert_eq!(
-            store
-                .log_archives(&runtime.config.data_dir)
+            PostgresPersistence::log_archives_from_legacy_store(&store, &runtime.config.data_dir)
                 .status(job_id, 1)
                 .await
                 .unwrap()

@@ -25,6 +25,14 @@ use crate::logs;
 /// 读路径独立连接数（并发的 SSE 尾随/下载读者互不排队即可）。
 const READ_POOL_MAX: u32 = 2;
 
+/// Legacy SQLite chunks still contribute to the current log disk metric.
+pub(crate) async fn legacy_chunk_bytes(pool: &SqlitePool) -> Result<u64, StoreError> {
+    let bytes: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(LENGTH(data)), 0) FROM logs")
+        .fetch_one(pool)
+        .await?;
+    Ok(bytes.max(0) as u64)
+}
+
 /// SQLite 日志存储（`LogStore` 的生产实现）。
 #[derive(Debug, Clone)]
 pub struct BuildLogStore {
