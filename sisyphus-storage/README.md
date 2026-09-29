@@ -15,3 +15,5 @@ Server 的存储基础设施 crate。数据库连接、迁移运行能力与业�
 业务迁移 SQL 位于 `../sisyphus-persistence/src/{sqlite,postgres}/migrations/`，保持原有版本、内容和校验和。Server 在 `store`、`storage`、`logs` 下暂提供旧路径兼容导出，并直接拥有 `auth`、`secrets` 安全原语。运行 `cargo test -p sisyphus-storage` 检查基础设施和过渡仓储，运行 `cargo test -p sisyphus-persistence` 检查新组合入口。
 
 对象适配器解释相对 key 和字节流：`put/get/head/list/delete` 在 Local 与 S3 上使用同一接口，缺失对象、非法 key、拒绝访问和后端故障有独立错误。产物的 key 生成、预期摘要、元数据和 ready/pending 状态仍由产物层维护；Local 适配器可在发布前核验调用方提供的大小与摘要。历史本地 `artifacts/<build_id>/<name>` 布局与 S3 key 不变。Local 在对象根目录的专用暂存目录写入，再原子发布；后续写入会清理超过 7 天的中断暂存文件。S3 在流式写入时使用有界 multipart 分片。只有 S3 实现 `MultipartObjectStore` 和 `PresignedObjectStore`。
+
+升级包名称、目标、元数据与正文协调已迁入 persistence（#185）；storage 的专用升级包文件实现已删除。升级包正文与其它对象共用 `ObjectStore` 和 Local/S3 适配器，基础设施不解释升级包业务语义。

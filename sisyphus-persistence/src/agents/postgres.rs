@@ -1,10 +1,8 @@
 //! PostgreSQL Agent registration, heartbeat, dispatch eligibility, and upgrade metadata.
 
+use super::upgrade_packages::UpgradePackageMeta;
 use sisyphus_storage::{
-    agents::{
-        registry::{AgentRow, AgentVersion, NewAgent, PendingUpgrade},
-        upgrade_packages::UpgradePackageMeta,
-    },
+    agents::registry::{AgentRow, AgentVersion, NewAgent, PendingUpgrade},
     database::{StoreError, now_ms},
     logs::agent_log_buffers::LogBufferReport,
     postgres::PgStore,
@@ -419,7 +417,7 @@ impl AgentRepo {
 }
 
 fn upgrade_package(row: PgRow) -> Result<UpgradePackageMeta, StoreError> {
-    use sisyphus_storage::agents::upgrade_packages::{TargetArch, TargetOs};
+    use super::upgrade_packages::{TargetArch, TargetOs};
     let version_json: String = row.try_get("version")?;
     Ok(UpgradePackageMeta {
         package_name: row.try_get("package_name")?,

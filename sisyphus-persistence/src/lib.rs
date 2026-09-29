@@ -46,15 +46,14 @@ pub mod security;
 pub mod agents {
     pub mod postgres;
     pub mod sqlite;
+    mod upgrade_package_models;
     pub mod upgrade_packages;
     pub use sisyphus_storage::agents::registry::{
         AgentDiskUsage, AgentRow, AgentVersion, NewAgent, PendingUpgrade, VolumeUsage,
     };
-    pub use sisyphus_storage::agents::upgrade_packages::{
-        TargetArch, TargetOs, UpgradePackageMeta,
-    };
     pub use sqlite::AgentRepo;
     pub use upgrade_packages::UpgradePackageRepo;
+    pub use upgrade_packages::{TargetArch, TargetOs, UpgradePackageMeta};
 }
 
 /// SQLite 业务迁移集合；迁移文件沿用已发布的版本与内容。
@@ -173,6 +172,14 @@ impl SqlitePersistence {
         agents::UpgradePackageRepo::new(self.stores.sqlite_pool_compat().clone())
     }
 
+    /// Coordinate upgrade metadata with the object adapter supplied by Server.
+    pub fn upgrade_package_store<S: sisyphus_storage::object_store::ObjectStore>(
+        &self,
+        objects: S,
+    ) -> agents::upgrade_packages::UpgradePackageStore<S> {
+        agents::upgrade_packages::UpgradePackageStore::sqlite(self.upgrade_packages(), objects)
+    }
+
     /// Build repository used by Engine, Scheduler and API execution paths.
     pub fn builds(&self) -> sqlite::execution::builds::BuildRepo {
         self.builds.clone()
@@ -277,6 +284,14 @@ impl PostgresPersistence {
     /// Agent registration and upgrade metadata for this installation.
     pub fn agents(&self) -> agents::postgres::AgentRepo {
         agents::postgres::AgentRepo::from_store(&self.store)
+    }
+
+    /// Coordinate upgrade metadata with the object adapter supplied by Server.
+    pub fn upgrade_package_store<S: sisyphus_storage::object_store::ObjectStore>(
+        &self,
+        objects: S,
+    ) -> agents::upgrade_packages::UpgradePackageStore<S> {
+        agents::upgrade_packages::UpgradePackageStore::postgres(self.agents(), objects)
     }
 
     /// PostgreSQL build/job repository with dialect-specific SQL and locking.

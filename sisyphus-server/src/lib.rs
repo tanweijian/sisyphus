@@ -36,6 +36,10 @@ pub mod storage {
 /// 仓储接口的兼容导出；实现位于 `sisyphus-storage`。
 pub mod store {
     pub use sisyphus_persistence::agents::UpgradePackageRepo;
+    pub use sisyphus_persistence::agents::upgrade_packages::{
+        PACKAGE_NAME_MAX, UpgradePackageMeta, UpgradePackageStore, validate_package_name,
+    };
+    pub use sisyphus_persistence::agents::{AgentVersion, PendingUpgrade};
     pub use sisyphus_persistence::artifacts::{
         ARTIFACT_NAME_MAX, ArtifactBackend, ArtifactMeta, ArtifactMetaRepo, ArtifactMetadataRepo,
         ArtifactState, ArtifactStore, ByteStream, LocalDiskArtifactStore, validate_artifact_name,
@@ -48,10 +52,6 @@ pub mod store {
     pub use sisyphus_persistence::object_store::s3_identity::{S3BackendIdentity, S3IdentityRepo};
     pub use sisyphus_persistence::projects::scm_credentials::ScmCredentialRepo;
     pub use sisyphus_persistence::smtp_config::{SmtpConfigRepo, SmtpTls};
-    pub use sisyphus_storage::agents::{
-        AgentVersion, LocalDiskUpgradePackageStore, PACKAGE_NAME_MAX, PendingUpgrade,
-        UpgradePackageBytes, UpgradePackageMeta, validate_package_name,
-    };
     pub use sisyphus_storage::database::{StoreError, now_ms};
     pub use sisyphus_storage::logs::{
         ArchiveIndex, ArchiveStatus, BuildLogStore, LocalLogArchiveStore, LogChunk, LogLocation,

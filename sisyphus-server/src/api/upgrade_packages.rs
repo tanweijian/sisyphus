@@ -31,6 +31,7 @@ use crate::store::agents::AgentVersion;
 use crate::store::audit::AuditEvent;
 use crate::store::now_ms;
 use crate::store::upgrade_packages::{TargetArch, TargetOs, validate_package_name};
+use sisyphus_persistence::agents::upgrade_packages::NewUpgradePackage;
 
 /// 升级包视图（与 [`crate::store::upgrade_packages::UpgradePackageMeta`] 同构）。
 #[derive(Debug, Serialize, ToSchema, PartialEq, Eq)]
@@ -99,30 +100,24 @@ pub async fn upload(
         )));
     }
 
-    // 流式落盘（.part + 原子 rename + 边写边算 sha256）——与产物上传同模式。
+    // Persistence coordinates body publication and metadata using the object API.
     let stream = body
         .into_data_stream()
         .map(|r| r.map(|b| b.to_vec()).map_err(std::io::Error::other))
         .boxed();
-    let bytes = state
+    let meta = state
         .upgrade_packages
-        .store(&package_name, stream)
+        .upload(
+            NewUpgradePackage {
+                package_name,
+                version,
+                target_os,
+                target_arch,
+            },
+            stream,
+        )
         .await
-        .map_err(|e| ApiError::internal("升级包落盘", &e))?;
-    let meta = crate::store::upgrade_packages::UpgradePackageMeta {
-        package_name: package_name.clone(),
-        version,
-        target_os,
-        target_arch,
-        size: bytes.size,
-        sha256: bytes.sha256,
-        created_at: now_ms(),
-    };
-    state
-        .upgrade_package_meta
-        .record(&meta)
-        .await
-        .map_err(|e| ApiError::internal("升级包元数据落库", &e))?;
+        .map_err(|e| ApiError::internal("升级包保存", &e))?;
 
     state
         .audit
@@ -160,7 +155,7 @@ pub async fn list(
     State(state): State<AppState>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
 ) -> Result<Json<Vec<UpgradePackageResponse>>, ApiError> {
-    let rows = state.upgrade_package_meta.list().await?;
+    let rows = state.upgrade_packages.list().await?;
     Ok(Json(rows.into_iter().map(to_response).collect()))
 }
 
@@ -182,14 +177,12 @@ pub async fn delete(
     RequireGlobalAdmin(auth): RequireGlobalAdmin,
     Path(package_name): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let deleted = state.upgrade_package_meta.delete(&package_name).await?;
+    let deleted = state.upgrade_packages.delete(&package_name).await?;
     if !deleted {
         return Err(ApiError::resource_not_found(format!(
             "升级包 {package_name} 不存在"
         )));
     }
-    // 字节文件幂等删除（元数据已删即视为成功，残留字节无害）。
-    let _ = state.upgrade_packages.delete(&package_name).await;
     state
         .audit
         .insert(
@@ -228,16 +221,7 @@ pub async fn download(
     Extension(_agent): Extension<AgentAuth>,
     Path(package_name): Path<String>,
 ) -> Result<Response, ApiError> {
-    let meta = state
-        .upgrade_package_meta
-        .find(&package_name)
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found(format!("升级包 {package_name} 不存在")))?;
-    let stream = state
-        .upgrade_packages
-        .open(&package_name)
-        .await
-        .map_err(|e| ApiError::internal("升级包读取", &e))?;
+    let (meta, stream) = state.upgrade_packages.open(&package_name).await?;
     let body = Body::from_stream(stream.map(|r| r.map(axum::body::Bytes::from)));
     let mut headers = HeaderMap::new();
     headers.insert(

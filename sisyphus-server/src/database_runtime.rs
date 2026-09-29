@@ -2230,12 +2230,12 @@ mod tests {
                 .is_empty()
         );
 
-        let meta = sisyphus_storage::agents::UpgradePackageMeta {
+        let meta = sisyphus_persistence::agents::UpgradePackageMeta {
             package_name: "sisyphus-agent-test-linux-x86_64".into(),
             version: sisyphus_persistence::agents::postgres::AgentRepo::from_store(&store)
                 .server_version(),
-            target_os: sisyphus_storage::agents::upgrade_packages::TargetOs::Linux,
-            target_arch: sisyphus_storage::agents::upgrade_packages::TargetArch::X86_64,
+            target_os: sisyphus_persistence::agents::upgrade_packages::TargetOs::Linux,
+            target_arch: sisyphus_persistence::agents::upgrade_packages::TargetArch::X86_64,
             size: 12,
             sha256: "a".repeat(64),
             created_at: now_ms(),

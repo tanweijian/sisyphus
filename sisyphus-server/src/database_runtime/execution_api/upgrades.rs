@@ -7,13 +7,12 @@ use axum::{
     routing::{delete, get, post},
 };
 use futures::StreamExt;
-use sisyphus_proto::agent::{ChannelMessage, channel_message::Kind};
-use sisyphus_storage::{
-    agents::{
-        LocalDiskUpgradePackageStore, PendingUpgrade, UpgradePackageMeta, validate_package_name,
-    },
-    security::audit::AuditEvent,
+use sisyphus_persistence::agents::{
+    PendingUpgrade, UpgradePackageMeta,
+    upgrade_packages::{NewUpgradePackage, UpgradePackageStore, validate_package_name},
 };
+use sisyphus_proto::agent::{ChannelMessage, channel_message::Kind};
+use sisyphus_storage::{object_store::LocalObjectStore, security::audit::AuditEvent};
 
 use super::{Runtime, admin, context, response, write_allowed};
 use crate::{
@@ -40,12 +39,18 @@ pub(super) fn router() -> Router<Runtime> {
         .route("/agents/{name}/upgrade", post(upgrade_one))
 }
 
-fn files(runtime: &Runtime) -> LocalDiskUpgradePackageStore {
-    LocalDiskUpgradePackageStore::new(
-        runtime
-            .config
-            .data_dir
-            .join(crate::config::UPGRADE_PACKAGES_DIR),
+fn packages(
+    runtime: &Runtime,
+    agents: sisyphus_persistence::agents::postgres::AgentRepo,
+) -> UpgradePackageStore {
+    UpgradePackageStore::postgres(
+        agents,
+        LocalObjectStore::new(
+            runtime
+                .config
+                .data_dir
+                .join(crate::config::UPGRADE_PACKAGES_DIR),
+        ),
     )
 }
 
@@ -72,20 +77,18 @@ async fn upload(
                 .map_err(std::io::Error::other)
         })
         .boxed();
-    let bytes = files(&runtime)
-        .store(&name, stream)
+    let meta = packages(&runtime, execution)
+        .upload(
+            NewUpgradePackage {
+                package_name: name,
+                version,
+                target_os,
+                target_arch,
+            },
+            stream,
+        )
         .await
-        .map_err(|error| ApiError::internal("升级包落盘", &error))?;
-    let meta = UpgradePackageMeta {
-        package_name: name,
-        version,
-        target_os,
-        target_arch,
-        size: bytes.size,
-        sha256: bytes.sha256,
-        created_at: now_ms(),
-    };
-    execution.record_upgrade_package(&meta).await?;
+        .map_err(|error| ApiError::internal("升级包保存", &error))?;
     runtime
         .audit(
             now_ms(),
@@ -105,8 +108,8 @@ async fn list(
     let (user, execution) = context(&runtime, &headers).await?;
     admin(&user)?;
     Ok(Json(
-        execution
-            .upgrade_packages()
+        packages(&runtime, execution)
+            .list()
             .await?
             .into_iter()
             .map(to_response)
@@ -122,12 +125,11 @@ async fn remove(
     let (user, execution) = context(&runtime, &headers).await?;
     admin(&user)?;
     write_allowed(&headers)?;
-    if !execution.delete_upgrade_package(&name).await? {
+    if !packages(&runtime, execution).delete(&name).await? {
         return Err(ApiError::resource_not_found(format!(
             "升级包 {name} 不存在"
         )));
     }
-    let _ = files(&runtime).delete(&name).await;
     runtime
         .audit(
             now_ms(),
@@ -166,14 +168,7 @@ async fn download(
         .agent_by_token(&token_hash(bearer))
         .await?
         .ok_or_else(ApiError::unauthorized)?;
-    let meta = execution
-        .upgrade_package(&name)
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found(format!("升级包 {name} 不存在")))?;
-    let stream = files(&runtime)
-        .open(&name)
-        .await
-        .map_err(|error| ApiError::internal("升级包读取", &error))?;
+    let (meta, stream) = packages(&runtime, execution).open(&name).await?;
     let body = Body::from_stream(stream.map(|result| result.map(Bytes::from)));
     let mut response_headers = HeaderMap::new();
     response_headers.insert(

@@ -96,7 +96,7 @@ jobs:
             -c "CREATE ROLE sisyphus_app LOGIN PASSWORD 'test-app' NOSUPERUSER;"
           psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
             -c "CREATE ROLE sisyphus_readonly LOGIN PASSWORD 'test-readonly' NOSUPERUSER;"
-          for suffix in infra contract persistence management setup exec retry upgrade lock artifact; do
+          for suffix in infra contract persistence management setup exec retry upgrade lock artifact packages; do
             psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
               -c "CREATE DATABASE sisyphus_${suffix}_${PG_VERSION} OWNER sisyphus_app;"
           done
@@ -196,6 +196,16 @@ jobs:
           SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
           SISYPHUS_TEST_POSTGRES_TLS: disable
         run: cargo test -p sisyphus-persistence --test artifact_contract postgres_prior_artifact_schema_and_keys_survive_publication -- --ignored
+
+      - name: Upgrade package object contract (PostgreSQL)
+        env:
+          SISYPHUS_TEST_POSTGRES_HOST: 127.0.0.1
+          SISYPHUS_TEST_POSTGRES_PORT: 5432
+          SISYPHUS_TEST_POSTGRES_DATABASE: sisyphus_packages_${{ matrix.postgres }}
+          SISYPHUS_TEST_POSTGRES_USERNAME: sisyphus_app
+          SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
+          SISYPHUS_TEST_POSTGRES_TLS: disable
+        run: cargo test -p sisyphus-persistence --test upgrade_objects postgres_replacement_and_deletion_follow_same_object_contract -- --ignored
 
       - name: Two Server processes and PostgreSQL instance lock
         env:

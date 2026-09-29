@@ -632,7 +632,7 @@ pub async fn upgrade_all(
     let req: UpgradeCommandRequest = parse_body(&body)?;
     validate_upgrade_request(&req)?;
     let pkg = state
-        .upgrade_package_meta
+        .upgrade_packages
         .find(&req.package_name)
         .await?
         .ok_or_else(|| {
@@ -715,7 +715,7 @@ pub async fn upgrade_one(
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("Agent {name} 不存在")))?;
     let pkg = state
-        .upgrade_package_meta
+        .upgrade_packages
         .find(&req.package_name)
         .await?
         .ok_or_else(|| {

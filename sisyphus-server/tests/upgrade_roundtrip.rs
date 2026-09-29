@@ -39,15 +39,19 @@ fn download_path(package_name: &str) -> String {
 
 /// 起真实 tonic gRPC 服务（共享 TestApp 的 state.agent_sessions），返回监听地址。
 async fn spawn_grpc(app: &TestApp) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    spawn_grpc_with_scheduler(app, SchedulerHandle::discard()).await
+}
+
+async fn spawn_grpc_with_scheduler(
+    app: &TestApp,
+    scheduler: SchedulerHandle,
+) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
     let addr = listener.local_addr().expect("addr");
     let state = app.state.clone();
     let sessions = app.state.agent_sessions.clone();
-    // 升级往返不驱动调度循环（REST 直接经 agent_sessions 下发；重连补发面
-    // 不在此用例）：丢弃面句柄。
-    let scheduler = SchedulerHandle::discard();
     let handle = tokio::spawn(async move {
         tonic::transport::Server::builder()
             .add_service(grpc::service(state, sessions, scheduler))
@@ -352,6 +356,141 @@ async fn package_download_requires_agent_token_and_returns_sha256_header() {
 // ===========================================================================
 // 完整升级往返（fake Agent + 真实通道 + oneshot REST）
 // ===========================================================================
+
+#[tokio::test]
+async fn legacy_package_survives_restart_and_delivers_offline_upgrade_without_reupload() {
+    use sisyphus_persistence::{
+        SqlitePersistence,
+        agents::{TargetArch, TargetOs, UpgradePackageMeta},
+    };
+    const PKG: &str = "sisyphus-agent-0.1.0-linux-x86_64.tar.gz";
+    const SHA: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
+    let dir = tempfile::tempdir_in(root).expect("legacy data dir");
+
+    // Seed the historical file layout and metadata without the new upload flow.
+    let persistence = SqlitePersistence::open(dir.path())
+        .await
+        .expect("legacy database");
+    persistence
+        .upgrade_packages()
+        .record(&UpgradePackageMeta {
+            package_name: PKG.into(),
+            version: AgentVersion {
+                major: 0,
+                minor: 1,
+                patch: 0,
+            },
+            target_os: TargetOs::Linux,
+            target_arch: TargetArch::X86_64,
+            size: 3,
+            sha256: SHA.into(),
+            created_at: 1_000,
+        })
+        .await
+        .expect("legacy metadata");
+    drop(persistence);
+    let packages_dir = dir.path().join("upgrade-packages");
+    tokio::fs::create_dir_all(&packages_dir)
+        .await
+        .expect("package directory");
+    tokio::fs::write(packages_dir.join(PKG), b"abc")
+        .await
+        .expect("legacy file");
+
+    let app = common::test_app_at(dir.path()).await;
+    let cookie = setup_and_login(&app).await;
+    let token = create_agent(&app, "offline-upgrade").await;
+    let response = req_with_cookie(
+        &app,
+        "POST",
+        "/api/v1/agents/offline-upgrade/upgrade",
+        Some(format!(r#"{{"package_name":"{PKG}"}}"#)),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(response.status(), axum::http::StatusCode::ACCEPTED);
+    drop(app);
+
+    // Reassemble the application before the Agent reconnects.
+    let app = common::test_app_at(dir.path()).await;
+    let response =
+        req_with_cookie(&app, "GET", "/api/v1/upgrade-packages", None, Some(&cookie)).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let listed = body_json(response).await;
+    assert_eq!(listed.as_array().expect("package list").len(), 1);
+    assert_eq!(listed[0]["package_name"], PKG);
+    assert_eq!(listed[0]["sha256"], SHA);
+
+    let dispatcher =
+        std::sync::Arc::new(grpc::GrpcDispatcher::new(app.state.agent_sessions.clone()));
+    let scheduler = sisyphus_server::sched::Scheduler::new(
+        app.state.engine.clone(),
+        &app.state.stores,
+        dispatcher,
+        10,
+    );
+    let scheduler_handle = scheduler.handle();
+    let bus = app.state.bus.clone();
+    let scheduler_task = tokio::spawn(async move { scheduler.run(bus).await });
+    let (addr, handle) = spawn_grpc_with_scheduler(&app, scheduler_handle).await;
+    let (mut stream, tx) = connect(addr, &token, v(0, 0, 0)).await;
+    recv_handshake(&mut stream).await;
+    tx.send(ChannelMessage {
+        kind: Some(Kind::JobReported(sisyphus_proto::agent::JobReported {
+            job_ids: Vec::new(),
+        })),
+    })
+    .await
+    .expect("reconnect inventory");
+    let message = recv_cmd(&mut stream)
+        .await
+        .expect("offline upgrade redelivered");
+    let Some(Kind::Upgrade(command)) = message.kind else {
+        panic!("upgrade command expected")
+    };
+    assert_eq!(command.package_name, PKG);
+    assert_eq!(command.sha256, SHA);
+    assert_eq!(command.download_url, download_path(PKG));
+
+    let response = custom_req(
+        &app,
+        "GET",
+        &command.download_url,
+        None,
+        None,
+        &[("authorization", format!("Bearer {token}"))],
+        common::DEFAULT_PEER,
+    )
+    .await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    assert_eq!(response.headers()["content-length"], "3");
+    assert_eq!(response.headers()["x-sisyphus-sha256"], SHA);
+    assert_eq!(body_text(response).await, "abc");
+
+    let response = req_with_cookie(
+        &app,
+        "DELETE",
+        &format!("/api/v1/upgrade-packages/{PKG}"),
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(response.status(), axum::http::StatusCode::NO_CONTENT);
+    let response = custom_req(
+        &app,
+        "GET",
+        &download_path(PKG),
+        None,
+        None,
+        &[("authorization", format!("Bearer {token}"))],
+        common::DEFAULT_PEER,
+    )
+    .await;
+    assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+    handle.abort();
+    scheduler_task.abort();
+}
 
 #[tokio::test]
 async fn full_upgrade_roundtrip_upload_command_drain_download_version_update() {

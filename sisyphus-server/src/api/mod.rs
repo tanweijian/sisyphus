@@ -95,8 +95,9 @@ use crate::store::secrets::SecretRepo;
 use crate::store::sessions::SessionRepo;
 use crate::store::smtp_config::SmtpConfigRepo;
 use crate::store::tokens::PatRepo;
-use crate::store::upgrade_packages::{LocalDiskUpgradePackageStore, UpgradePackageRepo};
 use crate::store::users::UserRepo;
+use sisyphus_persistence::agents::upgrade_packages::UpgradePackageStore;
+use sisyphus_storage::object_store::LocalObjectStore;
 
 /// REST 层共享状态：从同一存储组合根注入业务能力。
 #[derive(Debug, Clone)]
@@ -175,11 +176,9 @@ pub struct AppState {
     pub artifact_meta: ArtifactMetadataRepo,
     /// 产物/项目异步删除任务：持久化 deleting 标记、失败与重试状态。
     pub deletions: crate::store::deletions::DeletionRepo,
-    /// 升级包字节存储（票 #76，ADR-0017）：管理员上传 agent 发行包落盘、
-    /// Agent 下载读取。布局 data/upgrade-packages/<package_name>。
-    pub upgrade_packages: LocalDiskUpgradePackageStore,
-    /// 升级包元数据仓储（票 #76，ADR-0017）：上传完成记行、列表/下载查询。
-    pub upgrade_package_meta: UpgradePackageRepo,
+    /// Persistence-owned upgrade metadata and generic object body workflow.
+    /// Local bodies retain data/upgrade-packages/<package_name> (ADR-0017).
+    pub upgrade_packages: UpgradePackageStore,
     /// Agent 通道会话注册表（票 #76，ADR-0011/0012/0017）：REST「经通道查询」
     /// （工作区/缓存列表）与升级指令下发的共享目的地。与 gRPC 服务同源
     /// （main.rs 经 `state.agent_sessions.clone()` 注入 grpc::service）。
@@ -287,10 +286,9 @@ impl AppState {
             artifacts: LocalDiskArtifactStore::new(data_dir.join(crate::config::ARTIFACTS_DIR)),
             artifact_meta: persistence.artifact_metadata(retention_days),
             deletions: persistence.deletions(),
-            upgrade_packages: LocalDiskUpgradePackageStore::new(
+            upgrade_packages: persistence.upgrade_package_store(LocalObjectStore::new(
                 data_dir.join(crate::config::UPGRADE_PACKAGES_DIR),
-            ),
-            upgrade_package_meta: UpgradePackageRepo::from_bundle(&stores),
+            )),
             agent_sessions: Arc::new(SessionRegistry::new()),
             engine: Engine::from_persistence(&persistence, master_key, bus.clone()),
             bus,

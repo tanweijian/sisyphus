@@ -11,3 +11,5 @@
 `ArtifactPublication` 在写对象前记录 pending，临时对象与最终对象核验成功后提交 ready，然后清理临时对象和 multipart 会话。对象复制成功但 ready 提交失败时，pending 元数据、临时正文与分片完成状态保留，同一 complete 请求可以重试。ready 后清理失败不会撤销发布，幂等 complete 和过期会话扫描会重试清理。数据库与对象存储没有跨系统事务。本地新上传在元数据或正文部分成功后保持 pending，并可重新上传；失败重传恢复此前的发布元数据、上传时间与保留期，原正文仍可下载。
 
 `cargo test -p sisyphus-persistence --test artifact_contract` 验证旧 schema、旧 Local/S3 key、pending/ready、产物集和分片元数据契约。PostgreSQL 用例需要真实数据库的 `SISYPHUS_TEST_POSTGRES_*` 配置并以 `--ignored` 运行，CI 使用独立数据库执行。Server 的 `artifacts_rest`、`s3_artifacts` 测试覆盖 REST 上传/下载、完整性校验和 ready 提交失败后的重试。
+
+Agent 升级包（#185）的名称、目标、元数据和正文协调由 `UpgradePackageStore` 持有，正文只调用 storage 的 `ObjectStore`。Server 提供以 `data/upgrade-packages/` 为根的 Local 适配器，包名仍是对象 key，既有文件无需重传。同名上传覆盖；正文成功后记录大小与摘要，删除保持元数据先删、正文尽力清理的既有行为，不提供跨系统事务。`upgrade_objects` 验证上传中断、覆盖、删除与 SQLite/PostgreSQL 契约；Server 的 `upgrade_roundtrip` 验证旧包读取、重启后的离线指令补发和完整升级闭环。

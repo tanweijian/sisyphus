@@ -1,11 +1,147 @@
-//! SQLite upgrade package metadata. Package bytes retain their existing local store.
+//! Upgrade package metadata and body coordination over generic object storage.
 
-pub use sisyphus_storage::agents::upgrade_packages::{
-    LocalDiskUpgradePackageStore, PACKAGE_NAME_MAX, TargetArch, TargetOs, UpgradePackageBytes,
-    UpgradePackageMeta, validate_package_name,
+use super::AgentVersion;
+pub use super::upgrade_package_models::{
+    PACKAGE_NAME_MAX, TargetArch, TargetOs, UpgradePackageMeta, validate_package_name,
 };
-use sisyphus_storage::{agents::registry::AgentVersion, database::StoreError};
+use sisyphus_storage::database::{StoreError, now_ms};
+use sisyphus_storage::object_store::{LocalObjectStore, ObjectError, ObjectStore, ObjectStream};
 use sqlx::SqlitePool;
+
+/// Parsed upload details. Body measurements are supplied by the object adapter.
+pub struct NewUpgradePackage {
+    /// Globally unique package name, also the historical object key.
+    pub package_name: String,
+    /// Version parsed and authorized by Server.
+    pub version: AgentVersion,
+    /// Target operating system.
+    pub target_os: TargetOs,
+    /// Target architecture.
+    pub target_arch: TargetArch,
+}
+
+#[derive(Debug, Clone)]
+enum PackageMetadata {
+    Sqlite(UpgradePackageRepo),
+    Postgres(super::postgres::AgentRepo),
+}
+
+/// Business workflow joining package metadata and generic object bodies.
+///
+/// The supplied adapter is rooted at the existing upgrade package namespace:
+/// keys remain package names, so historical local files need no migration.
+/// Upload publishes metadata after the body succeeds. Deletion retains the
+/// existing metadata-first, best-effort body cleanup semantics. These are
+/// separate backend operations, not a distributed transaction.
+#[derive(Debug, Clone)]
+pub struct UpgradePackageStore<S = LocalObjectStore> {
+    metadata: PackageMetadata,
+    objects: S,
+}
+
+impl<S: ObjectStore> UpgradePackageStore<S> {
+    /// Assemble SQLite metadata and an independently configured object adapter.
+    pub fn sqlite(metadata: UpgradePackageRepo, objects: S) -> Self {
+        Self {
+            metadata: PackageMetadata::Sqlite(metadata),
+            objects,
+        }
+    }
+
+    /// Assemble PostgreSQL metadata and an independently configured object adapter.
+    pub fn postgres(metadata: super::postgres::AgentRepo, objects: S) -> Self {
+        Self {
+            metadata: PackageMetadata::Postgres(metadata),
+            objects,
+        }
+    }
+
+    /// Stream and measure a package body, then publish or replace its metadata.
+    pub async fn upload(
+        &self,
+        package: NewUpgradePackage,
+        body: ObjectStream,
+    ) -> Result<UpgradePackageMeta, StoreError> {
+        validate_package_name(&package.package_name)?;
+        let written = self
+            .objects
+            .put(&package.package_name, body)
+            .await
+            .map_err(object_error)?;
+        let meta = UpgradePackageMeta {
+            package_name: package.package_name,
+            version: package.version,
+            target_os: package.target_os,
+            target_arch: package.target_arch,
+            size: written.size,
+            sha256: written.sha256,
+            created_at: now_ms(),
+        };
+        match &self.metadata {
+            PackageMetadata::Sqlite(repo) => repo.record(&meta).await?,
+            PackageMetadata::Postgres(repo) => repo.record_upgrade_package(&meta).await?,
+        }
+        Ok(meta)
+    }
+
+    /// Read metadata for management and upgrade command matching.
+    pub async fn find(&self, name: &str) -> Result<Option<UpgradePackageMeta>, StoreError> {
+        match &self.metadata {
+            PackageMetadata::Sqlite(repo) => repo.find(name).await,
+            PackageMetadata::Postgres(repo) => repo.upgrade_package(name).await,
+        }
+    }
+
+    /// List uploaded packages in stable name order.
+    pub async fn list(&self) -> Result<Vec<UpgradePackageMeta>, StoreError> {
+        match &self.metadata {
+            PackageMetadata::Sqlite(repo) => repo.list().await,
+            PackageMetadata::Postgres(repo) => repo.upgrade_packages().await,
+        }
+    }
+
+    /// Open a body with its download metadata. Missing metadata is NotFound;
+    /// a missing body for recorded metadata remains an IO/backend failure.
+    pub async fn open(&self, name: &str) -> Result<(UpgradePackageMeta, ObjectStream), StoreError> {
+        let meta = self
+            .find(name)
+            .await?
+            .ok_or_else(|| StoreError::NotFound(format!("升级包 {name} 不存在")))?;
+        validate_package_name(name)?;
+        let body = self.objects.get(name).await.map_err(object_error)?;
+        Ok((meta, body))
+    }
+
+    /// Remove metadata and attempt idempotent body cleanup; false means absent.
+    pub async fn delete(&self, name: &str) -> Result<bool, StoreError> {
+        let deleted = match &self.metadata {
+            PackageMetadata::Sqlite(repo) => repo.delete(name).await?,
+            PackageMetadata::Postgres(repo) => repo.delete_upgrade_package(name).await?,
+        };
+        if deleted {
+            let _ = self.objects.delete(name).await;
+        }
+        Ok(deleted)
+    }
+}
+
+fn object_error(error: ObjectError) -> StoreError {
+    match error {
+        ObjectError::InvalidKey(message) => StoreError::Invalid(message),
+        ObjectError::Io(error) => StoreError::Io(error),
+        ObjectError::NotFound(message) => {
+            StoreError::Io(std::io::Error::new(std::io::ErrorKind::NotFound, message))
+        }
+        ObjectError::Access(message) => StoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            message,
+        )),
+        ObjectError::MissingBucket(message) | ObjectError::Backend(message) => {
+            StoreError::Io(std::io::Error::other(message))
+        }
+    }
+}
+
 /// SQLite upgrade package metadata repository.
 #[derive(Debug, Clone)]
 pub struct UpgradePackageRepo {
@@ -73,7 +209,7 @@ impl UpgradePackageRepo {
         rows.into_iter().map(map_meta).collect()
     }
 
-    /// 删除包元数据行（字节文件由 [`LocalDiskUpgradePackageStore::delete`] 另删）。
+    /// 删除包元数据行；正文删除由 [`UpgradePackageStore`] 协调。
     /// 返回 false 表示包不存在。
     pub async fn delete(&self, package_name: &str) -> Result<bool, StoreError> {
         let result = sqlx::query("DELETE FROM upgrade_packages WHERE package_name = ?")
@@ -109,7 +245,3 @@ fn map_meta(
         created_at,
     })
 }
-
-#[cfg(test)]
-#[path = "upgrade_packages_tests.rs"]
-mod behavior_tests;
