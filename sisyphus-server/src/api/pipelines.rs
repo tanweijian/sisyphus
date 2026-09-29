@@ -216,7 +216,6 @@ pub async fn list(
     axum::Extension(auth): axum::Extension<AuthContext>,
 ) -> Result<Json<PipelineListResponse>, ApiError> {
     let items = state
-        .stores
         .pipelines
         .list_visible(auth.is_admin, auth.user_id)
         .await?
@@ -256,7 +255,6 @@ pub async fn stats(
     // RequireViewer 只裁决项目可见性；pipeline 不存在必须单独裁决，避免
     // 与构建列表的空列表形态混淆。
     if state
-        .stores
         .pipelines
         .get(&access.project.name, &pipeline)
         .await?
@@ -312,7 +310,6 @@ pub async fn get_definition(
     Path((name, pipeline)): Path<(String, String)>,
 ) -> Result<Json<PipelineDefinitionResponse>, ApiError> {
     let stored = state
-        .stores
         .pipelines
         .get(&name, &pipeline)
         .await?
@@ -369,13 +366,11 @@ pub async fn put_definition(
         .is_some_and(|value| value.trim() == "*")
     {
         state
-            .stores
             .pipelines
             .create_if_absent(&access.project.name, &pipeline, &definition, &auth.username)
             .await?
     } else {
         state
-            .stores
             .pipelines
             .save(&access.project.name, &pipeline, &definition, &auth.username)
             .await?

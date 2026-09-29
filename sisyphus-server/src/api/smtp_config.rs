@@ -108,7 +108,6 @@ pub async fn get(
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
 ) -> Result<Json<SmtpConfigState>, ApiError> {
     let config = state
-        .stores
         .smtp_config
         .get()
         .await?
@@ -141,7 +140,7 @@ pub async fn put(
     validate(&req)?;
 
     // 密码语义：None=保留旧、Some(非空)=更新、Some(空)=清空。保留旧需读回现有密文。
-    let existing = state.stores.smtp_config.get().await?;
+    let existing = state.smtp_config.get().await?;
     let password_changed = req.password.is_some();
     let ciphertext: Option<Vec<u8>> = match req.password.as_deref() {
         Some(p) if !p.is_empty() => Some(
@@ -155,7 +154,6 @@ pub async fn put(
     };
 
     state
-        .stores
         .smtp_config
         .set(
             &req.host,

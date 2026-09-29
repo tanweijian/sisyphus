@@ -1,6 +1,7 @@
 //! PostgreSQL build progression. A single scheduler loop calls `drive` and
 //! observes Agent status changes; persisted rows are the recovery source.
 
+use sisyphus_persistence::postgres::BusinessManagement;
 use std::collections::HashMap;
 
 use sisyphus_model::{
@@ -65,7 +66,7 @@ impl PgEngine {
         trigger: TriggerSource,
         detail: TriggerDetail,
     ) -> Result<BuildRow, StoreError> {
-        let management = self.store.management();
+        let management = self.store.business_management();
         let project = management
             .get_project_by_name(project_name)
             .await?
@@ -150,7 +151,7 @@ impl PgEngine {
                     .await;
             }
         };
-        let management = self.store.management();
+        let management = self.store.business_management();
         let Some(project) = management.get_project_by_id(build.project_id).await? else {
             return self
                 .fail_build_defensively(&build, "构建属主项目不存在")
@@ -347,7 +348,7 @@ impl PgEngine {
         let names: Vec<&str> = job.secrets.iter().map(String::as_str).collect();
         let ciphertexts = self
             .store
-            .management()
+            .business_management()
             .secret_ciphertexts(ctx.project.id, &names)
             .await?;
         Ok(spec::assemble(&AssembleInput {

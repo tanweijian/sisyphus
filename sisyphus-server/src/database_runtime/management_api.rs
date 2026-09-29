@@ -14,10 +14,10 @@ use sisyphus_model::{
     pipeline::Pipeline,
     role::{Permission, Role},
 };
+use sisyphus_persistence::postgres::{BusinessManagement, ManagementStore};
 use sisyphus_persistence::security::postgres_identity::PostgresIdentity;
 use sisyphus_storage::{
     postgres::deletions::DeletionJob,
-    postgres::management::ManagementStore,
     projects::{
         repository::{NewProject, Project, UpdateProject},
         triggers::{TriggerInput, TriggerKind, TriggerRow},
@@ -114,7 +114,7 @@ pub(super) async fn context(
         .await
         .clone()
         .ok_or_else(ApiError::unauthorized)?;
-    Ok((user, store.management()))
+    Ok((user, store.business_management()))
 }
 
 fn identity(store: &ManagementStore) -> PostgresIdentity {

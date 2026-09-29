@@ -1018,6 +1018,7 @@ async fn logout(State(runtime): State<Runtime>, headers: HeaderMap) -> Result<Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sisyphus_persistence::postgres::BusinessManagement;
 
     fn sample_pipeline() -> sisyphus_model::pipeline::Pipeline {
         use sisyphus_model::pipeline::{Job, Pipeline, Shell, Stage, Step};
@@ -1981,7 +1982,7 @@ mod tests {
         .await
         .unwrap();
         let project = store
-            .management()
+            .business_management()
             .get_project_by_name("sample")
             .await
             .unwrap()
@@ -2290,7 +2291,7 @@ mod tests {
         assert_eq!(left.unwrap().unwrap().id, right.unwrap().unwrap().id);
         assert_eq!(execution.jobs_by_build(queued.id).await.unwrap().len(), 2);
 
-        let management = store.management();
+        let management = store.business_management();
         let cron = management
             .create_trigger(sisyphus_storage::projects::triggers::TriggerInput {
                 project_id: project.id,

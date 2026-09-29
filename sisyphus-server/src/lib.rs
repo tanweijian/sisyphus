@@ -35,6 +35,8 @@ pub mod storage {
 }
 /// 仓储接口的兼容导出；实现位于 `sisyphus-storage`。
 pub mod store {
+    pub use sisyphus_persistence::projects::scm_credentials::ScmCredentialRepo;
+    pub use sisyphus_persistence::smtp_config::{SmtpConfigRepo, SmtpTls};
     pub use sisyphus_storage::agents::{
         AgentVersion, LocalDiskUpgradePackageStore, PACKAGE_NAME_MAX, PendingUpgrade,
         UpgradePackageBytes, UpgradePackageMeta, UpgradePackageRepo, validate_package_name,
@@ -54,19 +56,18 @@ pub mod store {
         sweep,
     };
     pub use sisyphus_storage::object_store::s3_identity::{S3BackendIdentity, S3IdentityRepo};
-    pub use sisyphus_storage::projects::ScmCredentialRepo;
-    pub use sisyphus_storage::smtp_config::{SmtpConfigRepo, SmtpTls};
 
+    pub use sisyphus_persistence::projects::{
+        favorites, members, pipelines, repository as projects, scm_credentials, secrets,
+    };
     pub use sisyphus_persistence::security::{audit, sessions, tokens, users};
+    pub use sisyphus_persistence::smtp_config;
     pub use sisyphus_storage::agents::{registry as agents, upgrade_packages};
     pub use sisyphus_storage::artifacts::{deletions, repository as artifacts};
     pub use sisyphus_storage::execution::{builds, jobs};
     pub use sisyphus_storage::logs::{agent_log_buffers, chunks as logs};
     pub use sisyphus_storage::maintenance::{cleanup, consistency};
     pub use sisyphus_storage::object_store::s3_identity;
-    pub use sisyphus_storage::projects::{
-        favorites, members, pipelines, repository as projects, scm_credentials, secrets, triggers,
-    };
-    pub use sisyphus_storage::smtp_config;
+    pub use sisyphus_storage::projects::triggers;
 }
 pub mod trigger;

@@ -8,6 +8,7 @@ use axum::{
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::json;
 use sisyphus_model::role::Permission;
+use sisyphus_persistence::postgres::BusinessManagement;
 use sisyphus_storage::{
     object_store::{ObjectClass, ObjectPhase, artifact_blob_name, object_key},
     postgres::{PgStore, artifacts::ArtifactRepositoryFilter, deletions::DeletionScope},
@@ -77,8 +78,13 @@ async fn list_deletions(
 ) -> Result<Response, ApiError> {
     let (_, user) = authenticated(&runtime, &headers).await?;
     let store = store(&runtime).await?;
-    let project =
-        super::project_access(&store.management(), &user, &name, Permission::Manage).await?;
+    let project = super::project_access(
+        &store.business_management(),
+        &user,
+        &name,
+        Permission::Manage,
+    )
+    .await?;
     Ok(json_response(
         json!({"items":store.deletions().list_by_project(project.id).await?}),
     ))
@@ -91,8 +97,13 @@ async fn retry_deletion(
 ) -> Result<Response, ApiError> {
     let (_, user) = authenticated(&runtime, &headers).await?;
     let store = store(&runtime).await?;
-    let project =
-        super::project_access(&store.management(), &user, &name, Permission::Manage).await?;
+    let project = super::project_access(
+        &store.business_management(),
+        &user,
+        &name,
+        Permission::Manage,
+    )
+    .await?;
     if !crate::api::csrf::cookie_write_allowed(&headers) {
         return Err(ApiError::csrf_rejected());
     }
@@ -156,7 +167,7 @@ async fn repository_items(
     }
     let store = store(&runtime).await?;
     let ids = store
-        .management()
+        .business_management()
         .list_projects(user.is_admin, user.id, false)
         .await?
         .into_iter()

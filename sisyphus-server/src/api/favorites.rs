@@ -74,7 +74,6 @@ pub async fn list(
     axum::Extension(auth): axum::Extension<AuthContext>,
 ) -> Result<Json<Vec<PipelineFavoriteResponse>>, ApiError> {
     let rows = state
-        .stores
         .favorites
         .list_by_user(auth.user_id, auth.is_admin)
         .await?;
@@ -104,7 +103,6 @@ pub async fn add(
 ) -> Result<StatusCode, ApiError> {
     require_pipeline(&state, &access.project.name, &pipeline).await?;
     state
-        .stores
         .favorites
         .add(auth.user_id, access.project.id, &pipeline)
         .await?;
@@ -134,7 +132,6 @@ pub async fn remove(
 ) -> Result<StatusCode, ApiError> {
     require_pipeline(&state, &access.project.name, &pipeline).await?;
     state
-        .stores
         .favorites
         .remove(auth.user_id, access.project.id, &pipeline)
         .await?;
@@ -143,7 +140,6 @@ pub async fn remove(
 
 async fn require_pipeline(state: &AppState, project: &str, pipeline: &str) -> Result<(), ApiError> {
     state
-        .stores
         .pipelines
         .get(project, pipeline)
         .await?

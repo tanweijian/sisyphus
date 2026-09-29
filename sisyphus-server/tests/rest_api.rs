@@ -668,3 +668,181 @@ async fn pipeline_list_returns_sorted_items_and_explicit_empty_shape() {
     let unauthenticated = get(&empty_app, "/api/v1/pipelines").await;
     assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
 }
+
+/// A database created before the Setup marker retains project management data
+/// and permissions when the current Server mounts it through persistence.
+#[tokio::test]
+async fn prior_schema_project_management_survives_upgrade() {
+    let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
+    let dir = tempfile::tempdir_in(target).expect("data dir");
+    let app = common::test_app_at(dir.path()).await;
+    let admin = common::setup_and_login(&app).await;
+
+    let create = authed_post(
+        &app,
+        &admin,
+        "/api/v1/projects",
+        r#"{"name":"legacy","scm_type":"git","scm_url":"https://example.com/old"}"#,
+    )
+    .await;
+    assert_eq!(create.status(), StatusCode::CREATED);
+    let save = authed_put(
+        &app,
+        &admin,
+        "/api/v1/projects/legacy/pipelines/build",
+        &valid_definition(),
+    )
+    .await;
+    assert_eq!(save.status(), StatusCode::OK);
+    assert_eq!(body_json(save).await["revision"], 1);
+
+    let user = req_with_cookie(
+        &app,
+        "POST",
+        "/api/v1/users",
+        Some(r#"{"username":"viewer","password":"viewer-password-1"}"#.into()),
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(user.status(), StatusCode::CREATED);
+    let members = req_with_cookie(
+        &app,
+        "PUT",
+        "/api/v1/projects/legacy/members",
+        Some(r#"[{"username":"viewer","role":"viewer"}]"#.into()),
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(members.status(), StatusCode::OK);
+
+    let smtp = authed_put(
+        &app,
+        &admin,
+        "/api/v1/config/smtp",
+        r#"{"host":"smtp.example.com","port":465,"tls":"implicit","from_address":"ci@example.com","password":"opaque-value"}"#,
+    )
+    .await;
+    assert_eq!(smtp.status(), StatusCode::OK);
+    let original_smtp_ciphertext: Vec<u8> =
+        sqlx::query_scalar("SELECT password_ciphertext FROM global_smtp_config WHERE id = 1")
+            .fetch_one(&app.pool)
+            .await
+            .expect("stored SMTP password");
+
+    // Restore the old migration boundary while retaining the business rows.
+    sqlx::query("DROP TABLE instance_setup")
+        .execute(&app.pool)
+        .await
+        .expect("old schema");
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 32")
+        .execute(&app.pool)
+        .await
+        .expect("old version");
+    drop(app);
+
+    let upgraded = common::test_app_at(dir.path()).await;
+    let project = authed_get(&upgraded, &admin, "/api/v1/projects/legacy").await;
+    assert_eq!(project.status(), StatusCode::OK);
+    assert_eq!(
+        body_json(project).await["scm_url"],
+        "https://example.com/old"
+    );
+
+    let definition = authed_get(&upgraded, &admin, "/api/v1/projects/legacy/pipelines/build").await;
+    assert_eq!(definition.status(), StatusCode::OK);
+    assert_eq!(body_json(definition).await["revision"], 1);
+    let members = authed_get(&upgraded, &admin, "/api/v1/projects/legacy/members").await;
+    assert_eq!(members.status(), StatusCode::OK);
+    assert_eq!(body_json(members).await[0]["role"], "viewer");
+    let smtp = authed_get(&upgraded, &admin, "/api/v1/config/smtp").await;
+    assert_eq!(smtp.status(), StatusCode::OK);
+    let smtp = body_json(smtp).await;
+    assert_eq!(smtp["config"]["host"], "smtp.example.com");
+    assert_eq!(smtp["config"]["password_set"], true);
+    let smtp_update = authed_put(
+        &upgraded,
+        &admin,
+        "/api/v1/config/smtp",
+        r#"{"host":"smtp2.example.com","port":587,"tls":"starttls","from_address":"build@example.com","password":"replacement-value"}"#,
+    )
+    .await;
+    assert_eq!(smtp_update.status(), StatusCode::OK);
+    assert_eq!(
+        body_json(smtp_update).await["config"]["host"],
+        "smtp2.example.com"
+    );
+    let smtp_after = authed_get(&upgraded, &admin, "/api/v1/config/smtp").await;
+    assert_eq!(smtp_after.status(), StatusCode::OK);
+    let smtp_after = body_json(smtp_after).await;
+    assert_eq!(smtp_after["config"]["tls"], "starttls");
+    assert_eq!(smtp_after["config"]["password_set"], true);
+    let updated_smtp_ciphertext: Vec<u8> =
+        sqlx::query_scalar("SELECT password_ciphertext FROM global_smtp_config WHERE id = 1")
+            .fetch_one(&upgraded.pool)
+            .await
+            .expect("updated SMTP password");
+    assert_ne!(updated_smtp_ciphertext, original_smtp_ciphertext);
+
+    let patch = authed_patch(
+        &upgraded,
+        &admin,
+        "/api/v1/projects/legacy",
+        r#"{"scm_url":"https://example.com/new"}"#,
+    )
+    .await;
+    assert_eq!(patch.status(), StatusCode::OK);
+    assert_eq!(body_json(patch).await["scm_url"], "https://example.com/new");
+    let save = authed_put(
+        &upgraded,
+        &admin,
+        "/api/v1/projects/legacy/pipelines/build",
+        &valid_definition(),
+    )
+    .await;
+    assert_eq!(save.status(), StatusCode::OK);
+    assert_eq!(body_json(save).await["revision"], 2);
+
+    let login = post(
+        &upgraded,
+        "/api/v1/auth/login",
+        r#"{"username":"viewer","password":"viewer-password-1"}"#,
+    )
+    .await;
+    assert_eq!(login.status(), StatusCode::OK);
+    let viewer = cookie_of(&login).expect("viewer cookie");
+    assert_eq!(
+        authed_get(&upgraded, &viewer, "/api/v1/projects/legacy")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        authed_put(
+            &upgraded,
+            &viewer,
+            "/api/v1/projects/legacy/pipelines/build",
+            &valid_definition(),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    let members_update = authed_put(
+        &upgraded,
+        &admin,
+        "/api/v1/projects/legacy/members",
+        r#"[{"username":"viewer","role":"admin"}]"#,
+    )
+    .await;
+    assert_eq!(members_update.status(), StatusCode::OK);
+    assert_eq!(body_json(members_update).await[0]["role"], "admin");
+    let viewer_save = authed_put(
+        &upgraded,
+        &viewer,
+        "/api/v1/projects/legacy/pipelines/build",
+        &valid_definition(),
+    )
+    .await;
+    assert_eq!(viewer_save.status(), StatusCode::OK);
+    assert_eq!(body_json(viewer_save).await["revision"], 3);
+}

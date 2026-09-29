@@ -205,7 +205,6 @@ pub async fn create(
     }
     // pipeline 须存在（触发器绑定 pipeline；不存在即 404，不建孤儿触发器）。
     if state
-        .stores
         .pipelines
         .get(&access.project.name, &pipeline)
         .await?

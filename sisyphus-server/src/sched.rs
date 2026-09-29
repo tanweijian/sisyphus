@@ -239,7 +239,7 @@ impl Scheduler {
             builds: stores.builds.clone(),
             jobs: stores.jobs.clone(),
             agents: stores.agents.clone(),
-            projects: stores.projects.clone(),
+            projects: ProjectRepo::new(stores.sqlite_pool_compat().clone()),
             stores: stores.clone(),
             dispatcher,
             orphan_grace_ms: orphan_grace_minutes.max(0) * 60_000,

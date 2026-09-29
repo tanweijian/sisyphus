@@ -6,6 +6,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use sisyphus_model::role::Permission;
+use sisyphus_persistence::postgres::BusinessManagement;
 use sisyphus_storage::{
     execution::{builds::BuildRow, jobs::JobRow},
     postgres::PgStore,
@@ -62,7 +63,7 @@ async fn agent_job(
         .await?
         .ok_or_else(|| ApiError::resource_not_found("构建不存在"))?;
     let project = store
-        .management()
+        .business_management()
         .get_project_by_id(build.project_id)
         .await?;
     if project.is_none() {
@@ -81,7 +82,7 @@ async fn build_access(
 ) -> Result<(PgStore, BuildRow), ApiError> {
     let (_, user) = authenticated(runtime, headers).await?;
     let store = store(runtime).await?;
-    let project = project_access(&store.management(), &user, name, permission).await?;
+    let project = project_access(&store.business_management(), &user, name, permission).await?;
     let build = store
         .execution()
         .build_by_number(project.id, pipeline, number)

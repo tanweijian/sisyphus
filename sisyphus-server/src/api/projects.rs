@@ -173,14 +173,12 @@ pub async fn list(
     let projects = match query.permission {
         None => {
             state
-                .stores
                 .projects
                 .list_visible(auth.is_admin, auth.user_id)
                 .await?
         }
         Some(ListProjectsPermission::Admin) => {
             state
-                .stores
                 .projects
                 .list_manageable(auth.is_admin, auth.user_id)
                 .await?
@@ -227,7 +225,6 @@ pub async fn create(
     let scm_password = req.scm_password.filter(|s| !s.is_empty());
 
     let project = state
-        .stores
         .projects
         .create(NewProject {
             name: req.name.trim().to_string(),
@@ -261,7 +258,6 @@ pub async fn create(
     };
     if scm_username.is_some() || scm_ciphertext.is_some() {
         state
-            .stores
             .scm_credentials
             .set(
                 project.id,
@@ -339,7 +335,6 @@ pub async fn update(
             .filter(|value| !value.is_empty())
     });
     let updated = state
-        .stores
         .projects
         .update(
             access.project.id,
@@ -372,7 +367,6 @@ pub async fn remove(
     Path(name): Path<String>,
 ) -> Result<(StatusCode, Json<crate::store::deletions::DeletionJob>), ApiError> {
     let project = state
-        .stores
         .projects
         .get_by_name(&name)
         .await?

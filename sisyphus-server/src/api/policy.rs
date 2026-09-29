@@ -142,7 +142,6 @@ async fn resolve(
     // 404 双源同形：项目不存在，或存在但对调用者不可见（无角色）。
     let not_visible = || ApiError::resource_not_found(format!("项目 {name} 不存在"));
     let project = state
-        .stores
         .projects
         .get_by_name(name)
         .await?
@@ -151,7 +150,6 @@ async fn resolve(
         Role::Admin
     } else {
         state
-            .stores
             .members
             .role_of(project.id, auth.user_id)
             .await?

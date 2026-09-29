@@ -196,7 +196,7 @@ impl TriggerEngine {
         Self {
             engine,
             triggers: stores.triggers.clone(),
-            projects: stores.projects.clone(),
+            projects: ProjectRepo::new(stores.sqlite_pool_compat().clone()),
             probe,
         }
     }

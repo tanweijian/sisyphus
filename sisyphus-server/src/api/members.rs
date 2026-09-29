@@ -104,11 +104,7 @@ pub async fn list(
     State(state): State<AppState>,
     RequireAdmin(access): RequireAdmin,
 ) -> Result<Json<Vec<MemberResponse>>, ApiError> {
-    let rows = state
-        .stores
-        .members
-        .list_by_project(access.project.id)
-        .await?;
+    let rows = state.members.list_by_project(access.project.id).await?;
     Ok(Json(rows.into_iter().map(Into::into).collect()))
 }
 
@@ -172,15 +168,10 @@ pub async fn replace(
     }
 
     state
-        .stores
         .members
         .replace_all(access.project.id, &resolved)
         .await?;
-    let rows = state
-        .stores
-        .members
-        .list_by_project(access.project.id)
-        .await?;
+    let rows = state.members.list_by_project(access.project.id).await?;
     // 审计（票 B2b-T7，ADR-0015）：成员角色变更（整组分配）——detail 记
     // 落定清单（用户名 + 角色），回放可还原「谁在何时被配成什么」。
     let detail = serde_json::json!({

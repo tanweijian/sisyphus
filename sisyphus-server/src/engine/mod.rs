@@ -75,9 +75,9 @@ impl Engine {
         Self {
             builds: stores.builds.clone(),
             jobs: stores.jobs.clone(),
-            pipelines: stores.pipelines.clone(),
-            projects: stores.projects.clone(),
-            secrets: stores.secrets.clone(),
+            pipelines: PipelineRepo::new(stores.sqlite_pool_compat().clone()),
+            projects: ProjectRepo::new(stores.sqlite_pool_compat().clone()),
+            secrets: SecretRepo::new(stores.sqlite_pool_compat().clone()),
             master_key,
             bus,
         }

@@ -190,7 +190,7 @@ pub async fn test_connection(
     State(state): State<AppState>,
     RequireAdmin(access): RequireAdmin,
 ) -> Result<Json<ScmProbeResponse>, ApiError> {
-    let row = state.stores.scm_credentials.get(access.project.id).await?;
+    let row = state.scm_credentials.get(access.project.id).await?;
     let cred = scm::resolve_plain_cred(row, &state.master_key)
         .map_err(|e| ApiError::internal("scm credential decrypt", &e))?;
     if access.project.scm_type == ScmType::None {
@@ -238,7 +238,6 @@ pub async fn put_scm_credential(
     };
     let clearing = username.is_none() && ciphertext.is_none();
     state
-        .stores
         .scm_credentials
         .set(
             access.project.id,

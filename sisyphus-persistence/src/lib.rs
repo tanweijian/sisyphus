@@ -1,5 +1,10 @@
 //! 业务迁移和持久化组合入口。
 
+pub mod postgres;
+pub mod projects;
+/// Global SMTP settings persistence.
+pub mod smtp_config;
+
 use std::path::Path;
 
 use sisyphus_storage::{

@@ -1,5 +1,6 @@
 //! PostgreSQL cron and SCM poll trigger progression.
 
+use sisyphus_persistence::postgres::BusinessManagement;
 use std::{path::PathBuf, sync::Arc};
 
 use sisyphus_storage::{
@@ -37,7 +38,12 @@ impl PgTriggerEngine {
     }
 
     pub(super) async fn tick(&self, now: i64) -> Result<(), StoreError> {
-        for trigger in self.store.management().list_enabled_triggers().await? {
+        for trigger in self
+            .store
+            .business_management()
+            .list_enabled_triggers()
+            .await?
+        {
             let result = match trigger.kind {
                 TriggerKind::Cron => self.tick_cron(&trigger, now).await,
                 TriggerKind::Poll => self.tick_poll(&trigger, now).await,
@@ -63,7 +69,7 @@ impl PgTriggerEngine {
         };
         let Some(project) = self
             .store
-            .management()
+            .business_management()
             .get_project_by_id(trigger.project_id)
             .await?
         else {
@@ -84,7 +90,7 @@ impl PgTriggerEngine {
             )
             .await?;
         self.store
-            .management()
+            .business_management()
             .record_trigger_probe(trigger.id, due, None)
             .await?;
         Ok(())
@@ -98,7 +104,7 @@ impl PgTriggerEngine {
         if now - trigger.last_probe_at.unwrap_or(0) < spec.interval_ms() {
             return Ok(());
         }
-        let management = self.store.management();
+        let management = self.store.business_management();
         let Some(project) = management.get_project_by_id(trigger.project_id).await? else {
             return Ok(());
         };
@@ -178,7 +184,7 @@ impl ScmProbe for PgScmProbe {
     async fn probe_head(&self, project: &Project) -> Result<Option<String>, String> {
         let credential = self
             .store
-            .management()
+            .business_management()
             .get_scm_credential(project.id)
             .await
             .map_err(|error| format!("读取 SCM 凭据失败：{error}"))?;

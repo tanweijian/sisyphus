@@ -272,13 +272,7 @@ pub async fn directory(
     State(state): State<AppState>,
     axum::Extension(auth): axum::Extension<AuthContext>,
 ) -> Result<Json<Vec<DirectoryEntryResponse>>, ApiError> {
-    if !auth.is_admin
-        && !state
-            .stores
-            .members
-            .is_any_project_admin(auth.user_id)
-            .await?
-    {
+    if !auth.is_admin && !state.members.is_any_project_admin(auth.user_id).await? {
         return Err(ApiError::forbidden(
             "用户目录仅项目或全局管理员可读（成员分配用）",
         ));
