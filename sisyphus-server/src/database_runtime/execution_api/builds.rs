@@ -7,9 +7,10 @@ use axum::{
     routing::{get, post},
 };
 use sisyphus_model::role::Permission;
+use sisyphus_persistence::postgres::ExecutionStore;
 use sisyphus_storage::{
     execution::builds::{BuildRow, TriggerSource},
-    postgres::{PgStore, execution::ExecutionStore},
+    postgres::PgStore,
 };
 
 use super::super::{
@@ -76,7 +77,7 @@ async fn access(
         .await
         .clone()
         .ok_or_else(ApiError::unauthorized)?;
-    let execution = store.execution();
+    let execution = sisyphus_persistence::PostgresPersistence::execution_from_legacy_store(&store);
     Ok((project, store, execution))
 }
 

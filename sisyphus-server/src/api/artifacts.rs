@@ -1294,7 +1294,7 @@ pub async fn agent_download(
     let build_id = job.build_id;
 
     // 来源任务名校验（清晰报错定位：声明错名与产物未上传是两种失败）。
-    let jobs = state.stores.jobs.list_by_build(build_id).await?;
+    let jobs = state.jobs.list_by_build(build_id).await?;
     if !jobs.iter().any(|j| j.name == source_job) {
         return Err(ApiError::resource_not_found(format!(
             "来源任务 {source_job} 在本次构建内不存在"
@@ -1319,7 +1319,7 @@ pub async fn agent_download(
         return Ok(Json(set_response(&state, set, entries).await?).into_response());
     }
 
-    let mut source_attempts: Vec<&crate::store::jobs::JobRow> = jobs
+    let mut source_attempts: Vec<&sisyphus_persistence::execution::JobRow> = jobs
         .iter()
         .filter(|candidate| candidate.name == source_job)
         .collect();
@@ -1507,7 +1507,7 @@ async fn load_own_job(
     state: &AppState,
     agent: &AgentAuth,
     job_id: i64,
-) -> Result<crate::store::jobs::JobRow, ApiError> {
+) -> Result<sisyphus_persistence::execution::JobRow, ApiError> {
     let job = state
         .stores
         .jobs
@@ -1527,7 +1527,7 @@ async fn load_own_job(
 /// 任务上传声明：优先 jobs.spec_json，缺省回落到构建快照。
 async fn ensure_declared_upload(
     state: &AppState,
-    job: &crate::store::jobs::JobRow,
+    job: &sisyphus_persistence::execution::JobRow,
     name: &str,
 ) -> Result<(), ApiError> {
     if name.starts_with(".set-") {
@@ -1578,7 +1578,7 @@ async fn ensure_declared_upload(
 
 async fn ensure_no_set_collision(
     state: &AppState,
-    job: &crate::store::jobs::JobRow,
+    job: &sisyphus_persistence::execution::JobRow,
     name: &str,
 ) -> Result<(), ApiError> {
     if !name.starts_with(".set-")
@@ -1595,7 +1595,7 @@ async fn ensure_no_set_collision(
 
 async fn ensure_declared_download(
     state: &AppState,
-    job: &crate::store::jobs::JobRow,
+    job: &sisyphus_persistence::execution::JobRow,
     source_job: &str,
     name: &str,
 ) -> Result<(), ApiError> {
@@ -1650,7 +1650,7 @@ async fn ensure_declared_download(
 
 async fn ensure_set_file_content(
     state: &AppState,
-    job: &crate::store::jobs::JobRow,
+    job: &sisyphus_persistence::execution::JobRow,
     name: &str,
     size: u64,
     sha256: Option<&str>,
@@ -1776,7 +1776,7 @@ pub async fn agent_set_file(
 
 fn artifact_object_keys(
     prefix: &str,
-    job: &crate::store::jobs::JobRow,
+    job: &sisyphus_persistence::execution::JobRow,
     name: &str,
 ) -> (String, String) {
     let blob = artifact_blob_name(job.build_id, job.id, job.attempt, name);
@@ -1791,7 +1791,7 @@ fn artifact_object_keys(
     )
 }
 
-fn declared_uploads(job: &crate::store::jobs::JobRow) -> Vec<String> {
+fn declared_uploads(job: &sisyphus_persistence::execution::JobRow) -> Vec<String> {
     let Some(spec) = job.spec_json.as_deref() else {
         return Vec::new();
     };
@@ -1814,7 +1814,7 @@ fn declared_uploads(job: &crate::store::jobs::JobRow) -> Vec<String> {
 
 async fn enforce_transfer_limits(
     state: &AppState,
-    job: &crate::store::jobs::JobRow,
+    job: &sisyphus_persistence::execution::JobRow,
     name: &str,
     size: u64,
 ) -> Result<(), ApiError> {

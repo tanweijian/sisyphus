@@ -1,7 +1,7 @@
 //! PostgreSQL build progression. A single scheduler loop calls `drive` and
 //! observes Agent status changes; persisted rows are the recovery source.
 
-use sisyphus_persistence::postgres::BusinessManagement;
+use sisyphus_persistence::postgres::{BusinessManagement, ExecutionStore};
 use std::collections::HashMap;
 
 use sisyphus_model::{
@@ -14,7 +14,7 @@ use sisyphus_storage::{
         builds::{BuildRow, BuildStatus, StartBuild, TriggerSource},
         jobs::{JobRow, JobStatus, NewJob},
     },
-    postgres::{PgStore, execution::ExecutionStore},
+    postgres::PgStore,
     projects::repository::Project,
 };
 
@@ -50,8 +50,8 @@ impl PgEngine {
         }
     }
 
-    fn execution(&self) -> ExecutionStore {
-        self.store.execution()
+    fn execution(&self) -> sisyphus_persistence::postgres::ExecutionStore {
+        sisyphus_persistence::PostgresPersistence::execution_from_legacy_store(&self.store)
     }
 
     fn master_key(&self) -> Result<MasterKey, StoreError> {

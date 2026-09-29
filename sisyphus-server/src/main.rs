@@ -247,8 +247,9 @@ async fn main() {
     // 调度循环与 gRPC 服务同生命周期（server 进程即调度进程，单实例纪律）。
     let sessions = state.agent_sessions.clone();
     let dispatcher = Arc::new(grpc::GrpcDispatcher::new(sessions.clone()));
-    let scheduler = sched::Scheduler::new(
+    let scheduler = sched::Scheduler::new_from_persistence(
         state.engine.clone(),
+        &state.persistence,
         &state.stores,
         dispatcher,
         config.orphan_grace_minutes,
@@ -278,9 +279,9 @@ async fn main() {
     // trait 缝隔离——B5-T3 换入 [`scm::SystemScmProbe`]（真实 `git ls-remote` /
     // `svn info`，凭据解密后经 ASKPASS/递送、缺二进制清晰报错、错误不回显
     // 凭据），cron 不经探测照常工作。与 server 进程同生命周期（单实例纪律）。
-    let trigger_engine = sisyphus_server::trigger::TriggerEngine::from_bundle(
+    let trigger_engine = sisyphus_server::trigger::TriggerEngine::from_persistence(
         state.engine.clone(),
-        &state.stores,
+        &state.persistence,
         Arc::new(sisyphus_server::scm::SystemScmProbe::new(
             state.scm_credentials.clone(),
             state.master_key,

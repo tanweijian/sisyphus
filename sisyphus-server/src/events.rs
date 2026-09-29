@@ -10,8 +10,8 @@
 
 use tokio::sync::broadcast;
 
-use crate::store::builds::{BuildStatus, TriggerSource};
-use crate::store::jobs::JobStatus;
+use sisyphus_persistence::execution::JobStatus;
+use sisyphus_persistence::execution::{BuildStatus, TriggerSource};
 
 /// 进程管线事件（BuildStatus 终态是 notify 的挂接点；JobStatus 供任务视图
 /// 热刷新；Agent 上下线供 sched/UI 在线态）。

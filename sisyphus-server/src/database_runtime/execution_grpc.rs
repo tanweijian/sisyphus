@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use sisyphus_persistence::agents::postgres::AgentRepo;
+use sisyphus_persistence::{agents::postgres::AgentRepo, postgres::ExecutionStore};
 use sisyphus_proto::{
     agent::{
         CancelBuild, ChannelMessage, Handshake, LogSubscribe, LogUnsubscribe,
@@ -16,9 +16,7 @@ use sisyphus_storage::{
     database::now_ms,
     execution::jobs::{DependencyState, JobStatus},
     logs::LogStore,
-    postgres::{
-        execution::ExecutionStore, logs::ChunkRepository, logs::log_archives::LocalLogArchiveStore,
-    },
+    postgres::logs::{ChunkRepository, log_archives::LocalLogArchiveStore},
 };
 use tokio::sync::{RwLock, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
@@ -216,7 +214,8 @@ impl AgentChannel for PgAgentChannel {
         {
             return Err(Status::unavailable("PostgreSQL Setup 尚未完成"));
         }
-        let execution = store.execution();
+        let execution =
+            sisyphus_persistence::PostgresPersistence::execution_from_legacy_store(&store);
         let agents = AgentRepo::from_store(&store);
         let agent = agents
             .agent_by_token(&hash)
@@ -515,7 +514,8 @@ pub(super) async fn scheduler_loop(runtime: Runtime, sessions: PgSessions) {
         {
             continue;
         }
-        let execution = store.execution();
+        let execution =
+            sisyphus_persistence::PostgresPersistence::execution_from_legacy_store(&store);
         let agents = AgentRepo::from_store(&store);
         let engine = PgEngine::new(store, runtime.config.master_key_path.clone());
         let orphan_grace_ms = runtime.config.orphan_grace_minutes.saturating_mul(60_000);

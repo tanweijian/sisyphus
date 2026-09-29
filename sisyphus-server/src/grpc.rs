@@ -49,8 +49,8 @@ use crate::events::Event;
 use crate::sched::{JobDispatcher, SchedError, SchedulerHandle};
 use crate::store::LogStore;
 use crate::store::agents::{AgentDiskUsage, AgentVersion, VolumeUsage};
-use crate::store::jobs::JobRow;
 use crate::store::now_ms;
+use sisyphus_persistence::execution::JobRow;
 
 /// 心跳间隔语义（ADR-0007）：Agent 15s 一报。
 pub const HEARTBEAT_INTERVAL_MS: i64 = 15_000;
@@ -850,7 +850,7 @@ async fn session_loop(
                     // 的归档 HTTP 上传在 DNS/连接层失败，也先登记 pending，
                     // 让执行结果与归档状态保持分离，后续上传可继续收敛 ready。
                     if phase.is_terminal()
-                        && let Ok(Some(job)) = state.stores.jobs.get(job_id).await
+                        && let Ok(Some(job)) = state.jobs.get(job_id).await
                         && job.agent_id == Some(agent_id)
                         && let Err(e) = state
                             .log_archives
@@ -976,16 +976,16 @@ pub(crate) fn map_upgrade_phase(phase: i32) -> Option<&'static str> {
 
 /// proto JobPhase → 任务状态。`None` = 契约未知阶段（契约演进只加字段，
 /// 旧 Server 忽略新阶段——不落库、不误标 unknown、不启动宽限计时）。
-pub(crate) fn map_job_phase(phase: i32) -> Option<crate::store::jobs::JobStatus> {
+pub(crate) fn map_job_phase(phase: i32) -> Option<sisyphus_persistence::execution::JobStatus> {
     use sisyphus_proto::agent::JobPhase as P;
     match P::try_from(phase) {
-        Ok(P::JobRunning) => Some(crate::store::jobs::JobStatus::Running),
-        Ok(P::JobUnknown) => Some(crate::store::jobs::JobStatus::Unknown),
-        Ok(P::JobSucceeded) => Some(crate::store::jobs::JobStatus::Succeeded),
-        Ok(P::JobFailed) => Some(crate::store::jobs::JobStatus::Failed),
-        Ok(P::JobCancelled) => Some(crate::store::jobs::JobStatus::Cancelled),
-        Ok(P::JobTimeout) => Some(crate::store::jobs::JobStatus::Timeout),
-        Ok(P::JobAborted) => Some(crate::store::jobs::JobStatus::Aborted),
+        Ok(P::JobRunning) => Some(sisyphus_persistence::execution::JobStatus::Running),
+        Ok(P::JobUnknown) => Some(sisyphus_persistence::execution::JobStatus::Unknown),
+        Ok(P::JobSucceeded) => Some(sisyphus_persistence::execution::JobStatus::Succeeded),
+        Ok(P::JobFailed) => Some(sisyphus_persistence::execution::JobStatus::Failed),
+        Ok(P::JobCancelled) => Some(sisyphus_persistence::execution::JobStatus::Cancelled),
+        Ok(P::JobTimeout) => Some(sisyphus_persistence::execution::JobStatus::Timeout),
+        Ok(P::JobAborted) => Some(sisyphus_persistence::execution::JobStatus::Aborted),
         _ => None, // 未知阶段：忽略（契约演进只加字段，旧 Server 前瞻兼容）
     }
 }
@@ -1092,7 +1092,7 @@ async fn handle_log_batch(
         tracing::warn!(agent_id, job = %batch.job_id, "LogBatch job_id 非数字，丢弃");
         return Ok(());
     };
-    let Some(job) = state.stores.jobs.get(job_id).await? else {
+    let Some(job) = state.jobs.get(job_id).await? else {
         tracing::warn!(agent_id, job_id, "LogBatch 任务行不存在，丢弃");
         return Ok(());
     };

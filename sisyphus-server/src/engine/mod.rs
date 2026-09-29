@@ -33,16 +33,19 @@ use std::collections::HashMap;
 use sisyphus_model::pipeline::{Job, Pipeline, Revision, Stage};
 pub use sisyphus_model::trigger::{ParameterOverride, TriggerDetail, trigger_by};
 use sisyphus_model::validate::BuildSnapshot;
+use sisyphus_persistence::SqlitePersistence;
 use sisyphus_storage::bundle::StoreBundle;
 
 use crate::events::{Event, EventBus};
 use crate::secrets::MasterKey;
-use crate::store::builds::{BuildRepo, BuildRow, BuildStatus, StartBuild, TriggerSource};
-use crate::store::jobs::{JobRepo, JobRow, JobStatus, NewJob};
 use crate::store::pipelines::PipelineRepo;
 use crate::store::projects::{Project, ProjectRepo};
 use crate::store::secrets::SecretRepo;
 use crate::store::{StoreError, now_ms};
+use sisyphus_persistence::execution::{
+    BuildRepo, BuildRow, BuildStatus, StartBuild, TriggerSource,
+};
+use sisyphus_persistence::execution::{JobRepo, JobRow, JobStatus, NewJob};
 
 /// `start_build` 统一入口的输入。
 #[derive(Debug, Clone)]
@@ -70,17 +73,30 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// 从 Server 组合根注入同一组存储能力。
-    pub fn from_bundle(stores: &StoreBundle, master_key: MasterKey, bus: EventBus) -> Self {
+    /// Assemble the execution state machine from the business persistence
+    /// composition root.  The remaining project/pipeline repositories still
+    /// use the same SQLite pool during the staged migration.
+    pub fn from_persistence(
+        persistence: &SqlitePersistence,
+        master_key: MasterKey,
+        bus: EventBus,
+    ) -> Self {
+        let pool = persistence.sqlite_pool_compat().clone();
         Self {
-            builds: stores.builds.clone(),
-            jobs: stores.jobs.clone(),
-            pipelines: PipelineRepo::new(stores.sqlite_pool_compat().clone()),
-            projects: ProjectRepo::new(stores.sqlite_pool_compat().clone()),
-            secrets: SecretRepo::new(stores.sqlite_pool_compat().clone()),
+            builds: persistence.builds(),
+            jobs: persistence.jobs(),
+            pipelines: PipelineRepo::new(pool.clone()),
+            projects: ProjectRepo::new(pool.clone()),
+            secrets: SecretRepo::new(pool),
             master_key,
             bus,
         }
+    }
+
+    /// 从 Server 组合根注入同一组存储能力。
+    pub fn from_bundle(stores: &StoreBundle, master_key: MasterKey, bus: EventBus) -> Self {
+        let persistence = SqlitePersistence::from_legacy_bundle(stores.clone());
+        Self::from_persistence(&persistence, master_key, bus)
     }
 
     /// 事件总线引用（sched/grpc 订阅热通知）。
@@ -647,8 +663,8 @@ impl Engine {
         // 终态计数/时长指标不在事件面记（ADR-0019，票 B5-T7）：事件广播
         // 对已终态构建可能重复发布（如 fail-fast 同阶段双任务并发失败各自
         // 级联重发），会重复计数。改为在 store 层条件更新唯一命中时记
-        // （[`crate::store::builds::BuildRepo::transition`] /
-        // [`crate::store::builds::BuildRepo::fail_fast_cascade`]）。
+        // （[`sisyphus_persistence::execution::BuildRepo::transition`] /
+        // [`sisyphus_persistence::execution::BuildRepo::fail_fast_cascade`]）。
         self.bus.publish(Event::BuildStatus {
             build_id: build.id,
             project_name: project_name.to_string(),

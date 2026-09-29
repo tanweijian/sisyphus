@@ -989,7 +989,7 @@ async fn deliver_fire_and_forget(
 /// 占用解析（脏 JSON 视为库损坏），与升级面派生字段（版本/排空/升级阶段，
 /// ADR-0017 四态派生的真值面）。
 async fn to_response(state: &AppState, row: AgentRow) -> Result<AgentResponse, ApiError> {
-    let active_jobs = state.stores.jobs.active_by_agent(row.id).await?;
+    let active_jobs = state.jobs.active_by_agent(row.id).await?;
     let disk_usage = row.disk_usage()?.map(|u| DiskUsageDto {
         volumes: u
             .volumes

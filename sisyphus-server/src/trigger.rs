@@ -20,14 +20,15 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use cron::Schedule;
 use serde::{Deserialize, Serialize};
+use sisyphus_persistence::SqlitePersistence;
 use sisyphus_storage::bundle::StoreBundle;
 
 use crate::engine::{Engine, StartBuildInput, TriggerDetail};
 use crate::scm::ScmProbe;
-use crate::store::builds::TriggerSource;
 use crate::store::projects::{ProjectRepo, ScmType};
-use crate::store::triggers::{TriggerKind, TriggerRepo, TriggerRow};
 use crate::store::{StoreError, now_ms};
+use sisyphus_persistence::execution::TriggerSource;
+use sisyphus_persistence::triggers::{TriggerKind, TriggerRepo, TriggerRow};
 
 /// cron 命中点回看上限（`(last, now]` 区间最多迭代多少个命中点）。防
 /// 「高频 cron + 长停机」无界迭代（如每分钟 cron 停机一年）；正常 hourly/
@@ -191,14 +192,24 @@ pub struct TriggerEngine {
 }
 
 impl TriggerEngine {
-    /// 装配：engine（编排推进）+ 同后端仓储 + 探测端口。
-    pub fn from_bundle(engine: Engine, stores: &StoreBundle, probe: Arc<dyn ScmProbe>) -> Self {
+    /// Assemble trigger scanning from the business persistence root.
+    pub fn from_persistence(
+        engine: Engine,
+        persistence: &SqlitePersistence,
+        probe: Arc<dyn ScmProbe>,
+    ) -> Self {
         Self {
             engine,
-            triggers: stores.triggers.clone(),
-            projects: ProjectRepo::new(stores.sqlite_pool_compat().clone()),
+            triggers: persistence.triggers(),
+            projects: ProjectRepo::new(persistence.sqlite_pool_compat().clone()),
             probe,
         }
+    }
+
+    /// 装配：engine（编排推进）+ 同后端仓储 + 探测端口。
+    pub fn from_bundle(engine: Engine, stores: &StoreBundle, probe: Arc<dyn ScmProbe>) -> Self {
+        let persistence = SqlitePersistence::from_legacy_bundle(stores.clone());
+        Self::from_persistence(engine, &persistence, probe)
     }
 
     /// 单次扫描：处理全部启用触发器。`now` 注入（测试假时钟；生产
@@ -383,11 +394,11 @@ mod tests {
     use crate::events::EventBus;
     use crate::scm::FakeProbe;
     use crate::secrets::MasterKey;
-    use crate::store::builds::{BuildRepo, TriggerSource};
     use crate::store::pipelines::PipelineRepo;
     use crate::store::projects::{NewProject, ProjectRepo, ScmType};
-    use crate::store::triggers::{TriggerInput, TriggerKind};
     use sisyphus_model::pipeline::Pipeline;
+    use sisyphus_persistence::execution::{BuildRepo, TriggerSource};
+    use sisyphus_persistence::triggers::{TriggerInput, TriggerKind};
     use sqlx::SqlitePool;
     use std::sync::Arc;
 

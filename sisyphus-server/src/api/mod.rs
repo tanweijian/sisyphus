@@ -62,7 +62,11 @@ use axum::http::Uri;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
-use sisyphus_persistence::SqlitePersistence;
+use sisyphus_persistence::{
+    SqlitePersistence,
+    execution::{BuildRepo, JobRepo},
+    triggers::TriggerRepo as PersistenceTriggerRepo,
+};
 use sisyphus_storage::bundle::StoreBundle;
 
 pub use docs::ApiDoc;
@@ -91,15 +95,21 @@ use crate::store::secrets::SecretRepo;
 use crate::store::sessions::SessionRepo;
 use crate::store::smtp_config::SmtpConfigRepo;
 use crate::store::tokens::PatRepo;
-use crate::store::triggers::TriggerRepo;
 use crate::store::upgrade_packages::{LocalDiskUpgradePackageStore, UpgradePackageRepo};
 use crate::store::users::UserRepo;
 
 /// REST 层共享状态：从同一存储组合根注入业务能力。
 #[derive(Debug, Clone)]
 pub struct AppState {
+    /// Business persistence composition root.  Execution and trigger repos are
+    /// obtained from here so API/Engine/Scheduler share one contract.
+    pub persistence: SqlitePersistence,
     /// 同一后端的业务存储能力。
     pub stores: StoreBundle,
+    /// Build repository owned by the persistence layer.
+    pub builds: BuildRepo,
+    /// Job repository owned by the persistence layer.
+    pub jobs: JobRepo,
     /// 首次初始化的后端中立仓储与事务能力。
     pub setup: Arc<UserRepo>,
     /// Effective data directory, available to the Setup configuration view.
@@ -147,7 +157,7 @@ pub struct AppState {
     pub agents: AgentRepo,
     /// 触发器 repo（票 B2c-T6，ADR-0016：cron/poll 触发源 CRUD + 基线/探测
     /// 历史；REST 面 CRUD 消费，trigger 引擎后台扫表消费）。
-    pub triggers: TriggerRepo,
+    pub triggers: PersistenceTriggerRepo,
     /// 审计日志 repo（票 B2b-T7，ADR-0015：只增 + 过滤回放，全局 admin
     /// 查询端点消费；各端点安全事件接线处写入）。
     pub audit: AuditRepo,
@@ -238,7 +248,10 @@ impl AppState {
         crate::metrics::install();
         let (logs, log_archives) = stores.open_log_stores(&data_dir).await?;
         Ok(Self {
+            persistence: persistence.clone(),
             stores: stores.clone(),
+            builds: persistence.builds(),
+            jobs: persistence.jobs(),
             setup,
             data_dir: data_dir.clone(),
             setup_data_dir_source: crate::config::ConfigSource::Default,
@@ -266,7 +279,7 @@ impl AppState {
             scm_credentials: ScmCredentialRepo::new(stores.sqlite_pool_compat().clone()),
             smtp_config: SmtpConfigRepo::new(stores.sqlite_pool_compat().clone()),
             agents: AgentRepo::from_bundle(&stores),
-            triggers: stores.triggers.clone(),
+            triggers: persistence.triggers(),
             audit: persistence.audit(),
             logs,
             log_archives,
@@ -279,7 +292,7 @@ impl AppState {
             ),
             upgrade_package_meta: UpgradePackageRepo::from_bundle(&stores),
             agent_sessions: Arc::new(SessionRegistry::new()),
-            engine: Engine::from_bundle(&stores, master_key, bus.clone()),
+            engine: Engine::from_persistence(&persistence, master_key, bus.clone()),
             bus,
             master_key,
             login_limiter: LoginRateLimiter::new(),

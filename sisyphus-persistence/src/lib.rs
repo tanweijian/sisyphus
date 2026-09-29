@@ -1,9 +1,18 @@
 //! 业务迁移和持久化组合入口。
 
+/// Build and Job business repositories.
+pub mod execution;
 pub mod postgres;
+#[path = "postgres/execution/mod.rs"]
+/// PostgreSQL execution repositories with persistence-owned SQL.
+pub mod postgres_execution;
 pub mod projects;
 /// Global SMTP settings persistence.
 pub mod smtp_config;
+/// Backend-specific SQLite business repository namespace.
+pub mod sqlite;
+/// Cron and SCM poll trigger repository.
+pub mod triggers;
 
 use std::path::Path;
 
@@ -36,8 +45,12 @@ pub static SQLITE_MIGRATIONS: Migrator = sqlx::migrate!("./src/sqlite/migrations
 pub static POSTGRES_MIGRATIONS: Migrator = sqlx::migrate!("./src/postgres/migrations");
 
 /// SQLite 的首个业务组合入口。其余仓储暂经旧组合根过渡。
+#[derive(Debug, Clone)]
 pub struct SqlitePersistence {
     stores: StoreBundle,
+    builds: execution::BuildRepo,
+    jobs: execution::JobRepo,
+    triggers: triggers::TriggerRepo,
     users: security::users::UserRepo,
     sessions: security::sessions::SessionRepo,
     pats: security::tokens::PatRepo,
@@ -57,6 +70,9 @@ impl SqlitePersistence {
     pub fn from_legacy_bundle(stores: StoreBundle) -> Self {
         let pool = stores.sqlite_pool_compat().clone();
         Self {
+            builds: sqlite::execution::builds::BuildRepo::new(pool.clone()),
+            jobs: sqlite::execution::jobs::JobRepo::new(pool.clone()),
+            triggers: sqlite::projects::triggers::TriggerRepo::new(pool.clone()),
             stores,
             users: security::users::UserRepo::new(pool.clone()),
             sessions: security::sessions::SessionRepo::new(pool.clone()),
@@ -131,6 +147,42 @@ impl SqlitePersistence {
         agents::UpgradePackageRepo::new(self.stores.sqlite_pool_compat().clone())
     }
 
+    /// Build repository used by Engine, Scheduler and API execution paths.
+    pub fn builds(&self) -> sqlite::execution::builds::BuildRepo {
+        self.builds.clone()
+    }
+
+    /// Job repository used by Engine, Scheduler and API execution paths.
+    pub fn jobs(&self) -> sqlite::execution::jobs::JobRepo {
+        self.jobs.clone()
+    }
+
+    /// Trigger repository used by REST and the cron/poll trigger engine.
+    pub fn triggers(&self) -> sqlite::projects::triggers::TriggerRepo {
+        self.triggers.clone()
+    }
+
+    /// Access the infrastructure pool for transitional repositories that have
+    /// not yet moved into this persistence composition root.
+    pub fn sqlite_pool_compat(&self) -> &sqlx::SqlitePool {
+        self.stores.sqlite_pool_compat()
+    }
+
+    /// Project repository assembled inside persistence.
+    pub fn projects(&self) -> projects::repository::ProjectRepo {
+        projects::repository::ProjectRepo::new(self.sqlite_pool_compat().clone())
+    }
+
+    /// Pipeline repository assembled inside persistence.
+    pub fn pipelines(&self) -> projects::pipelines::PipelineRepo {
+        projects::pipelines::PipelineRepo::new(self.sqlite_pool_compat().clone())
+    }
+
+    /// Secret repository assembled inside persistence.
+    pub fn secrets(&self) -> projects::secrets::SecretRepo {
+        projects::secrets::SecretRepo::new(self.sqlite_pool_compat().clone())
+    }
+
     /// Other business paths migrate in later tickets.
     pub fn into_legacy_bundle(self) -> StoreBundle {
         self.stores
@@ -138,12 +190,25 @@ impl SqlitePersistence {
 }
 
 /// PostgreSQL 的首个业务组合入口。其余仓储暂经旧 store 过渡。
+#[derive(Debug, Clone)]
 pub struct PostgresPersistence {
     store: PgStore,
+    execution: execution::PostgresExecutionStore,
+    triggers: triggers::PostgresTriggerRepo,
     auth: security::postgres_auth::PostgresAuth,
 }
 
 impl PostgresPersistence {
+    /// Assemble execution repositories from the transitional PostgreSQL store.
+    pub fn execution_from_legacy_store(store: &PgStore) -> execution::PostgresExecutionStore {
+        execution::PostgresExecutionStore::new(store.pool_for_maintenance().clone())
+    }
+
+    /// Assemble trigger repositories from the transitional PostgreSQL store.
+    pub fn triggers_from_legacy_store(store: &PgStore) -> triggers::PostgresTriggerRepo {
+        triggers::PostgresTriggerRepo::new(store.pool_for_maintenance().clone())
+    }
+
     /// Assemble migrated authentication operations while other domains still use PgStore.
     pub fn auth_from_legacy_store(store: &PgStore) -> security::postgres_auth::PostgresAuth {
         security::postgres_auth::PostgresAuth::new(store.pool_for_maintenance().clone())
@@ -186,6 +251,17 @@ impl PostgresPersistence {
     /// Agent registration and upgrade metadata for this installation.
     pub fn agents(&self) -> agents::postgres::AgentRepo {
         agents::postgres::AgentRepo::from_store(&self.store)
+    }
+
+    /// PostgreSQL build/job repository with dialect-specific SQL and locking.
+    pub fn execution(&self) -> execution::PostgresExecutionStore {
+        self.execution.clone()
+    }
+
+    /// PostgreSQL trigger repository with the same row and state contract as
+    /// the SQLite trigger repository.
+    pub fn triggers(&self) -> triggers::PostgresTriggerRepo {
+        self.triggers.clone()
     }
 
     /// Connect to the configured PostgreSQL database and apply business migrations.
@@ -251,7 +327,15 @@ impl PostgresPersistence {
                 ));
             }
         }
-        Ok(Self { store, auth })
+        let execution =
+            execution::PostgresExecutionStore::new(store.pool_for_maintenance().clone());
+        let triggers = triggers::PostgresTriggerRepo::new(store.pool_for_maintenance().clone());
+        Ok(Self {
+            store,
+            execution,
+            triggers,
+            auth,
+        })
     }
 
     /// Whether this installation still needs its first administrator.

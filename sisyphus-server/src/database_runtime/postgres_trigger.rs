@@ -1,6 +1,6 @@
 //! PostgreSQL cron and SCM poll trigger progression.
 
-use sisyphus_persistence::postgres::BusinessManagement;
+use sisyphus_persistence::postgres::{BusinessManagement, TriggerStore};
 use std::{path::PathBuf, sync::Arc};
 
 use sisyphus_storage::{
@@ -24,26 +24,28 @@ use crate::{
 pub(super) struct PgTriggerEngine {
     store: PgStore,
     engine: PgEngine,
+    triggers: TriggerStore,
     probe: Arc<dyn ScmProbe>,
 }
 
 impl PgTriggerEngine {
-    pub(super) fn new(store: PgStore, master_key_path: PathBuf, probe: Arc<dyn ScmProbe>) -> Self {
+    pub(super) fn new(
+        store: PgStore,
+        master_key_path: PathBuf,
+        probe: Arc<dyn ScmProbe>,
+        triggers: TriggerStore,
+    ) -> Self {
         let engine = PgEngine::new(store.clone(), master_key_path);
         Self {
             store,
             engine,
+            triggers,
             probe,
         }
     }
 
     pub(super) async fn tick(&self, now: i64) -> Result<(), StoreError> {
-        for trigger in self
-            .store
-            .business_management()
-            .list_enabled_triggers()
-            .await?
-        {
+        for trigger in self.triggers.list_enabled().await? {
             let result = match trigger.kind {
                 TriggerKind::Cron => self.tick_cron(&trigger, now).await,
                 TriggerKind::Poll => self.tick_poll(&trigger, now).await,
@@ -89,10 +91,7 @@ impl PgTriggerEngine {
                 },
             )
             .await?;
-        self.store
-            .business_management()
-            .record_trigger_probe(trigger.id, due, None)
-            .await?;
+        self.triggers.record_probe(trigger.id, due, None).await?;
         Ok(())
     }
 
@@ -110,24 +109,20 @@ impl PgTriggerEngine {
         };
         match self.probe.probe_head(&project).await {
             Err(error) => {
-                management
-                    .record_trigger_probe(trigger.id, now, Some(&error))
+                self.triggers
+                    .record_probe(trigger.id, now, Some(&error))
                     .await?;
             }
             Ok(None) => {
-                management
-                    .record_trigger_probe(trigger.id, now, None)
-                    .await?;
+                self.triggers.record_probe(trigger.id, now, None).await?;
             }
             Ok(Some(head)) if trigger.baseline_commit.is_none() => {
-                management
-                    .record_trigger_baseline(trigger.id, &head, now)
+                self.triggers
+                    .record_baseline(trigger.id, &head, now)
                     .await?;
             }
             Ok(Some(head)) if trigger.baseline_commit.as_deref() == Some(&head) => {
-                management
-                    .record_trigger_probe(trigger.id, now, None)
-                    .await?;
+                self.triggers.record_probe(trigger.id, now, None).await?;
             }
             Ok(Some(head)) => {
                 let (commit, revision) = match project.scm_type {
@@ -153,17 +148,13 @@ impl PgTriggerEngine {
                     .await
                 {
                     Ok(_) => {
-                        management
-                            .record_trigger_baseline(trigger.id, &head, now)
+                        self.triggers
+                            .record_baseline(trigger.id, &head, now)
                             .await?;
                     }
                     Err(error) => {
-                        management
-                            .record_trigger_probe(
-                                trigger.id,
-                                now,
-                                Some(&format!("触发构建失败：{error}")),
-                            )
+                        self.triggers
+                            .record_probe(trigger.id, now, Some(&format!("触发构建失败：{error}")))
                             .await?;
                     }
                 }
@@ -223,7 +214,15 @@ pub(super) async fn run(runtime: Runtime) {
             master_key_path: runtime.config.master_key_path.clone(),
             bins: ScmBins::default(),
         });
-        let engine = PgTriggerEngine::new(store, runtime.config.master_key_path.clone(), probe);
+        let Some(persistence) = runtime.persistence.read().await.clone() else {
+            continue;
+        };
+        let engine = PgTriggerEngine::new(
+            store,
+            runtime.config.master_key_path.clone(),
+            probe,
+            persistence.triggers(),
+        );
         if let Err(error) = engine.tick(now_ms()).await {
             tracing::warn!(%error, "PostgreSQL trigger loop failed");
         }

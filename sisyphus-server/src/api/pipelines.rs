@@ -21,9 +21,9 @@ use super::auth::AuthContext;
 use super::builds::{BuildStatusDto, TriggerSourceDto};
 use super::error::{ApiError, ErrorBody, parse_body};
 use super::policy::{RequireAdmin, RequireViewer};
-use crate::store::builds::{BuildRow, BuildStatus};
 use crate::store::pipelines::PipelineListItem;
 use sisyphus_model::pipeline::Pipeline;
+use sisyphus_persistence::execution::{BuildRow, BuildStatus};
 
 /// PUT 请求体：Pipeline 定义（sisyphus-model JSON 形态）。
 ///
@@ -267,7 +267,7 @@ pub async fn stats(
     }
 
     let requested_window = parse_stats_window(query.window.as_deref());
-    let builds = &state.stores.builds;
+    let builds = &state.builds;
     let total_builds = builds
         .count_by_project(access.project.id, &pipeline, None)
         .await?;
@@ -398,7 +398,7 @@ mod tests {
             pipeline_name: "main".into(),
             number,
             status,
-            trigger: crate::store::builds::TriggerSource::Manual,
+            trigger: sisyphus_persistence::execution::TriggerSource::Manual,
             trigger_detail: r#"{"by":"tester"}"#.into(),
             attempt: 1,
             snapshot: "{}".into(),

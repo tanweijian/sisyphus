@@ -1,4 +1,9 @@
 //! PostgreSQL project, Pipeline and settings business persistence.
+
+/// PostgreSQL execution repositories (builds and jobs).
+pub use crate::execution::PostgresExecutionStore as ExecutionStore;
+/// PostgreSQL trigger repository backed by the same business management pool.
+pub use crate::triggers::PostgresTriggerRepo as TriggerStore;
 use sisyphus_model::{
     pipeline::{Pipeline, Revision},
     role::Role,

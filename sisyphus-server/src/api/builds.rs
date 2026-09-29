@@ -36,9 +36,9 @@ use super::AppState;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::{RequireAdmin, RequireRunner, RequireViewer};
 use crate::engine::{ParameterOverride, StartBuildInput, TriggerDetail};
-use crate::store::builds::{BuildRow, BuildStatus, TriggerSource};
-use crate::store::jobs::JobStatus;
 use crate::store::now_ms;
+use sisyphus_persistence::execution::JobStatus;
+use sisyphus_persistence::execution::{BuildRow, BuildStatus, TriggerSource};
 
 /// 列表单页条数上限（防拖全表；页大小由调用侧在 limit 内自选）。
 pub const BUILDS_PAGE_MAX: i64 = 100;
@@ -480,7 +480,7 @@ pub async fn rerun(
         }
         RerunModeDto::FromFailed => {
             // 从失败任务重跑：同号 attempt+1（成功任务保留），再 drive 重开失败任务。
-            let rerun = state.stores.builds
+            let rerun = state.builds
                 .rerun_from_failed(build.id)
                 .await?
                 .ok_or_else(|| {
@@ -527,7 +527,7 @@ pub async fn list(
     let (limit, page) = parse_paging(&query)?;
     let status = parse_status_filter(&query)?;
     let offset = (page - 1) * limit;
-    let repo = &state.stores.builds;
+    let repo = &state.builds;
     let rows = repo
         .list_page(access.project.id, &pipeline, status, limit, offset)
         .await?;
@@ -582,7 +582,7 @@ pub async fn list_project(
             }],
         )
     })?;
-    let repo = &state.stores.builds;
+    let repo = &state.builds;
     let rows = repo
         .list_project_page(access.project.id, pipeline, status, limit, offset)
         .await?;
@@ -620,7 +620,7 @@ pub async fn detail(
     Path((_project, pipeline, number)): Path<(String, String, i64)>,
 ) -> Result<Json<BuildDetailResponse>, ApiError> {
     let build = load_build(&state, &access.project.id, &pipeline, number).await?;
-    let jobs = state.stores.jobs.list_by_build(build.id).await?;
+    let jobs = state.jobs.list_by_build(build.id).await?;
     let now = now_ms();
     let elapsed_ms = elapsed(&build, now);
     let stages = stage_views(&build, &jobs);
@@ -767,7 +767,7 @@ pub(crate) fn elapsed(row: &BuildRow, now: i64) -> Option<i64> {
 /// 阶段视图：按构建快照的阶段序，逐阶段挂其任务行（含 attempt 历史）。
 pub(crate) fn stage_views(
     build: &BuildRow,
-    jobs: &[crate::store::jobs::JobRow],
+    jobs: &[sisyphus_persistence::execution::JobRow],
 ) -> Vec<StageViewDto> {
     let snapshot: BuildSnapshot = match serde_json::from_str(&build.snapshot) {
         Ok(s) => s,
@@ -794,7 +794,7 @@ pub(crate) fn stage_views(
 }
 
 /// 快照损坏时的退化聚合：按 stage_index 分组、阶段名空。
-fn stages_by_index(jobs: &[crate::store::jobs::JobRow]) -> Vec<StageViewDto> {
+fn stages_by_index(jobs: &[sisyphus_persistence::execution::JobRow]) -> Vec<StageViewDto> {
     let mut indices: Vec<i32> = jobs.iter().map(|j| j.stage_index).collect();
     indices.sort_unstable();
     indices.dedup();
@@ -813,7 +813,7 @@ fn stages_by_index(jobs: &[crate::store::jobs::JobRow]) -> Vec<StageViewDto> {
 }
 
 /// 任务行 → 任务视图。
-fn job_view(j: &crate::store::jobs::JobRow) -> JobViewDto {
+fn job_view(j: &sisyphus_persistence::execution::JobRow) -> JobViewDto {
     JobViewDto {
         id: j.id,
         name: j.name.clone(),

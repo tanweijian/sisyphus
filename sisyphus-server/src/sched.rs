@@ -36,16 +36,17 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use sisyphus_persistence::SqlitePersistence;
 use sisyphus_storage::bundle::StoreBundle;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::engine::Engine;
 use crate::events::{Event, EventBus};
 use crate::store::agents::{AgentRepo, AgentRow};
-use crate::store::builds::{BuildRepo, BuildStatus};
-use crate::store::jobs::{DependencyState, JobRepo, JobRow, JobStatus};
 use crate::store::projects::ProjectRepo;
 use crate::store::{StoreError, now_ms};
+use sisyphus_persistence::execution::{BuildRepo, BuildStatus};
+use sisyphus_persistence::execution::{DependencyState, JobRepo, JobRow, JobStatus};
 
 /// 调度循环周期 tick（超时/宽限/匹配兜底唤醒；秒级整秒，sleep 用）。
 const LOOP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
@@ -226,9 +227,11 @@ pub struct Scheduler {
 }
 
 impl Scheduler {
-    /// 装配：engine（编排推进）+ 下发端口（grpc 会话面）+ orphan 宽限分钟。
-    pub fn new(
+    /// Assemble the scheduler from the business persistence root while
+    /// retaining the infrastructure bundle for snapshot/maintenance helpers.
+    pub fn new_from_persistence(
         engine: Engine,
+        persistence: &SqlitePersistence,
         stores: &StoreBundle,
         dispatcher: Arc<dyn JobDispatcher>,
         orphan_grace_minutes: i64,
@@ -236,16 +239,33 @@ impl Scheduler {
         let (tx, rx) = mpsc::channel(LOOP_CAPACITY);
         Self {
             engine,
-            builds: stores.builds.clone(),
-            jobs: stores.jobs.clone(),
+            builds: persistence.builds(),
+            jobs: persistence.jobs(),
             agents: AgentRepo::from_bundle(stores),
-            projects: ProjectRepo::new(stores.sqlite_pool_compat().clone()),
+            projects: ProjectRepo::new(persistence.sqlite_pool_compat().clone()),
             stores: stores.clone(),
             dispatcher,
             orphan_grace_ms: orphan_grace_minutes.max(0) * 60_000,
             tx,
             rx: Some(rx),
         }
+    }
+
+    /// 装配：engine（编排推进）+ 下发端口（grpc 会话面）+ orphan 宽限分钟。
+    pub fn new(
+        engine: Engine,
+        stores: &StoreBundle,
+        dispatcher: Arc<dyn JobDispatcher>,
+        orphan_grace_minutes: i64,
+    ) -> Self {
+        let persistence = SqlitePersistence::from_legacy_bundle(stores.clone());
+        Self::new_from_persistence(
+            engine,
+            &persistence,
+            stores,
+            dispatcher,
+            orphan_grace_minutes,
+        )
     }
 
     /// 调度器句柄（grpc 面转发任务事件、REST 面取消构建）。
@@ -811,10 +831,10 @@ mod tests {
     use super::*;
     use crate::engine::{StartBuildInput, TriggerDetail};
     use crate::store::agents::PendingUpgrade;
-    use crate::store::builds::TriggerSource;
     use crate::store::pipelines::PipelineRepo;
     use crate::store::projects::{NewProject, ProjectRepo, ScmType};
     use sisyphus_model::pipeline::{Job, Pipeline, Shell, Stage, Step};
+    use sisyphus_persistence::execution::TriggerSource;
     use std::sync::atomic::{AtomicI64, Ordering};
 
     /// 内存 fake 下发端口：记录下发/取消/升级；`online=false` 模拟「Agent 无
@@ -975,7 +995,7 @@ mod tests {
     }
 
     /// 触发一条构建（手动）→ 返回构建行。
-    async fn start_build(t: &T) -> crate::store::builds::BuildRow {
+    async fn start_build(t: &T) -> sisyphus_persistence::execution::BuildRow {
         t.sched
             .engine
             .start_build(StartBuildInput {
@@ -1046,7 +1066,7 @@ mod tests {
         let producer = t
             .sched
             .jobs
-            .insert(crate::store::jobs::NewJob {
+            .insert(sisyphus_persistence::execution::NewJob {
                 build_id: build.id,
                 stage_index: 0,
                 name: "producer".into(),
@@ -1063,7 +1083,7 @@ mod tests {
         let consumer = t
             .sched
             .jobs
-            .insert(crate::store::jobs::NewJob {
+            .insert(sisyphus_persistence::execution::NewJob {
                 build_id: build.id,
                 stage_index: 0,
                 name: "compile".into(),
@@ -1233,7 +1253,7 @@ mod tests {
             1,
             "CancelBuild 下发"
         );
-        let build_row = crate::store::builds::BuildRepo::new(t.pool.clone())
+        let build_row = sisyphus_persistence::execution::BuildRepo::new(t.pool.clone())
             .get(build.id)
             .await
             .expect("查")
@@ -1323,7 +1343,7 @@ mod tests {
     async fn reconstruct_drives_non_terminal_builds_and_assembles_spec() {
         let t = fixture(vec![], vec![]).await;
         let build = start_build(&t).await;
-        let build_row = crate::store::builds::BuildRepo::new(t.pool.clone())
+        let build_row = sisyphus_persistence::execution::BuildRepo::new(t.pool.clone())
             .get(build.id)
             .await
             .expect("查")
@@ -1339,7 +1359,7 @@ mod tests {
         assert_eq!(jobs.len(), 1, "重建后阶段任务已组装");
         assert_eq!(jobs[0].status, JobStatus::Queued);
         assert!(jobs[0].spec_json.is_some(), "spec 快照已组装");
-        let build_row = crate::store::builds::BuildRepo::new(t.pool.clone())
+        let build_row = sisyphus_persistence::execution::BuildRepo::new(t.pool.clone())
             .get(build.id)
             .await
             .expect("查")

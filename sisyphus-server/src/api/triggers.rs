@@ -1,5 +1,5 @@
 //! 触发器 REST 端点（票 B2c-T6，ADR-0016）：cron / poll 触发源 CRUD（项目
-//! admin 档）。消费 [`crate::trigger`] 的 spec 解析/校验与 [`crate::store::triggers`]
+//! admin 档）。消费 [`crate::trigger`] 的 spec 解析/校验与 [`sisyphus_persistence::triggers`]
 //! repo；触发源本身（cron 扫表 + poll 轮询）由 [`crate::trigger::TriggerEngine`]
 //! 后台驱动，本模块只做配置面。
 //!
@@ -28,8 +28,8 @@ use utoipa::ToSchema;
 use super::AppState;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::RequireAdmin;
-use crate::store::triggers::{TriggerInput, TriggerKind, TriggerRow};
 use crate::trigger::{CronSpec, PollSpec, SpecError};
+use sisyphus_persistence::triggers::{TriggerInput, TriggerKind, TriggerRow};
 
 // ---------------------------------------------------------------------------
 // DTO
@@ -318,7 +318,7 @@ pub async fn patch(
     if !old_enabled && new_enabled && kind == TriggerKindDto::Poll {
         // poll 启用：清基线 → 下次探测记当前 head 作基线、不触发（禁用期间
         // 落地的提交随基线一并吸收）。
-        state.stores.triggers.reset_baseline(row.id).await?;
+        state.triggers.reset_baseline(row.id).await?;
     }
     let fresh = state
         .stores

@@ -39,9 +39,9 @@ use crate::logs::{self, JobEndEvent, LogStreamEvent};
 use crate::store::ArchiveIndex;
 use crate::store::LogLocation;
 use crate::store::LogStore;
-use crate::store::builds::BuildRow;
-use crate::store::jobs::JobRow;
 use futures::StreamExt;
+use sisyphus_persistence::execution::BuildRow;
+use sisyphus_persistence::execution::JobRow;
 use sisyphus_proto::agent::LogBatch;
 use tokio::io::AsyncWriteExt;
 
@@ -162,7 +162,7 @@ impl LogTail {
 
     /// 复核任务终态：终态即合成 job_end 入队、置 done（队列发完关流）。
     async fn check_terminal(&mut self) {
-        let job = match self.state.stores.jobs.get(self.loc.job_id).await {
+        let job = match self.state.jobs.get(self.loc.job_id).await {
             Ok(Some(job)) => job,
             _ => return, // 行不存在/查库失败：不合成终态（下一轮再试）
         };
@@ -711,7 +711,7 @@ pub(super) async fn load_job(
     job_name: &str,
     attempt: i32,
 ) -> Result<JobRow, ApiError> {
-    let jobs = state.stores.jobs.list_by_build(build.id).await?;
+    let jobs = state.jobs.list_by_build(build.id).await?;
     jobs.into_iter()
         .find(|j| j.name == job_name && j.attempt == attempt)
         .ok_or_else(|| {

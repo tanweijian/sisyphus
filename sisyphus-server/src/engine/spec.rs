@@ -26,8 +26,8 @@ use sisyphus_model::variables::{Resolver, UndefinedPolicy};
 use sisyphus_model::when;
 
 use crate::secrets::MasterKey;
-use crate::store::builds::BuildRow;
 use crate::store::projects::{Project, ScmType};
+use sisyphus_persistence::execution::BuildRow;
 
 use super::TriggerDetail;
 
@@ -450,8 +450,8 @@ mod tests {
             project_id: 1,
             pipeline_name: "release".into(),
             number: 7,
-            status: crate::store::builds::BuildStatus::Running,
-            trigger: crate::store::builds::TriggerSource::Manual,
+            status: sisyphus_persistence::execution::BuildStatus::Running,
+            trigger: sisyphus_persistence::execution::TriggerSource::Manual,
             trigger_detail: "{}".into(),
             attempt: 1,
             snapshot: String::new(),

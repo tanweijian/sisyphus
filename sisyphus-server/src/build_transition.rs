@@ -2,7 +2,7 @@
 
 use crate::metrics::record_build_terminal;
 use crate::store::StoreError;
-use crate::store::builds::{BuildRepo, BuildStatus};
+use sisyphus_persistence::execution::{BuildRepo, BuildStatus};
 
 /// 条件状态更新；只有本次进入终态才记录指标。
 pub(crate) async fn transition(

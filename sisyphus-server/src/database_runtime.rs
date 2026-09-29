@@ -55,6 +55,7 @@ const INSTALLATION_COMPLETE_FILE: &str = "installation.complete";
 struct Runtime {
     config: Arc<Config>,
     postgres: Arc<tokio::sync::RwLock<Option<PgStore>>>,
+    persistence: Arc<tokio::sync::RwLock<Option<PostgresPersistence>>>,
     database_lock: Arc<tokio::sync::Mutex<Option<InstanceLock>>>,
     setup_access: Option<SetupAccess>,
     completion: Arc<tokio::sync::Mutex<()>>,
@@ -90,7 +91,7 @@ impl Runtime {
     async fn new(config: Config) -> Result<Self, PgError> {
         let identity_path = config.data_dir.join(INSTALLATION_ID_FILE);
         let complete_path = config.data_dir.join(INSTALLATION_COMPLETE_FILE);
-        let postgres = match &config.database {
+        let persistence = match &config.database {
             DatabaseConfig::Postgres(settings) => {
                 match PostgresPersistence::open(
                     &settings.into(),
@@ -99,7 +100,7 @@ impl Runtime {
                 )
                 .await
                 {
-                    Ok(persistence) => Some(persistence.into_legacy_store()),
+                    Ok(persistence) => Some(persistence),
                     Err(
                         error @ (PgError::Connect(_)
                         | PgError::Privilege(_)
@@ -113,23 +114,26 @@ impl Runtime {
             }
             _ => None,
         };
-        let setup_needed = match &postgres {
-            Some(store) => auth_store(store).setup_needed().await?,
+        let setup_needed = match &persistence {
+            Some(persistence) => persistence.setup_needed().await?,
             None => true,
         };
         // SQLite validates the local master key before assembling the normal
         // service surface. Keep PostgreSQL startup fail-fast as well: a
         // missing or corrupt key must stop the instance before it can accept
         // requests that would later fail while reading or writing secrets.
-        if postgres.is_some() && !setup_needed {
+        if persistence.is_some() && !setup_needed {
             ensure_master_key(&config).map_err(|error| match error {
                 crate::secrets::SecretsError::Io(error) => PgError::Io(error),
                 error => PgError::Query(format!("主密钥初始化失败：{error}")),
             })?;
         }
-        if postgres.is_some() && !setup_needed && !complete_path.is_file() {
+        if persistence.is_some() && !setup_needed && !complete_path.is_file() {
             write_identity(&complete_path, "complete").map_err(PgError::Io)?;
         }
+        let postgres = persistence
+            .as_ref()
+            .map(|value| value.clone().into_legacy_store());
         let s3 = if let (Some(store), Some(configured)) = (&postgres, &config.s3) {
             let client = S3Client::new(configured).map_err(|e| PgError::Query(e.to_string()))?;
             client
@@ -148,6 +152,7 @@ impl Runtime {
         Ok(Self {
             config: Arc::new(config),
             postgres: Arc::new(tokio::sync::RwLock::new(postgres)),
+            persistence: Arc::new(tokio::sync::RwLock::new(persistence)),
             database_lock: Arc::new(tokio::sync::Mutex::new(None)),
             setup_access: setup_needed.then(SetupAccess::new),
             completion: Arc::new(tokio::sync::Mutex::new(())),
@@ -642,7 +647,8 @@ async fn setup_complete(
                 return Err(ApiError::not_found());
             }
             *runtime.database_lock.lock().await = Some(lock);
-            *runtime.postgres.write().await = Some(persistence.into_legacy_store());
+            *runtime.postgres.write().await = Some(persistence.clone().into_legacy_store());
+            *runtime.persistence.write().await = Some(persistence);
             if let Some(access) = &runtime.setup_access {
                 access.invalidate();
             }
@@ -1942,7 +1948,8 @@ mod tests {
             .unwrap();
         assert_eq!(started.status(), StatusCode::ACCEPTED);
         let store = runtime.postgres.read().await.as_ref().unwrap().clone();
-        let execution = store.execution();
+        let execution =
+            sisyphus_persistence::PostgresPersistence::execution_from_legacy_store(&store);
         let engine =
             postgres_engine::PgEngine::new(store.clone(), runtime.config.master_key_path.clone());
         let agents = sisyphus_persistence::agents::postgres::AgentRepo::from_store(&store);
@@ -2316,6 +2323,7 @@ mod tests {
             store.clone(),
             runtime.config.master_key_path.clone(),
             probe.clone(),
+            sisyphus_persistence::PostgresPersistence::triggers_from_legacy_store(&store),
         );
         let clock = now_ms();
         triggers.tick(clock + 60_000).await.unwrap();

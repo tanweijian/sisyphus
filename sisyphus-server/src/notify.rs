@@ -18,9 +18,9 @@ use crate::api::AppState;
 use crate::engine;
 use crate::events::{Event, EventBus};
 use crate::secrets::{MasterKey, decrypt};
-use crate::store::builds::BuildStatus;
 use crate::store::smtp_config::SmtpConfigRow;
 use crate::store::smtp_config::SmtpTls;
+use sisyphus_persistence::execution::BuildStatus;
 
 use lettre::message::Mailbox;
 use lettre::transport::smtp::AsyncSmtpTransport;
@@ -247,7 +247,7 @@ pub fn spawn_notifier<S: MailSender + 'static>(
 ) -> tokio::task::JoinHandle<()> {
     // BuildRepo 供读构建快照（notification 配置）+ trigger_detail（触发者）；
     // engine 未暴露 get，此处自持一份共池 repo（与 engine 同池，零额外连接）。
-    let builds = state.stores.builds.clone();
+    let builds = state.builds.clone();
     // 订阅先于 spawn——广播通道只投递订阅后的事件，spawn 内订阅会丢「订阅前
     // 已发」事件（启动竞态）。这里同步订阅，调用侧 spawn_notifier 后再发事件
     // 即不漏（容量 64 缓冲到 spawned 任务消费前）。
@@ -380,7 +380,7 @@ impl SmtpConnection {
 mod tests {
     use super::*;
     use crate::events::Event;
-    use crate::store::builds::BuildStatus;
+    use sisyphus_persistence::execution::BuildStatus;
 
     fn terminal_event(status: BuildStatus) -> Event {
         Event::BuildStatus {
@@ -417,7 +417,7 @@ mod tests {
             build_id: 1,
             stage_index: 0,
             name: "compile".into(),
-            status: crate::store::jobs::JobStatus::Succeeded,
+            status: sisyphus_persistence::execution::JobStatus::Succeeded,
             attempt: 1,
         }));
     }
