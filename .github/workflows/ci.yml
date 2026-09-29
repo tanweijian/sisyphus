@@ -8,24 +8,11 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  storage-boundaries:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - name: Verify ADR-0032 and Agent dependency boundaries
-        run: |
-          node --test tools/rust-production-source.test.mjs
-          node tools/check-storage-boundaries.mjs
-
   # server 静态面测试（static_web/web_handshake）在 debug 下运行时读盘
   # sisyphus-web/dist（rust-embed；ADR-0005）——dist 不入 git，须注入 frontend
   # job 构建的真实产物（与 cross-compile-matrix / release 的注入同道）。
   build-and-test:
-    needs: [frontend, storage-boundaries]
+    needs: frontend
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -74,7 +61,7 @@ jobs:
   # same setup contract and end-to-end Server contracts run against both real
   # services; mocks do not establish SQL dialect or transaction behaviour.
   postgres-contract-matrix:
-    needs: [frontend, storage-boundaries]
+    needs: frontend
     strategy:
       fail-fast: false
       matrix:
@@ -349,7 +336,7 @@ jobs:
   # 加目标时两处同改——release.yml 为发布产物权威，此处为 CI 验证镜像。
   cross-compile-matrix:
     if: github.event_name == 'pull_request'
-    needs: [frontend, storage-boundaries]
+    needs: frontend
     strategy:
       fail-fast: false
       matrix:

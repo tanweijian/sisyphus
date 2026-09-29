@@ -14,7 +14,7 @@ sisyphus 是自托管 CI 平台（单二进制 Server + 全平台 Agent），完
 | sqlx-cli | 任意稳定版 | 仅改编译期 `sqlx::query!` 查询时生成 `.sqlx/` 离线校验 |
 | Node + npm | 见 `sisyphus-web/package.json` 的 `engines.node`（Node 24+） | 仅改 `sisyphus-web/` 前端 |
 
-Rust 工具链用 vendored protoc，无需系统 protoc（ADR-0009）。Node 还用于 `tools/` 的存储依赖边界检查，无需在仓库根安装 npm 依赖。
+Rust 工具链用 vendored protoc，无需系统 protoc（ADR-0009）。Node 仅用于 `sisyphus-web/` 前端工程，无需在仓库根安装 npm 依赖。
 
 ## 构建 / 测试 / lint
 
@@ -33,7 +33,6 @@ CI（`.github/workflows/ci.yml`）跑这些检查；本地先过一遍省一轮 
 - `cargo test --workspace` —— Rust 全量测试。依赖前端构建产物的内嵌面用例（`static_web` / `web_handshake`）在 `sisyphus-web/dist` 未构建时跳过并在输出留痕（Node 仅前端改动需要）；CI 的 build-and-test 经 frontend job 产物注入真实 dist，这些用例始终真跑——本地要跑全量先在 `sisyphus-web/` 执行 `npm run build`
 - `cargo clippy --workspace -- -D warnings` —— lint
 - `cargo run -p sisyphus-codegen -- check` —— 生成产物未漂移（model 改后未 gen 或被手改即红；需重生成跑 `cargo run -p sisyphus-codegen`）
-- `node --test tools/rust-production-source.test.mjs` 和 `node tools/check-storage-boundaries.mjs` —— ADR-0032 package、Server 生产路径和 Agent 依赖边界；分层契约与 PostgreSQL 14/18 矩阵见 [存储架构](docs/storage-architecture.md)
 - 改前端时在 `sisyphus-web/` 跑 `npm ci && npm run check`（= typecheck + vitest〔含 API 清单防漂移〕+ i18n 对账），再 `npm run build` 与 `npm run smoke`（headless 15 条主路径冒烟，含 404 认证面）
 
 格式统一用 `cargo fmt --all`（仓库有 `style: cargo fmt` 提交记录）；fmt 非 CI 强制，提交前自行跑。Agent 矩阵额外在 Windows 上构建/测试 `sisyphus-agent`——agent 只依赖 proto，跨平台独立可测。

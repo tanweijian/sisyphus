@@ -30,6 +30,5 @@ SQLite 的 API 状态、Engine、调度器和触发器共享一个 `SqlitePersis
 - `cargo test -p sisyphus-storage`：注入迁移、事务回滚、升级前备份、Local 对象 API；PostgreSQL 基础设施契约使用独立真实数据库。
 - `cargo test -p sisyphus-persistence`：SQLite 业务契约；CI 的 PostgreSQL 14/18 矩阵在真实服务上验证 Setup、身份、项目、构建、Agent、对象发布及历史 schema/key。
 - `cargo test -p sisyphus-server`：现有 API/Engine、认证、调度、REST/gRPC、上传/下载和日志流程；真实 PostgreSQL 闭环由同一矩阵运行。
-- `node tools/check-storage-boundaries.mjs`：package 依赖、Agent 依赖闭包、Server 生产源码和兼容导出；普通 CI 与发布构建共同依赖此门槛。
 
 备份、恢复与升级步骤见 [数据库后端运维](database-backend-operations.md) 和 [存储运维](storage-operations.md)。
