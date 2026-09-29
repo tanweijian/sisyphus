@@ -111,7 +111,7 @@ async fn wait_for_database_lock(server: &mut Server, store: &sisyphus_storage::p
 
 #[test]
 fn two_server_processes_cannot_share_a_data_directory() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.test-temp");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
     std::fs::create_dir_all(&root).expect("test root");
     let dir = tempfile::tempdir_in(root).expect("data directory");
     let mut first = Server::start(dir.path());
@@ -167,7 +167,7 @@ fn two_server_processes_cannot_share_a_data_directory() {
 async fn two_postgres_server_processes_cannot_share_an_installation() {
     use sisyphus_storage::postgres::Connection;
 
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.test-temp");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
     std::fs::create_dir_all(&root).expect("test root");
     let first_dir = tempfile::tempdir_in(&root).expect("first data directory");
     let second_dir = tempfile::tempdir_in(&root).expect("second data directory");

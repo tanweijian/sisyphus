@@ -1,6 +1,5 @@
 # Rust 构建产物（含 proto 生成物——生成到 OUT_DIR，不进 git，ADR-0009）
 /target/
-.test-temp/
 /.cargo-target-*/
 **/*.rs.bk
 

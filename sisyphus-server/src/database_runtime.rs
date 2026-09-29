@@ -1215,7 +1215,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields"]
     async fn postgres_setup_failures_can_retry_without_sqlite_fallback() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.test-temp");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
         std::fs::create_dir_all(&root).expect("test root");
         let dir = tempfile::tempdir_in(root).expect("data dir");
         let read = |name: &str| {
@@ -2100,7 +2100,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .state,
-            sisyphus_storage::postgres::artifacts::ArtifactSetState::Ready
+            sisyphus_persistence::artifacts::postgres::ArtifactSetState::Ready
         );
 
         use sisyphus_storage::logs::{LogStore, LogStream, LogStreamEvent};
