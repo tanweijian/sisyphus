@@ -735,11 +735,66 @@ impl JobRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::registry::NewAgent;
     use crate::execution::builds::{BuildRepo, StartBuild, TriggerSource};
     use crate::projects::repository::{NewProject, ProjectRepo, ScmType};
     use sisyphus_model::pipeline::Revision;
     use sisyphus_model::pipeline::{Job, Pipeline, Shell, Stage, Step};
     use sisyphus_model::validate::BuildSnapshot;
+
+    struct TestAgentRepo {
+        pool: SqlitePool,
+    }
+
+    struct TestAgent {
+        id: i64,
+    }
+
+    impl TestAgentRepo {
+        fn new(pool: SqlitePool) -> Self {
+            Self { pool }
+        }
+
+        async fn create(&self, input: NewAgent) -> Result<TestAgent, StoreError> {
+            let at = crate::database::now_ms();
+            let result = sqlx::query(
+                "INSERT INTO agents (name, token_hash, system_labels, custom_labels, max_concurrency, register_code_hash, register_code_expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(input.name)
+            .bind(input.token_hash)
+            .bind(input.system_labels)
+            .bind(input.custom_labels)
+            .bind(input.max_concurrency)
+            .bind(input.register_code_hash)
+            .bind(input.register_code_expires_at)
+            .bind(at)
+            .bind(at)
+            .execute(&self.pool)
+            .await?;
+            Ok(TestAgent {
+                id: result.last_insert_rowid(),
+            })
+        }
+
+        async fn mark_online(
+            &self,
+            id: i64,
+            labels: &str,
+            concurrency: Option<i32>,
+            at: i64,
+        ) -> Result<bool, StoreError> {
+            let result = sqlx::query(
+                "UPDATE agents SET online = 1, system_labels = ?, max_concurrency = COALESCE(?, max_concurrency), last_seen_at = ? WHERE id = ?",
+            )
+            .bind(labels)
+            .bind(concurrency)
+            .bind(at)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+            Ok(result.rows_affected() > 0)
+        }
+    }
 
     /// 独立临时目录 + 已迁移库 + 预置项目 + 一个 queued 构建（store 缝形态）。
     async fn fixture() -> (tempfile::TempDir, SqlitePool, i64) {
@@ -827,7 +882,7 @@ mod tests {
         let (_dir, pool, build_id) = fixture().await;
         let repo = JobRepo::new(pool.clone());
         // 先建真实 Agent 行（agent_id 为外键，引用必须存在）。
-        let agent = crate::agents::registry::AgentRepo::new(pool.clone())
+        let agent = TestAgentRepo::new(pool.clone())
             .create(crate::agents::registry::NewAgent {
                 name: "linux-1".into(),
                 token_hash: "sisa-hash-linux-1".into(),
@@ -1059,7 +1114,7 @@ mod tests {
         let (_dir, pool, build_id) = fixture().await;
         let repo = JobRepo::new(pool.clone());
         // 两个真实 Agent（agent_id 为外键，引用必须存在）。
-        let agents = crate::agents::registry::AgentRepo::new(pool.clone());
+        let agents = TestAgentRepo::new(pool.clone());
         let agent_a = agents
             .create(crate::agents::registry::NewAgent {
                 name: "linux-1".into(),
@@ -1185,7 +1240,7 @@ mod tests {
     #[tokio::test]
     async fn dispatch_occupies_slot_and_revert_returns_to_pool() {
         let (_dir, pool, build_id) = fixture().await;
-        let agents = crate::agents::registry::AgentRepo::new(pool.clone());
+        let agents = TestAgentRepo::new(pool.clone());
         let agent = agents
             .create(crate::agents::registry::NewAgent {
                 name: "linux-1".into(),
@@ -1354,7 +1409,7 @@ mod tests {
     #[tokio::test]
     async fn agent_offline_marks_running_unknown_and_cancel_by_build() {
         let (_dir, pool, build_id) = fixture().await;
-        let agents = crate::agents::registry::AgentRepo::new(pool.clone());
+        let agents = TestAgentRepo::new(pool.clone());
         let agent = agents
             .create(crate::agents::registry::NewAgent {
                 name: "linux-1".into(),

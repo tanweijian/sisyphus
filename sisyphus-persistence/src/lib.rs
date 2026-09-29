@@ -15,6 +15,20 @@ use sisyphus_storage::{
 use sqlx::migrate::Migrator;
 
 pub mod security;
+/// Agent business repositories and their stable row models.
+pub mod agents {
+    pub mod postgres;
+    pub mod sqlite;
+    pub mod upgrade_packages;
+    pub use sisyphus_storage::agents::registry::{
+        AgentDiskUsage, AgentRow, AgentVersion, NewAgent, PendingUpgrade, VolumeUsage,
+    };
+    pub use sisyphus_storage::agents::upgrade_packages::{
+        TargetArch, TargetOs, UpgradePackageMeta,
+    };
+    pub use sqlite::AgentRepo;
+    pub use upgrade_packages::UpgradePackageRepo;
+}
 
 /// SQLite 业务迁移集合；迁移文件沿用已发布的版本与内容。
 pub static SQLITE_MIGRATIONS: Migrator = sqlx::migrate!("./src/sqlite/migrations");
@@ -107,6 +121,16 @@ impl SqlitePersistence {
             .is_some())
     }
 
+    /// Agent registration and heartbeat repository for this installation.
+    pub fn agents(&self) -> agents::AgentRepo {
+        agents::AgentRepo::new(self.stores.sqlite_pool_compat().clone())
+    }
+
+    /// Upgrade package metadata stored alongside Agent records.
+    pub fn upgrade_packages(&self) -> agents::UpgradePackageRepo {
+        agents::UpgradePackageRepo::new(self.stores.sqlite_pool_compat().clone())
+    }
+
     /// Other business paths migrate in later tickets.
     pub fn into_legacy_bundle(self) -> StoreBundle {
         self.stores
@@ -157,6 +181,11 @@ impl PostgresPersistence {
             actor,
         )
         .await
+    }
+
+    /// Agent registration and upgrade metadata for this installation.
+    pub fn agents(&self) -> agents::postgres::AgentRepo {
+        agents::postgres::AgentRepo::from_store(&self.store)
     }
 
     /// Connect to the configured PostgreSQL database and apply business migrations.

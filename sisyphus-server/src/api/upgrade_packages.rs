@@ -75,7 +75,7 @@ pub async fn upload(
     validate_package_name(&package_name).map_err(name_invalid)?;
     let (version, target_os, target_arch) = parse_package_filename(&package_name)?;
     // 窗口校验（ADR-0017：≥ N-1 且 ≤ Server 版本；窗外拒收）。
-    let server_version = state.stores.agents.server_version();
+    let server_version = state.agents.server_version();
     if version.too_old(&server_version) {
         return Err(ApiError::conflict(format!(
             "升级包版本 {}.{}.{} 过旧（低于 N-1 兼容窗口下界，Server 为 {}.{}.{}）",
@@ -119,8 +119,7 @@ pub async fn upload(
         created_at: now_ms(),
     };
     state
-        .stores
-        .upgrade_packages
+        .upgrade_package_meta
         .record(&meta)
         .await
         .map_err(|e| ApiError::internal("升级包元数据落库", &e))?;
@@ -161,7 +160,7 @@ pub async fn list(
     State(state): State<AppState>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
 ) -> Result<Json<Vec<UpgradePackageResponse>>, ApiError> {
-    let rows = state.stores.upgrade_packages.list().await?;
+    let rows = state.upgrade_package_meta.list().await?;
     Ok(Json(rows.into_iter().map(to_response).collect()))
 }
 
@@ -183,7 +182,7 @@ pub async fn delete(
     RequireGlobalAdmin(auth): RequireGlobalAdmin,
     Path(package_name): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let deleted = state.stores.upgrade_packages.delete(&package_name).await?;
+    let deleted = state.upgrade_package_meta.delete(&package_name).await?;
     if !deleted {
         return Err(ApiError::resource_not_found(format!(
             "升级包 {package_name} 不存在"
@@ -230,8 +229,7 @@ pub async fn download(
     Path(package_name): Path<String>,
 ) -> Result<Response, ApiError> {
     let meta = state
-        .stores
-        .upgrade_packages
+        .upgrade_package_meta
         .find(&package_name)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("升级包 {package_name} 不存在")))?;

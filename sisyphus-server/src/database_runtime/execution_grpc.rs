@@ -2,6 +2,7 @@
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
+use sisyphus_persistence::agents::postgres::AgentRepo;
 use sisyphus_proto::{
     agent::{
         CancelBuild, ChannelMessage, Handshake, LogSubscribe, LogUnsubscribe,
@@ -216,17 +217,18 @@ impl AgentChannel for PgAgentChannel {
             return Err(Status::unavailable("PostgreSQL Setup 尚未完成"));
         }
         let execution = store.execution();
-        let agent = execution
+        let agents = AgentRepo::from_store(&store);
+        let agent = agents
             .agent_by_token(&hash)
             .await
             .map_err(|error| Status::internal(error.to_string()))?
             .ok_or_else(|| Status::unauthenticated("Agent token 无效或已停用"))?;
-        execution
+        agents
             .mark_agent_online(agent.id, &labels, None, now_ms())
             .await
             .map_err(|error| Status::internal(error.to_string()))?;
         let current = AgentVersion::from_proto(&version);
-        execution
+        agents
             .set_agent_version(agent.id, &current)
             .await
             .map_err(|error| Status::internal(error.to_string()))?;
@@ -237,11 +239,11 @@ impl AgentChannel for PgAgentChannel {
             .is_some_and(|previous| previous != current)
             || agent.upgrade_phase.as_deref() == Some("restarting")
         {
-            execution
+            agents
                 .clear_upgrade_state(agent.id)
                 .await
                 .map_err(|error| Status::internal(error.to_string()))?;
-            execution
+            agents
                 .clear_pending_upgrade(agent.id)
                 .await
                 .map_err(|error| Status::internal(error.to_string()))?;
@@ -257,7 +259,7 @@ impl AgentChannel for PgAgentChannel {
             }))
             .await;
         // Only still-pending commands are sent on reconnection.
-        if let Ok(Some(command)) = execution.pending_upgrade_for(agent.id).await {
+        if let Ok(Some(command)) = agents.pending_upgrade_for(agent.id).await {
             let _ = self
                 .sessions
                 .send(
@@ -283,6 +285,7 @@ impl AgentChannel for PgAgentChannel {
             session_loop(
                 Session {
                     execution,
+                    agents,
                     engine,
                     sessions,
                     agent_id: agent.id,
@@ -311,6 +314,7 @@ fn cancel_message(job: &sisyphus_storage::execution::jobs::JobRow) -> ChannelMes
 
 struct Session {
     execution: ExecutionStore,
+    agents: AgentRepo,
     engine: PgEngine,
     sessions: PgSessions,
     agent_id: i64,
@@ -324,6 +328,7 @@ struct Session {
 async fn session_loop(session: Session, mut inbound: Streaming<ChannelMessage>) {
     let Session {
         execution,
+        agents,
         engine,
         sessions,
         agent_id,
@@ -338,14 +343,14 @@ async fn session_loop(session: Session, mut inbound: Streaming<ChannelMessage>) 
             break;
         }
         // A disabled Agent is rejected on its next frame, including non-heartbeat frames.
-        if !matches!(execution.agent_by_token(&hash).await, Ok(Some(_))) {
+        if !matches!(agents.agent_by_token(&hash).await, Ok(Some(_))) {
             break;
         }
         match message.kind {
             Some(Kind::Heartbeat(beat)) => {
                 let disk = beat.disk.map(disk_usage_json);
                 if !matches!(
-                    execution
+                    agents
                         .agent_heartbeat(agent_id, &labels, disk.as_deref(), now_ms())
                         .await,
                     Ok(true)
@@ -363,7 +368,7 @@ async fn session_loop(session: Session, mut inbound: Streaming<ChannelMessage>) 
                         last_error: (!usage.last_error.is_empty()).then_some(usage.last_error),
                         reported_at: now_ms(),
                     };
-                    if let Err(error) = execution.report_agent_log_buffer(agent_id, &report).await {
+                    if let Err(error) = agents.report_agent_log_buffer(agent_id, &report).await {
                         tracing::warn!(agent_id, %error, "PostgreSQL log buffer report failed");
                     }
                 }
@@ -480,12 +485,12 @@ async fn session_loop(session: Session, mut inbound: Streaming<ChannelMessage>) 
                 }
             }
             Some(Kind::UpgradeStatus(status)) => {
-                let _ = execution.clear_pending_upgrade(agent_id).await;
+                let _ = agents.clear_pending_upgrade(agent_id).await;
                 if let Some(phase) = map_upgrade_phase(status.phase) {
                     let error = (!status.error.is_empty()).then_some(status.error.as_str());
-                    let _ = execution.set_upgrade_status(agent_id, phase, error).await;
+                    let _ = agents.set_upgrade_status(agent_id, phase, error).await;
                 } else {
-                    let _ = execution.clear_upgrade_state(agent_id).await;
+                    let _ = agents.clear_upgrade_state(agent_id).await;
                 }
             }
             _ => {}
@@ -511,9 +516,12 @@ pub(super) async fn scheduler_loop(runtime: Runtime, sessions: PgSessions) {
             continue;
         }
         let execution = store.execution();
+        let agents = AgentRepo::from_store(&store);
         let engine = PgEngine::new(store, runtime.config.master_key_path.clone());
         let orphan_grace_ms = runtime.config.orphan_grace_minutes.saturating_mul(60_000);
-        if let Err(error) = scheduler_pass(&execution, &engine, &sessions, orphan_grace_ms).await {
+        if let Err(error) =
+            scheduler_pass(&execution, &agents, &engine, &sessions, orphan_grace_ms).await
+        {
             tracing::warn!(%error, "PostgreSQL scheduler pass failed");
         }
     }
@@ -521,14 +529,15 @@ pub(super) async fn scheduler_loop(runtime: Runtime, sessions: PgSessions) {
 
 pub(super) async fn scheduler_pass(
     execution: &ExecutionStore,
+    agents: &AgentRepo,
     engine: &PgEngine,
     sessions: &PgSessions,
     orphan_grace_ms: i64,
 ) -> Result<(), sisyphus_storage::database::StoreError> {
     let at = now_ms();
-    for agent in execution.online_agents().await? {
+    for agent in agents.online_agents().await? {
         if at - agent.last_seen_at.unwrap_or(0) >= HEARTBEAT_TIMEOUT_MS {
-            execution.mark_agent_offline(agent.id, at).await?;
+            agents.mark_agent_offline(agent.id, at).await?;
             execution.agent_offline_to_unknown(agent.id, at).await?;
         }
     }
@@ -557,14 +566,14 @@ pub(super) async fn scheduler_pass(
         }
         let required: Vec<String> = serde_json::from_str(&job.labels)
             .map_err(sisyphus_storage::database::StoreError::DefinitionJson)?;
-        let candidates = execution.match_agents(job.agent_id, &required).await?;
+        let candidates = agents.match_agents(job.agent_id, &required).await?;
         if candidates.is_empty() {
             execution
                 .set_job_waiting(job.id, Some("无匹配 Agent 或空闲槽位"))
                 .await?;
         }
         for agent_id in candidates {
-            if !execution.dispatch_job(job.id, agent_id, at).await? {
+            if !agents.dispatch_job(job.id, agent_id, at).await? {
                 continue;
             }
             let fresh = execution.job(job.id).await?.expect("dispatched job exists");

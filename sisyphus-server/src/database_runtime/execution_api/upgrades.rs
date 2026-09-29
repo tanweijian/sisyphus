@@ -161,7 +161,7 @@ async fn download(
         .await
         .clone()
         .ok_or_else(ApiError::unauthorized)?;
-    let execution = store.execution();
+    let execution = sisyphus_persistence::agents::postgres::AgentRepo::from_store(&store);
     execution
         .agent_by_token(&token_hash(bearer))
         .await?

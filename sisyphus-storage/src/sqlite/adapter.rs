@@ -54,8 +54,11 @@ impl SqliteAdapter {
         agent_log_buffers::report(&self.pool, agent_id, report).await
     }
 
-    pub(crate) async fn snapshot(&self) -> Result<Snapshot, StoreError> {
-        snapshot::compute(&self.pool).await
+    pub(crate) async fn snapshot(
+        &self,
+        agents: snapshot::AgentStats,
+    ) -> Result<Snapshot, StoreError> {
+        snapshot::compute(&self.pool, agents).await
     }
 
     pub(crate) async fn recent_builds(

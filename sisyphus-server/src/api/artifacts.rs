@@ -614,7 +614,7 @@ pub async fn require_agent_auth(
         return ApiError::unauthorized().into_response();
     }
     let hash = token_hash(&token);
-    let agent = match state.stores.agents.find_active_by_hash(&hash).await {
+    let agent = match state.agents.find_active_by_hash(&hash).await {
         Ok(Some(agent)) => agent,
         Ok(None) => return ApiError::unauthorized().into_response(),
         Err(e) => return ApiError::internal("agent token lookup", &e).into_response(),

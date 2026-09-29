@@ -676,7 +676,6 @@ impl AgentChannel for AgentChannelService {
         // 拒连（不带病放行）。
         let agent = self
             .state
-            .stores
             .agents
             .find_active_by_hash(&token_hash)
             .await
@@ -686,7 +685,6 @@ impl AgentChannel for AgentChannelService {
         // 上线：置在线、刷 last_seen、整组替换系统标签（连接面事实随
         // 每次连接重写；max_concurrency 保持管理员设定，本批无建议并发）。
         self.state
-            .stores
             .agents
             .mark_online(agent.id, &labels_json, None, now_ms())
             .await
@@ -700,7 +698,6 @@ impl AgentChannel for AgentChannelService {
         let new_version = AgentVersion::from_proto(&agent_version);
         let prev_version = agent.agent_version().unwrap_or(None);
         self.state
-            .stores
             .agents
             .set_agent_version(agent.id, &new_version)
             .await
@@ -708,16 +705,10 @@ impl AgentChannel for AgentChannelService {
         let upgraded = prev_version.is_some_and(|p| p != new_version)
             || agent.upgrade_phase.as_deref() == Some("restarting");
         if upgraded {
-            if let Err(e) = self.state.stores.agents.clear_upgrade_state(agent.id).await {
+            if let Err(e) = self.state.agents.clear_upgrade_state(agent.id).await {
                 tracing::warn!(agent = %agent.name, error = %e, "清升级态失败");
             }
-            if let Err(e) = self
-                .state
-                .stores
-                .agents
-                .clear_pending_upgrade(agent.id)
-                .await
-            {
+            if let Err(e) = self.state.agents.clear_pending_upgrade(agent.id).await {
                 tracing::warn!(agent = %agent.name, error = %e, "清待补发升级指令失败");
             }
         }
@@ -804,7 +795,6 @@ async fn session_loop(
                 // 停用即踢线，不等下一次连接受拒。
                 let disk_json = heartbeat.disk.map(disk_usage_json);
                 let ok = match state
-                    .stores
                     .agents
                     .heartbeat(agent_id, &labels_json, disk_json.as_deref(), now_ms())
                     .await
@@ -898,7 +888,7 @@ async fn session_loop(
                 // 升级状态上报（ADR-0017）：首条回执 = 指令已送达 → 清待补发
                 // （停止离线补发，避免对正在升级的 Agent 重发非幂等指令）；
                 // 落当前阶段。UNSPECIFIED/未知 → 清升级态（复位）。
-                if let Err(e) = state.stores.agents.clear_pending_upgrade(agent_id).await {
+                if let Err(e) = state.agents.clear_pending_upgrade(agent_id).await {
                     tracing::warn!(agent = %agent, error = %e, "清待补发升级指令失败");
                 }
                 match map_upgrade_phase(status.phase) {
@@ -907,7 +897,6 @@ async fn session_loop(
                         // 同阶段不带 error 不清原因）。
                         let error = (!status.error.is_empty()).then_some(status.error.as_str());
                         if let Err(e) = state
-                            .stores
                             .agents
                             .set_upgrade_status(agent_id, phase, error)
                             .await
@@ -916,7 +905,7 @@ async fn session_loop(
                         }
                     }
                     None => {
-                        if let Err(e) = state.stores.agents.clear_upgrade_state(agent_id).await {
+                        if let Err(e) = state.agents.clear_upgrade_state(agent_id).await {
                             tracing::warn!(agent = %agent, error = %e, "清升级态失败");
                         }
                     }
@@ -952,7 +941,7 @@ async fn session_loop(
                 // 此处只接未知/契约外帧（演进只加字段、旧 Server 忽略新 kind）。
                 // 顺带做「下一请求即拒」的踢线复核：查库失败（瞬态 IO）不断健康
                 // 会话——只有「明确查到且已停用/不存在」才踢线。
-                match state.stores.agents.find_active_by_hash(&token_hash).await {
+                match state.agents.find_active_by_hash(&token_hash).await {
                     Ok(None) => {
                         tracing::info!(agent = %agent, "agent 已停用/吊销：断开会话");
                         crate::metrics::record_grpc_disconnect("disabled");
@@ -1017,7 +1006,7 @@ pub async fn heartbeat_sweep(state: AppState) {
 /// 不依赖真实时钟——proto 缝用例拨 old last_seen 后跑一轮即断言）。
 pub async fn heartbeat_sweep_once(state: &AppState) {
     let now = now_ms();
-    let online = match state.stores.agents.list_online().await {
+    let online = match state.agents.list_online().await {
         Ok(rows) => rows,
         Err(e) => {
             tracing::warn!(error = %e, "心跳超时扫描失败");
@@ -1027,7 +1016,7 @@ pub async fn heartbeat_sweep_once(state: &AppState) {
     for agent in online {
         let last_seen = agent.last_seen_at.unwrap_or(0);
         if now - last_seen >= HEARTBEAT_TIMEOUT_MS {
-            if let Err(e) = state.stores.agents.mark_offline(agent.id, now).await {
+            if let Err(e) = state.agents.mark_offline(agent.id, now).await {
                 tracing::warn!(agent = %agent.name, error = %e, "离线落库失败");
             } else {
                 tracing::info!(agent = %agent.name, "agent 心跳超时判离线");

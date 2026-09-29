@@ -330,7 +330,6 @@ pub async fn create(
         let token = generate_token(TokenFamily::Agent);
         let register_code = generate_register_code();
         let agent = state
-            .stores
             .agents
             .create(NewAgent {
                 name: name.into(),
@@ -366,7 +365,7 @@ pub async fn create(
                 ));
             }
             Err(StoreError::Unique(_)) => {
-                if state.stores.agents.get_by_name(name).await?.is_some() {
+                if state.agents.get_by_name(name).await?.is_some() {
                     return Err(ApiError::conflict(format!("Agent 名已存在：{name}")));
                 }
                 continue; // 哈希碰撞，换值重试
@@ -411,7 +410,6 @@ pub async fn register(
 
     // 哈希查行：无效注册码 404（与「行不存在」不区分，不借错误形态泄露）。
     let agent = state
-        .stores
         .agents
         .find_by_register_code(&token_hash(&req.register_code))
         .await?
@@ -439,7 +437,6 @@ pub async fn register(
     let now = now_ms();
     let token = generate_token(TokenFamily::Agent);
     let ok = state
-        .stores
         .agents
         .redeem_register_code(agent.id, &token_hash(&token), now)
         .await?;
@@ -504,7 +501,7 @@ pub async fn list(
     State(state): State<AppState>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
 ) -> Result<Json<Vec<AgentResponse>>, ApiError> {
-    let rows = state.stores.agents.list().await?;
+    let rows = state.agents.list().await?;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         out.push(to_response(&state, row).await?);
@@ -531,7 +528,6 @@ pub async fn get_one(
     Path(name): Path<String>,
 ) -> Result<Json<AgentResponse>, ApiError> {
     let row = state
-        .stores
         .agents
         .get_by_name(&name)
         .await?
@@ -565,14 +561,13 @@ pub async fn patch(
     validate_patch(&req)?;
 
     let row = state
-        .stores
         .agents
         .get_by_name(&name)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("Agent {name} 不存在")))?;
 
     if let Some(disabled) = req.disabled {
-        state.stores.agents.set_disabled(row.id, disabled).await?;
+        state.agents.set_disabled(row.id, disabled).await?;
         // 审计（ADR-0015：token 吊销/恢复——停用即吊销踢线）——detail 记
         // 构建机名（值永不落审计）。
         state
@@ -599,18 +594,12 @@ pub async fn patch(
             None => row.custom_labels.clone(),
         };
         state
-            .stores
             .agents
             .update_spec(row.id, max_concurrency, &custom_labels)
             .await?;
     }
 
-    let updated = state
-        .stores
-        .agents
-        .get(row.id)
-        .await?
-        .expect("刚更新的行必存在");
+    let updated = state.agents.get(row.id).await?.expect("刚更新的行必存在");
     Ok(Json(to_response(&state, updated).await?))
 }
 
@@ -643,8 +632,7 @@ pub async fn upgrade_all(
     let req: UpgradeCommandRequest = parse_body(&body)?;
     validate_upgrade_request(&req)?;
     let pkg = state
-        .stores
-        .upgrade_packages
+        .upgrade_package_meta
         .find(&req.package_name)
         .await?
         .ok_or_else(|| {
@@ -660,7 +648,7 @@ pub async fn upgrade_all(
     let mut issued: u64 = 0;
     let mut skipped: u64 = 0;
     let mut targets: Vec<String> = Vec::new();
-    for agent in state.stores.agents.list().await? {
+    for agent in state.agents.list().await? {
         if agent.disabled {
             continue; // 停用 Agent 连不上，下发了也不送达
         }
@@ -669,11 +657,7 @@ pub async fn upgrade_all(
             skipped += 1;
             continue;
         }
-        state
-            .stores
-            .agents
-            .set_pending_upgrade(agent.id, &pending)
-            .await?;
+        state.agents.set_pending_upgrade(agent.id, &pending).await?;
         // 在线即送、离线挂起（pending 已记，重连补发）；发送结果不区分送达/离线。
         let _ = state.agent_sessions.send(agent.id, cmd.clone()).await;
         issued += 1;
@@ -726,14 +710,12 @@ pub async fn upgrade_one(
     let req: UpgradeCommandRequest = parse_body(&body)?;
     validate_upgrade_request(&req)?;
     let row = state
-        .stores
         .agents
         .get_by_name(&name)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("Agent {name} 不存在")))?;
     let pkg = state
-        .stores
-        .upgrade_packages
+        .upgrade_package_meta
         .find(&req.package_name)
         .await?
         .ok_or_else(|| {
@@ -750,11 +732,7 @@ pub async fn upgrade_one(
         sha256: pkg.sha256.clone(),
         download_url: upgrade_download_url(&pkg.package_name),
     };
-    state
-        .stores
-        .agents
-        .set_pending_upgrade(row.id, &pending)
-        .await?;
+    state.agents.set_pending_upgrade(row.id, &pending).await?;
     let _ = state
         .agent_sessions
         .send(row.id, upgrade_message(&pending))
@@ -769,12 +747,7 @@ pub async fn upgrade_one(
             Some(&serde_json::json!({ "package": pkg.package_name, "agents": [name] }).to_string()),
         )
         .await?;
-    let updated = state
-        .stores
-        .agents
-        .get(row.id)
-        .await?
-        .expect("刚更新的行必存在");
+    let updated = state.agents.get(row.id).await?.expect("刚更新的行必存在");
     Ok((
         StatusCode::ACCEPTED,
         Json(to_response(&state, updated).await?),
@@ -982,7 +955,6 @@ pub async fn cache_delete(
 /// 按名取 Agent 行（404 不存在）。
 async fn agent_row(state: &AppState, name: &str) -> Result<AgentRow, ApiError> {
     state
-        .stores
         .agents
         .get_by_name(name)
         .await?
@@ -1031,7 +1003,7 @@ async fn to_response(state: &AppState, row: AgentRow) -> Result<AgentResponse, A
         cache_bytes: u.cache_bytes,
         workspace_bytes: u.workspace_bytes,
     });
-    let server_version = state.stores.agents.server_version();
+    let server_version = state.agents.server_version();
     // 派生字段先算（仅借用 row），再在 struct literal 里 move row.name 等字段。
     let agent_version = row.agent_version()?.map(VersionDto::from_agent);
     let version_compatible = !row.version_incompatible(&server_version)?; // 脏 JSON 透传 5xx

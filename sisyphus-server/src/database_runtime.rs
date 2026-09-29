@@ -1872,9 +1872,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(replay.status(), StatusCode::CONFLICT);
-        let execution = runtime.postgres.read().await.as_ref().unwrap().execution();
+        let agents = sisyphus_persistence::agents::postgres::AgentRepo::from_store(
+            runtime.postgres.read().await.as_ref().unwrap(),
+        );
         assert!(
-            execution
+            agents
                 .agent_by_token(&crate::auth::token_hash(token))
                 .await
                 .unwrap()
@@ -1940,9 +1942,11 @@ mod tests {
             .unwrap();
         assert_eq!(started.status(), StatusCode::ACCEPTED);
         let store = runtime.postgres.read().await.as_ref().unwrap().clone();
+        let execution = store.execution();
         let engine =
             postgres_engine::PgEngine::new(store.clone(), runtime.config.master_key_path.clone());
-        execution_grpc::scheduler_pass(&execution, &engine, &sessions, 60_000)
+        let agents = sisyphus_persistence::agents::postgres::AgentRepo::from_store(&store);
+        execution_grpc::scheduler_pass(&execution, &agents, &engine, &sessions, 60_000)
             .await
             .unwrap();
         let dispatched = tokio::time::timeout(Duration::from_secs(5), inbound.message())
@@ -2217,20 +2221,22 @@ mod tests {
 
         let meta = sisyphus_storage::agents::UpgradePackageMeta {
             package_name: "sisyphus-agent-test-linux-x86_64".into(),
-            version: execution.server_version(),
+            version: sisyphus_persistence::agents::postgres::AgentRepo::from_store(&store)
+                .server_version(),
             target_os: sisyphus_storage::agents::upgrade_packages::TargetOs::Linux,
             target_arch: sisyphus_storage::agents::upgrade_packages::TargetArch::X86_64,
             size: 12,
             sha256: "a".repeat(64),
             created_at: now_ms(),
         };
-        execution.record_upgrade_package(&meta).await.unwrap();
+        let agents = sisyphus_persistence::agents::postgres::AgentRepo::from_store(&store);
+        agents.record_upgrade_package(&meta).await.unwrap();
         assert_eq!(
-            execution.upgrade_package(&meta.package_name).await.unwrap(),
+            agents.upgrade_package(&meta.package_name).await.unwrap(),
             Some(meta.clone())
         );
         assert!(
-            execution
+            agents
                 .delete_upgrade_package(&meta.package_name)
                 .await
                 .unwrap()

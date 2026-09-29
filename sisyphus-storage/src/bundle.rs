@@ -6,7 +6,6 @@ use sqlx::SqlitePool;
 use sqlx::migrate::Migrator;
 
 use crate::{
-    agents::{registry::AgentRepo, upgrade_packages::UpgradePackageRepo},
     artifacts::{ArtifactMetadataRepo, deletions::DeletionRepo},
     database::StoreError,
     execution::{builds::BuildRepo, jobs::JobRepo},
@@ -45,14 +44,10 @@ pub struct StoreBundle {
     pub scm_credentials: ScmCredentialRepo,
     /// SMTP 配置仓储的过渡入口。
     pub smtp_config: SmtpConfigRepo,
-    /// Agent 仓储的过渡入口。
-    pub agents: AgentRepo,
     /// 触发器仓储的过渡入口。
     pub triggers: TriggerRepo,
     /// 删除任务仓储的过渡入口。
     pub deletions: DeletionRepo,
-    /// 升级包元数据仓储的过渡入口。
-    pub upgrade_packages: UpgradePackageRepo,
     /// S3 后端身份记录。
     pub s3_identity: S3IdentityRepo,
 }
@@ -85,10 +80,8 @@ impl StoreBundle {
             members: MemberRepo::new(pool.clone()),
             scm_credentials: ScmCredentialRepo::new(pool.clone()),
             smtp_config: SmtpConfigRepo::new(pool.clone()),
-            agents: AgentRepo::new(pool.clone()),
             triggers: TriggerRepo::new(pool.clone()),
             deletions: DeletionRepo::new(pool.clone()),
-            upgrade_packages: UpgradePackageRepo::new(pool.clone()),
             s3_identity: S3IdentityRepo::new(pool.clone()),
             sqlite,
         }
@@ -112,8 +105,11 @@ impl StoreBundle {
     }
 
     /// 概览和指标共同使用的当前业务快照。
-    pub async fn snapshot(&self) -> Result<Snapshot, StoreError> {
-        self.sqlite.snapshot().await
+    pub async fn snapshot(
+        &self,
+        agents: crate::snapshot::AgentStats,
+    ) -> Result<Snapshot, StoreError> {
+        self.sqlite.snapshot(agents).await
     }
 
     /// 在可见项目内列出最近活动的构建。

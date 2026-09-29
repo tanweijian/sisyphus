@@ -150,38 +150,6 @@ impl ExecutionStore {
         .await?)
     }
 
-    /// Lock the Agent row while reserving a slot and moving the job to running.
-    pub async fn dispatch_job(&self, id: i64, agent_id: i64, at: i64) -> Result<bool, StoreError> {
-        let mut tx = self.pool.begin().await?;
-        let running: Option<bool> = sqlx::query_scalar("SELECT b.status = 'running' FROM builds b JOIN jobs j ON j.build_id = b.id WHERE j.id = $1 FOR UPDATE OF b")
-            .bind(id).fetch_optional(&mut *tx).await?;
-        if running != Some(true) {
-            return Ok(false);
-        }
-        let agent: Option<(bool, bool, i32)> = sqlx::query_as(
-            "SELECT online,disabled,max_concurrency FROM agents WHERE id = $1 FOR UPDATE",
-        )
-        .bind(agent_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some((true, false, capacity)) = agent else {
-            return Ok(false);
-        };
-        let occupied: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM jobs WHERE agent_id = $1 AND status IN ('running','unknown')",
-        )
-        .bind(agent_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if occupied >= i64::from(capacity) {
-            return Ok(false);
-        }
-        let result = sqlx::query("UPDATE jobs SET status = 'running', agent_id = $1, started_at = COALESCE(started_at,$2), finished_at = NULL, unknown_at = NULL, waiting_detail = NULL WHERE id = $3 AND status = 'queued'")
-            .bind(agent_id).bind(at).bind(id).execute(&mut *tx).await?;
-        tx.commit().await?;
-        Ok(result.rows_affected() > 0)
-    }
-
     pub async fn revert_job_to_queued(
         &self,
         id: i64,

@@ -63,6 +63,21 @@ pub struct Snapshot {
     pub has_draining_incompatible: bool,
 }
 
+/// Agent portion of a current-value snapshot, supplied by business persistence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentStats {
+    /// Connected Agent count.
+    pub online: u64,
+    /// All Agent rows, including disabled entries.
+    pub total: u64,
+    /// Enabled Agent exists without a live connection.
+    pub has_offline: bool,
+    /// Connected Agent is draining or outside the compatible version window.
+    pub has_draining_incompatible: bool,
+    /// Advertised slots of all connected Agents.
+    pub slots_total: u64,
+}
+
 impl Snapshot {
     /// 队列总深度（stat 卡）。
     pub fn queue_depth(&self) -> u64 {
@@ -111,10 +126,9 @@ impl RecentBuild {
 
 /// 聚合全部当前值（DB 真相源）。任意聚合失败即整体失败（快照端点 500——
 /// 概览是低负载轮询面，不做部分成功；DB 故障时 UI 已有 loadError 降级面）。
-pub async fn compute(pool: &SqlitePool) -> Result<Snapshot, StoreError> {
+pub async fn compute(pool: &SqlitePool, agents: AgentStats) -> Result<Snapshot, StoreError> {
     let queue = queue_by_reason(pool).await?;
-    let agents = agent_stats(pool).await?;
-    let slots = slot_stats(pool).await?;
+    let slots_used = slot_stats(pool).await?;
     let builds_terminal = terminal_counts(pool).await?;
     let builds_today = terminal_counts_today(pool).await?;
     let artifact_bytes = scalar_sum(pool, "SELECT COALESCE(SUM(size), 0) FROM artifacts").await?;
@@ -129,17 +143,17 @@ pub async fn compute(pool: &SqlitePool) -> Result<Snapshot, StoreError> {
 
     Ok(Snapshot {
         queue,
-        agents_online: agents.0,
-        agents_total: agents.1,
-        slots_used: slots.0,
-        slots_total: slots.1,
+        agents_online: agents.online,
+        agents_total: agents.total,
+        slots_used,
+        slots_total: agents.slots_total,
         builds_terminal,
         builds_today,
         artifact_bytes,
         log_bytes,
         has_no_match,
-        has_offline_agent: agents.2,
-        has_draining_incompatible: agents.3,
+        has_offline_agent: agents.has_offline,
+        has_draining_incompatible: agents.has_draining_incompatible,
     })
 }
 
@@ -168,42 +182,13 @@ pub fn classify(detail: Option<&str>) -> &'static str {
     }
 }
 
-/// Agent 统计：(在线数, 总数, 有启用但离线, 有排空/不兼容)。
-/// 停用 Agent 离线是预期态（不计离线警示）；排空/不兼容 = 在线但
-/// [`AgentRow::mid_upgrade`]/[`AgentRow::version_incompatible`]（ADR-0017 四态）。
-async fn agent_stats(pool: &SqlitePool) -> Result<(u64, u64, bool, bool), StoreError> {
-    let agents = crate::agents::registry::AgentRepo::new(pool.clone())
-        .list()
-        .await?;
-    let total = agents.len() as u64;
-    let online = agents.iter().filter(|a| a.online).count() as u64;
-    let has_offline = agents.iter().any(|a| !a.online && !a.disabled);
-    let server = crate::agents::registry::AgentRepo::new(pool.clone()).server_version();
-    let mut has_draining = false;
-    for agent in &agents {
-        if !agent.online || agent.disabled {
-            continue;
-        }
-        if agent.mid_upgrade() || agent.version_incompatible(&server)? {
-            has_draining = true;
-            break;
-        }
-    }
-    Ok((online, total, has_offline, has_draining))
-}
-
-/// 槽位统计：(占用, 总量)。占用 = running/unknown 在途任务总数；总量 =
-/// 全部在线 Agent 的 max_concurrency 之和（离线 Agent 不供槽）。
-async fn slot_stats(pool: &SqlitePool) -> Result<(u64, u64), StoreError> {
+/// 槽位占用是 running/unknown 在途任务总数。
+async fn slot_stats(pool: &SqlitePool) -> Result<u64, StoreError> {
     let used: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE status IN ('running', 'unknown')")
             .fetch_one(pool)
             .await?;
-    let total: i64 =
-        sqlx::query_scalar("SELECT COALESCE(SUM(max_concurrency), 0) FROM agents WHERE online = 1")
-            .fetch_one(pool)
-            .await?;
-    Ok((used as u64, total as u64))
+    Ok(used as u64)
 }
 
 /// 构建终态计数（succeeded/failed/cancelled/timeout）。

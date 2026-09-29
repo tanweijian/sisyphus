@@ -7,10 +7,10 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
+use sisyphus_persistence::agents::postgres::AgentRepo;
 use sisyphus_storage::{
     agents::registry::{AgentRow, NewAgent, VolumeUsage},
     database::StoreError,
-    postgres::execution::ExecutionStore,
     security::audit::AuditEvent,
 };
 
@@ -44,7 +44,7 @@ mod upgrades;
 pub(super) async fn context(
     runtime: &Runtime,
     headers: &HeaderMap,
-) -> Result<(sisyphus_storage::security::users::User, ExecutionStore), ApiError> {
+) -> Result<(sisyphus_storage::security::users::User, AgentRepo), ApiError> {
     let (_, user) = authenticated(runtime, headers).await?;
     let store = runtime
         .postgres
@@ -52,7 +52,7 @@ pub(super) async fn context(
         .await
         .clone()
         .ok_or_else(ApiError::unauthorized)?;
-    Ok((user, store.execution()))
+    Ok((user, AgentRepo::from_store(&store)))
 }
 
 pub(super) fn admin(user: &sisyphus_storage::security::users::User) -> Result<(), ApiError> {
@@ -71,10 +71,7 @@ pub(super) fn write_allowed(headers: &HeaderMap) -> Result<(), ApiError> {
     }
 }
 
-pub(super) async fn response(
-    store: &ExecutionStore,
-    row: AgentRow,
-) -> Result<AgentResponse, ApiError> {
+pub(super) async fn response(store: &AgentRepo, row: AgentRow) -> Result<AgentResponse, ApiError> {
     let active_jobs = store.active_jobs_by_agent(row.id).await?;
     let log_buffer = store.latest_agent_log_buffer(row.id).await?;
     let disk_usage = row.disk_usage()?.map(|usage| DiskUsageDto {
@@ -185,7 +182,7 @@ async fn register_agent(
         .await
         .clone()
         .ok_or_else(ApiError::unauthorized)?;
-    let execution = store.execution();
+    let execution = AgentRepo::from_store(&store);
     let agent = execution
         .agent_by_register_code(&token_hash(&req.register_code))
         .await?

@@ -31,6 +31,12 @@ mod tests {
         (dir, pool)
     }
 
+    async fn snapshot(pool: &SqlitePool) -> Snapshot {
+        let agents = crate::store::agents::AgentRepo::new(pool.clone());
+        let stats = agents.snapshot_stats().await.expect("Agent 统计");
+        compute(pool, stats).await.expect("快照")
+    }
+
     #[test]
     fn classify_maps_waiting_details_to_fixed_reasons() {
         assert_eq!(
@@ -53,7 +59,7 @@ mod tests {
     #[tokio::test]
     async fn compute_empty_is_all_zero() {
         let (_dir, pool) = fixture().await;
-        let snap = compute(&pool).await.expect("快照");
+        let snap = snapshot(&pool).await;
         assert_eq!(snap.queue_depth(), 0);
         assert_eq!(snap.agents_online, 0);
         assert_eq!(snap.agents_total, 0);
@@ -84,7 +90,7 @@ mod tests {
             insert_job(&pool, build_id, &format!("j{i}"), "queued", detail).await;
         }
 
-        let snap = compute(&pool).await.expect("快照");
+        let snap = snapshot(&pool).await;
         assert_eq!(snap.queue_depth(), 5, "全部 queued 计入");
         assert_eq!(snap.queue.get("missing_labels"), Some(&2));
         assert_eq!(snap.queue.get("no_online_agent"), Some(&1));
@@ -108,7 +114,7 @@ mod tests {
         )
         .await;
 
-        let snap = compute(&pool).await.expect("快照");
+        let snap = snapshot(&pool).await;
         assert_eq!(snap.queue.get("no_slot"), Some(&1));
         assert!(!snap.has_no_match, "仅 no_slot 排队不点亮无匹配警示");
     }
@@ -131,14 +137,14 @@ mod tests {
             })
             .await
             .expect("建 Agent");
-        let snap = compute(&pool).await.expect("快照");
+        let snap = snapshot(&pool).await;
         assert!(snap.has_offline_agent, "启用但离线 → 警示");
         assert_eq!(snap.agents_total, 1);
         assert_eq!(snap.agents_online, 0);
 
         // 停用 Agent 离线不计（预期态）。
         agents.set_disabled(offline.id, true).await.expect("停用");
-        let snap = compute(&pool).await.expect("快照");
+        let snap = snapshot(&pool).await;
         assert!(!snap.has_offline_agent, "停用离线是预期态");
         assert_eq!(snap.agents_total, 1, "总数含停用");
 
@@ -159,7 +165,7 @@ mod tests {
             )
             .await
             .expect("待升级");
-        let snap = compute(&pool).await.expect("快照");
+        let snap = snapshot(&pool).await;
         assert!(snap.has_draining_incompatible, "排空 Agent → 警示");
         assert_eq!(snap.agents_online, 1);
     }
@@ -204,7 +210,7 @@ mod tests {
         .await
         .expect("日志");
 
-        let snap = compute(&pool).await.expect("快照");
+        let snap = snapshot(&pool).await;
         assert_eq!(snap.builds_terminal.get("succeeded"), Some(&2));
         assert_eq!(snap.builds_terminal.get("failed"), Some(&1));
         assert_eq!(snap.builds_today.get("succeeded"), Some(&1));

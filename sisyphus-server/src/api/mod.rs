@@ -265,7 +265,7 @@ impl AppState {
             secrets: SecretRepo::new(stores.sqlite_pool_compat().clone()),
             scm_credentials: ScmCredentialRepo::new(stores.sqlite_pool_compat().clone()),
             smtp_config: SmtpConfigRepo::new(stores.sqlite_pool_compat().clone()),
-            agents: stores.agents.clone(),
+            agents: AgentRepo::from_bundle(&stores),
             triggers: stores.triggers.clone(),
             audit: persistence.audit(),
             logs,
@@ -277,7 +277,7 @@ impl AppState {
             upgrade_packages: LocalDiskUpgradePackageStore::new(
                 data_dir.join(crate::config::UPGRADE_PACKAGES_DIR),
             ),
-            upgrade_package_meta: stores.upgrade_packages.clone(),
+            upgrade_package_meta: UpgradePackageRepo::from_bundle(&stores),
             agent_sessions: Arc::new(SessionRegistry::new()),
             engine: Engine::from_bundle(&stores, master_key, bus.clone()),
             bus,

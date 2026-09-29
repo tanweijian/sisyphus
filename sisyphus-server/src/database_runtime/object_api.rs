@@ -49,7 +49,7 @@ async fn agent_job(
     }
     let store = store(runtime).await?;
     let execution = store.execution();
-    let agent = execution
+    let agent = sisyphus_persistence::agents::postgres::AgentRepo::from_store(&store)
         .agent_by_token(&token_hash(&token))
         .await?
         .ok_or_else(ApiError::unauthorized)?;

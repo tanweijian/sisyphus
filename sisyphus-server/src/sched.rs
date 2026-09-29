@@ -238,7 +238,7 @@ impl Scheduler {
             engine,
             builds: stores.builds.clone(),
             jobs: stores.jobs.clone(),
-            agents: stores.agents.clone(),
+            agents: AgentRepo::from_bundle(stores),
             projects: ProjectRepo::new(stores.sqlite_pool_compat().clone()),
             stores: stores.clone(),
             dispatcher,
@@ -394,7 +394,11 @@ impl Scheduler {
         // 磁盘占用 gauge），保 /metrics 无 UI 轮询时也新鲜；同时记「最后调度
         // 活动时间」（只进 /metrics，不进 healthz，ADR-0019）。灌入失败不
         // 影响调度（指标是旁路）。
-        match self.stores.snapshot().await {
+        let snapshot = match self.agents.snapshot_stats().await {
+            Ok(stats) => self.stores.snapshot(stats).await,
+            Err(error) => Err(error),
+        };
+        match snapshot {
             Ok(snap) => crate::metrics::report_snapshot(&snap),
             Err(e) => tracing::warn!(error = %e, "指标快照灌入失败"),
         }
