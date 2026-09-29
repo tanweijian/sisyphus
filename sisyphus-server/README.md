@@ -46,7 +46,7 @@ sisyphus Server 二进制：单进程承载 web UI、REST API、编排调度与 
 
 ### 持久化依赖
 
-Storage 提供类型化数据库与通用对象能力；Persistence 拥有业务仓储、SQL、迁移、日志格式、对象 key 和维护状态机。API 状态、Engine、Scheduler 和 TriggerEngine 只接收业务组合根，Server 生产代码不使用 sqlx 连接池。旧 `store/storage/logs/secrets` 兼容导出已删除，驱动只在测试夹具中使用。详细依赖图与测试门槛见 [存储架构](../docs/storage-architecture.md)。
+Storage 提供类型化数据库与通用对象能力；Persistence 拥有业务仓储、SQL、迁移、日志格式、对象 key 和维护状态机。API 状态、Engine、Scheduler 和 TriggerEngine 只接收业务组合根，Server 生产代码不使用 sqlx 连接池。旧 `store/storage/logs/secrets` 兼容导出已删除，驱动只在测试夹具中使用。详细依赖图与测试门槛见 [存储架构](../docs/architecture/storage-architecture.md)。
 
 ### `engine/` 子模块
 

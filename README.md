@@ -11,7 +11,7 @@
 
 技术栈：Rust（axum：REST + SSE；tonic：gRPC 通道；sqlx + SQLite / PostgreSQL；rust-embed 内嵌前端）+ Vue 3 + Naive UI；proto 为 Agent/Server 间唯一共享契约。
 
-存储 package 边界、业务组合根与测试门槛见 [存储架构](docs/storage-architecture.md)。
+存储 package 边界、业务组合根与测试门槛见 [存储架构](docs/architecture/storage-architecture.md)。
 
 ## Get Started
 
@@ -28,7 +28,7 @@ cargo build --workspace
 
 PostgreSQL 需事先创建数据库和非超级用户的专用应用账号，账号应拥有 `public` schema 的建表与后续迁移权限。Setup 默认验证服务端 TLS 证书及主机名；私有 CA 可填写 CA 文件路径，禁用 TLS 须显式选择。数据库密码存入受限权限的 `config.toml`，Setup 不回显密码；CLI 与环境变量覆盖文件配置且在 Setup 中只读。完成后可在同一后端轮换连接信息，Server 会校验本地与数据库的 installation ID；跨后端切换需要显式迁移。升级 PostgreSQL 前请自行备份数据库，SQLite 仍保留迁移前文件备份。
 
-发布验收覆盖 PostgreSQL 14（当前支持范围的最低稳定主版本）和 PostgreSQL 18（最新稳定主版本）；正式发布按 PostgreSQL 上游仍支持的稳定主版本提供兼容性验证。Server 发行包同时包含 SQLite 和 PostgreSQL 驱动，Agent 发行包不携带数据库驱动。部署、备份、恢复和凭据轮换步骤见 [数据库后端运维](docs/database-backend-operations.md)。
+发布验收覆盖 PostgreSQL 14（当前支持范围的最低稳定主版本）和 PostgreSQL 18（最新稳定主版本）；正式发布按 PostgreSQL 上游仍支持的稳定主版本提供兼容性验证。Server 发行包同时包含 SQLite 和 PostgreSQL 驱动，Agent 发行包不携带数据库驱动。部署、备份、恢复和凭据轮换步骤见 [数据库后端运维](docs/operations/database-backend-operations.md)。
 
 省略 `--data-dir` 时，Server 先读取非空的 `SISYPHUS_DATA_DIR`，否则使用当前工作目录下的 `./data`；显式 `--data-dir` 始终优先。Setup 验证 Token 后会显示本次启动生效的数据目录、本地产物目录和主密钥路径及来源。这些启动路径在 Web 中只读；修改参数、环境变量或 `config.toml` 中的主密钥路径后需重启 Server。环境变量不会写入 `config.toml`。Agent 和项目在登录后的管理页面创建。
 
@@ -42,8 +42,8 @@ sisyphus-agent --server-url http://<server>:50051 --api-url http://<server>:8080
 
 注册成功后 token 落盘，Agent 常驻领取任务。
 
-日志归档失败恢复、缓冲容量保护、永久丢失审计与独立保留期配置见 [日志归档运维](docs/log-archive-operations.md)。
-存储备份、恢复前检查和自托管 S3 生命周期约束见 [存储备份与一致性检查](docs/storage-operations.md)。
+日志归档失败恢复、缓冲容量保护、永久丢失审计与独立保留期配置见 [日志归档运维](docs/operations/log-archive-operations.md)。
+存储备份、恢复前检查和自托管 S3 生命周期约束见 [存储备份与一致性检查](docs/operations/storage-operations.md)。
 
 ### 前端开发
 

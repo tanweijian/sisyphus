@@ -31,4 +31,4 @@ SHA-256 异常、bucket 中未登记对象，以及上传、multipart、删除�
 
 ## 分层后的对象兼容
 
-Artifact、Log Archive、升级包的元数据、历史 key、保留期与一致性修复由 persistence 持有，storage 只执行 Local/S3 对象操作。升级保留本地 `artifacts/<build_id>/<name>`、既有日志归档绝对路径、`upgrade-packages/<package_name>` 与既有 S3 引用，不重新上传、不自动转换。恢复时同时保留升级包目录；不要通过更换 bucket/prefix 规避旧引用的身份检查。分层与发布门槛见 [存储架构](storage-architecture.md)。
+Artifact、Log Archive、升级包的元数据、历史 key、保留期与一致性修复由 persistence 持有，storage 只执行 Local/S3 对象操作。升级保留本地 `artifacts/<build_id>/<name>`、既有日志归档绝对路径、`upgrade-packages/<package_name>` 与既有 S3 引用，不重新上传、不自动转换。恢复时同时保留升级包目录；不要通过更换 bucket/prefix 规避旧引用的身份检查。分层与发布门槛见 [存储架构](../architecture/storage-architecture.md)。

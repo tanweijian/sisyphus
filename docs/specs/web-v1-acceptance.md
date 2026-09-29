@@ -9,7 +9,7 @@
 | AC | 内容 | 状态 |
 |---|---|---|
 | AC1 | smoke 覆盖全部页面主路径且真实浏览器全绿 | ✅ 15 条主路径全绿（14 + 404 认证面）|
-| AC2 | 全页面截图归档并与定稿设计对照通过 | ✅ 48 张归档（3 组 × 16 页），逐域对照通过 |
+| AC2 | 全页面截图并与定稿设计对照通过 | ✅ 验收时 48 张（3 组 × 16 页）逐域对照通过；当前脚本可生成 57 张 |
 | AC3 | mock handler 与后端实现状态对账清单成文 | ✅ 见 [对账清单专文](web-v1-mock-backend-reconciliation.md) |
 | AC4 | spec #100 验收关键词「mock 环境当 demo 演示看不出是假的」达成 | ✅ 见下「demo 真实度验收」|
 
@@ -19,11 +19,11 @@
 
 15 条主路径：工作台 / 流水线 / 项目 / 项目详情 / Pipeline 编辑器 / 构建列表 / 构建详情 / 构建机 / agents→machines 重定向 / 构建机详情 / 机密 / 审计 / 升级 / 用户 / **404**。复跑：`npm run build && npm run smoke`。
 
-## AC2：全页面截图归档 + 定稿设计对照
+## AC2：全页面截图 + 定稿设计对照
 
-### 归档
+### 生成方式
 
-`sisyphus-web/scripts/screenshots.mjs` 在 `vite --mode demo`（MSW 全量挂载 + 真实规模 fixture，无本机后端）驱动的真实浏览器里登录 admin 后逐页截图，产物落 `docs/screenshots/web-v1/`：
+`sisyphus-web/scripts/screenshots.mjs` 在 `vite --mode demo`（MSW 全量挂载 + 真实规模 fixture，无本机后端）驱动的真实浏览器里登录 admin 后逐页截图。当前产物落不入仓的 `target/screenshots/web-v1/`；下表记录验收当时的页面范围：
 
 | 组 | 视口 | 主题 | 页数 |
 |---|---|---|---|
@@ -31,7 +31,7 @@
 | `desktop-dark/` | 1440×900 桌面 | 深色（定稿深色变体）| 16 |
 | `tablet-light/` | 768×900 平板 | 浅色（响应式）| 16 |
 
-16 页 = 13 受保护页 + login/setup/404 三认证面。共 48 张，2.5MB。视口/主题口径对齐 #103 三主页面挑刺（`npm run demo`、admin 登录、真实规模 fixture、1440/768 双档）。复跑：`npm run screenshots`（CI 不跑——验收证据面，非回归门；与 smoke 分工：smoke 守构建/路由面，screenshots 守设计语言/演示真实度面）。
+验收当时是 16 页 = 13 受保护页 + login/setup/404 三认证面，共 48 张、约 2.5 MB。此后脚本新增三页，当前复跑生成 19 页 × 3 组 = 57 张。视口/主题口径对齐 #103 三主页面挑刺（`npm run demo`、admin 登录、真实规模 fixture、1440/768 双档）。复跑：`npm run screenshots`（CI 不跑——验收证据面，非回归门；与 smoke 分工：smoke 守构建/路由面，screenshots 守设计语言/演示真实度面）。
 
 ### 定稿设计对照结论（逐域）
 
@@ -64,7 +64,7 @@
 - **动态构建生命周期**：engine.ts 触发/重跑 → 入队 → 运行 → SSE 推送 step/output → 终态；eventSource.ts 替身让构建详情日志流在 demo「活」起来（触发后无需手动刷新）。
 - **会话/授权闭环**：authEnforced=true 的 MSW 登录任意非空账号密码即可进入（admin 为管理员），项目/全局 admin 档守卫与真后端 policy.rs 同形。
 
-judge 以产品负责人视角逐页对照截图——信息密度、状态徽章、空/错/进行中态、动态构建均「看不出是 mock」：**AC4 达成**。证据见 `docs/screenshots/web-v1/desktop-light/`（如 `overview.png` 的 stat 卡 + 最近构建表 + 收藏栏、`build-detail.png` 的阶段/任务/产物/日志入口）。
+judge 以产品负责人视角逐页对照截图——信息密度、状态徽章、空/错/进行中态、动态构建均「看不出是 mock」：**AC4 达成**。按 `npm run screenshots` 重生成后，可在 `target/screenshots/web-v1/desktop-light/` 查看 `overview.png` 的 stat 卡、最近构建表和收藏栏，以及 `build-detail.png` 的阶段、任务、产物与日志入口。
 
 ## 验收期发现并修复的缺陷
 
@@ -72,9 +72,9 @@ judge 以产品负责人视角逐页对照截图——信息密度、状态徽�
 
 **build-detail 截图回退号错配（review 期发现）**：`screenshots.mjs` `resolveSucceededBuild` 的 fetch 主路径取 `web-app/release` 最高号 succeeded 构建，但原回退号 `13` 是 `web-app/main` 的构建号——release 流水线仅有 1–8 号构建，fetch 若失败回退 `13` 会导航到不存在的 release 构建 → 404 → build-detail 截图断档。**修复**：回退号改为 `4`（`web-app/release` 确定性 succeeded 构建号，db.ts seed 2290787709 推导；与 fetch 主路径返回同号，回退产物与主路径一致）。
 
-## 截图归档说明
+## 截图生成说明
 
-48 张截图随本票提交进 `docs/screenshots/web-v1/`（3 组 × 16 页）——「归档」即入仓，评审可从 diff 直接检视证据，不依赖本地复跑。复跑 `npm run screenshots` 会清空并重生成同路径（确定性 fixture，截图可复现）。
+本次验收生成过 48 张截图（3 组 × 16 页），其历史版本可从 Git 历史查看。当前不再把生成图片放进仓库；复跑 `npm run screenshots` 会清空并重生成 `target/screenshots/web-v1/`（当前 57 张，确定性 fixture，截图可复现）。
 
 ## 复跑
 
@@ -82,6 +82,6 @@ judge 以产品负责人视角逐页对照截图——信息密度、状态徽�
 cd sisyphus-web
 npm run build          # 产物进 dist/（smoke 用）
 npm run smoke          # AC1：15 条主路径真实浏览器断言
-npm run screenshots    # AC2/AC4：48 张截图归档（自起 demo dev 服务器）
+npm run screenshots    # AC2/AC4：生成当前 57 张截图（自起 demo dev 服务器）
 npm run check          # typecheck + vitest（含 API 清单防漂移）+ i18n 对账
 ```

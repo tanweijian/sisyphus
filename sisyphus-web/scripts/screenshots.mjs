@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 全页面截图验收（票 #113 AC2/AC4）：vite demo（MSW 全量挂载 + 真实规模 fixture，
-// 无需本机后端）驱动的真实浏览器全页面截图，归档对照定稿设计语言。
+// 无需本机后端）驱动的真实浏览器全页面截图，供按需对照定稿设计语言。
 //
 // 这正是 spec #100 验收关键词「mock 环境当 demo 演示看不出是假的」的证据面：
 // 截图用 mock 数据但规模/状态/动态接近真实（11 项目 / 24 流水线 / 200+ 构建 /
@@ -8,12 +8,12 @@
 // 三主页面挑刺的验收口径（`npm run demo`、admin 登录、真实规模 fixture）。
 //
 // 视口/主题：1440×900 桌面 + 768×900 平板，浅色/深色双主题（深色由
-// sisyphus-theme=dark 钉死，不靠系统）。全 16 页（含认证面 login/setup/404）。
-// 桌面浅色 + 桌面深色 + 平板浅色 = 3 组 × 16 页 = 48 张。
+// sisyphus-theme=dark 钉死，不靠系统）。当前全 19 页（含认证面 login/setup/404）。
+// 桌面浅色 + 桌面深色 + 平板浅色 = 3 组 × 19 页 = 57 张。
 //
 // 用法：`node scripts/screenshots.mjs`（自起 demo dev 服务器，跑完自关）。
-// 产物落 `docs/screenshots/web-v1/<combo>/<page>.png`。CI 不跑（验收证据面，
-// 非回归门——与 smoke 同形态但出图归档，非断言门）。
+// 产物落 `target/screenshots/web-v1/<combo>/<page>.png`，不入仓。CI 不跑
+// （验收证据面，非回归门——与 smoke 同形态但出图，非断言门）。
 //
 // 与 smoke.mjs 的分工：smoke 跑 `vite preview`（构建产物）+ page.route 内联
 // mock，断言 15 条主路径 DOM 渲染（回归门）；本脚本跑 `vite --mode demo`
@@ -31,7 +31,7 @@ import { chromium } from 'playwright'
 const require = createRequire(import.meta.url)
 const path = require('path')
 const ROOT = path.resolve(import.meta.dirname, '..') // sisyphus-web
-const OUT_ROOT = path.resolve(ROOT, '..', 'docs', 'screenshots', 'web-v1')
+const OUT_ROOT = path.resolve(ROOT, '..', 'target', 'screenshots', 'web-v1')
 const PORT = 5180
 const BASE = `http://localhost:${PORT}`
 // 数据 + SSE 日志回放 + 动画/进度条稳定窗口（mock 延迟 <300ms，SSE 回放 ~1s）。
@@ -40,7 +40,7 @@ const SETTLE_MS = 2500
 const results = []
 const ok = (name, pass, extra = '') => results.push({ name, pass, extra })
 
-// 13 条受保护页（build-detail 用动态 succeeded 号，单独处理）。
+// 15 条受保护页（build-detail 用动态 succeeded 号，单独处理）。
 // demo fixture：web-app 项目有 main/release/nightly 三条流水线 + 成员 + 机密；
 // release 有参数 + 产物上传（编辑器/构建详情渲染面最富）。等待选择器统一用
 // 顶栏标题（壳挂载 + 路由解析），SETTLE_MS 兜数据/SSE 落定。

@@ -10,4 +10,4 @@
 
 `cargo test -p sisyphus-persistence` 运行 SQLite 业务契约。真实 PostgreSQL 契约使用 `SISYPHUS_TEST_POSTGRES_*` 并以 `--ignored` 运行；CI 在 PostgreSQL 14/18 上分别执行 Setup、身份、项目/执行、旧 schema、产物及升级包契约。Server 保持 API/Engine 集成测试。
 
-各层职责与测试门槛见 [存储架构](../docs/storage-architecture.md)，备份恢复见 [存储运维](../docs/storage-operations.md)。
+各层职责与测试门槛见 [存储架构](../docs/architecture/storage-architecture.md)，备份恢复见 [存储运维](../docs/operations/storage-operations.md)。

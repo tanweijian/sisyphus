@@ -25,4 +25,4 @@ Setup 将 PostgreSQL 配置拆成主机、端口、数据库、账号、密码�
 
 ## 原地升级与 package 边界
 
-升级仍是替换 Server 二进制后重启。storage 执行类型化连接、迁移和 SQLite 备份；persistence 提供业务迁移集合，并在 PostgreSQL 迁移前检查安装身份。旧迁移的版本、内容和校验和不变，无需转库或搬迁对象。升级前按上述步骤备份；重启后验证既有用户、Pipeline、Build、Artifact、Log Archive 和升级包引用可读，再恢复调度。package 拆分不增加部署服务或发行文件，Server 仍为单二进制，Agent 不引入数据库依赖。详见 [存储架构](storage-architecture.md)。
+升级仍是替换 Server 二进制后重启。storage 执行类型化连接、迁移和 SQLite 备份；persistence 提供业务迁移集合，并在 PostgreSQL 迁移前检查安装身份。旧迁移的版本、内容和校验和不变，无需转库或搬迁对象。升级前按上述步骤备份；重启后验证既有用户、Pipeline、Build、Artifact、Log Archive 和升级包引用可读，再恢复调度。package 拆分不增加部署服务或发行文件，Server 仍为单二进制，Agent 不引入数据库依赖。详见 [存储架构](../architecture/storage-architecture.md)。

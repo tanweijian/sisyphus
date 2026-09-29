@@ -14,4 +14,4 @@
 
 运行 `cargo test -p sisyphus-storage` 验证基础设施；真实 PostgreSQL 测试需要 `SISYPHUS_TEST_POSTGRES_*`，以 `--ignored` 运行。CI 使用专用 infra 数据库，不注入业务 schema。运行 `node tools/check-storage-boundaries.mjs` 检查 package 和生产源码边界。
 
-组合根、依赖方向及各层测试见 [存储架构](../docs/storage-architecture.md)。
+组合根、依赖方向及各层测试见 [存储架构](../docs/architecture/storage-architecture.md)。

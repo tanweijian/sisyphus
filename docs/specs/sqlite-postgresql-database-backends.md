@@ -76,4 +76,4 @@
 
 ## Further Notes
 
-This spec implements [ADR-0030](../adr/0030-sqlite-or-postgresql-database-backend.md), which partially supersedes [ADR-0004](../adr/0004-sqlite-sqlx-local-artifacts.md) and revises the SQLite-only migration-backup assumption in [ADR-0010](../adr/0010-v1-release-form-and-installation-experience.md). The implementation is covered by the shared setup contract, PostgreSQL 14/18 CI matrix, and release driver-boundary checks described in [数据库后端运维](../database-backend-operations.md).
+This spec implements [ADR-0030](../adr/0030-sqlite-or-postgresql-database-backend.md), which partially supersedes [ADR-0004](../adr/0004-sqlite-sqlx-local-artifacts.md) and revises the SQLite-only migration-backup assumption in [ADR-0010](../adr/0010-v1-release-form-and-installation-experience.md). The implementation is covered by the shared setup contract, PostgreSQL 14/18 CI matrix, and release driver-boundary checks described in [数据库后端运维](../operations/database-backend-operations.md).
