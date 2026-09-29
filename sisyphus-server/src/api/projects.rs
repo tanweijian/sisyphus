@@ -382,7 +382,7 @@ pub async fn remove(
         .ok_or_else(|| ApiError::resource_not_found(format!("项目 {name} 不存在")))?;
     let job = state
         .persistence
-        .deletions
+        .deletions()
         .enqueue_project(project.id, &auth.username)
         .await
         .map_err(|error| match error {

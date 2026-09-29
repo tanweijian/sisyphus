@@ -42,29 +42,29 @@ pub struct SqlitePersistence {
     pats: crate::security::tokens::PatRepo,
     audit: crate::security::audit::AuditRepo,
     /// 构建仓储的业务接口。
-    pub builds: BuildRepo,
+    builds: BuildRepo,
     /// 任务仓储的业务接口。
-    pub jobs: JobRepo,
+    jobs: JobRepo,
     /// Pipeline 仓储的业务接口。
-    pub pipelines: PipelineRepo,
+    pipelines: PipelineRepo,
     /// 项目仓储的业务接口。
-    pub projects: ProjectRepo,
+    projects: ProjectRepo,
     /// 机密仓储的业务接口。
-    pub secrets: SecretRepo,
+    secrets: SecretRepo,
     /// 收藏仓储的业务接口。
-    pub favorites: FavoriteRepo,
+    favorites: FavoriteRepo,
     /// 成员仓储的业务接口。
-    pub members: MemberRepo,
+    members: MemberRepo,
     /// SCM 凭据仓储的业务接口。
-    pub scm_credentials: ScmCredentialRepo,
+    scm_credentials: ScmCredentialRepo,
     /// SMTP 配置仓储的业务接口。
-    pub smtp_config: SmtpConfigRepo,
+    smtp_config: SmtpConfigRepo,
     /// 触发器仓储的业务接口。
-    pub triggers: TriggerRepo,
+    triggers: TriggerRepo,
     /// 删除任务仓储的业务接口。
-    pub deletions: DeletionRepo,
+    deletions: DeletionRepo,
     /// S3 后端身份记录。
-    pub s3_identity: S3IdentityRepo,
+    s3_identity: S3IdentityRepo,
 }
 
 impl SqlitePersistence {
@@ -293,15 +293,15 @@ impl SqlitePersistence {
     }
     /// Project metadata repository.
     pub fn projects(&self) -> projects::repository::ProjectRepo {
-        projects::repository::ProjectRepo::new(self.pool().clone())
+        self.projects.clone()
     }
     /// Pipeline definitions and revision history.
     pub fn pipelines(&self) -> projects::pipelines::PipelineRepo {
-        projects::pipelines::PipelineRepo::new(self.pool().clone())
+        self.pipelines.clone()
     }
     /// Opaque project secret ciphertexts.
     pub fn secrets(&self) -> projects::secrets::SecretRepo {
-        projects::secrets::SecretRepo::new(self.pool().clone())
+        self.secrets.clone()
     }
     /// Repository composed on this database.
     pub fn favorites(&self) -> crate::projects::favorites::FavoriteRepo {

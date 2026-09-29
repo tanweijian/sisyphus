@@ -1871,7 +1871,7 @@ mod tests {
             .oneshot(api(
                 axum::http::Method::POST,
                 "/agent/register",
-                &serde_json::json!({"register_code":code}).to_string(),
+                &serde_json::json!({"name":"runner","register_code":code}).to_string(),
             ))
             .await
             .unwrap();
@@ -1886,7 +1886,7 @@ mod tests {
             .oneshot(api(
                 axum::http::Method::POST,
                 "/agent/register",
-                &serde_json::json!({"register_code":code}).to_string(),
+                &serde_json::json!({"name":"runner","register_code":code}).to_string(),
             ))
             .await
             .unwrap();

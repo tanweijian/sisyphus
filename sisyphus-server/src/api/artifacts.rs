@@ -491,7 +491,7 @@ pub async fn delete_set(
     }
     let job = state
         .persistence
-        .deletions
+        .deletions()
         .enqueue_set(access.project.id, build.id, set_id, &access.operator)
         .await
         .map_err(|error| match error {
@@ -1175,7 +1175,7 @@ async fn load_own_job(
 ) -> Result<sisyphus_persistence::execution::JobRow, ApiError> {
     let job = state
         .persistence
-        .jobs
+        .jobs()
         .get(job_id)
         .await?
         .filter(|j| j.agent_id == Some(agent.agent_id))
@@ -1211,7 +1211,7 @@ async fn ensure_declared_upload(
     }
     let build = state
         .persistence
-        .builds
+        .builds()
         .get(job.build_id)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("构建 {} 不存在", job.build_id)))?;
@@ -1285,7 +1285,7 @@ async fn ensure_declared_download(
     }
     let build = state
         .persistence
-        .builds
+        .builds()
         .get(job.build_id)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("构建 {} 不存在", job.build_id)))?;
@@ -1414,7 +1414,7 @@ pub async fn agent_set_file(
         .ok_or_else(|| ApiError::resource_not_found("产物集不存在"))?;
     let source = state
         .persistence
-        .jobs
+        .jobs()
         .get(set.job_id)
         .await?
         .ok_or_else(|| ApiError::resource_not_found("来源任务不存在"))?;

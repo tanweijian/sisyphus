@@ -204,7 +204,7 @@ pub(crate) async fn agent_archive_grant(
 ) -> Result<Json<ArchiveGrantResponse>, ApiError> {
     state
         .persistence
-        .jobs
+        .jobs()
         .get(job_id)
         .await?
         .filter(|job| job.agent_id == Some(agent.agent_id) && job.attempt == attempt)
@@ -264,7 +264,7 @@ pub(crate) async fn agent_archive_complete(
 ) -> Result<Json<ArchiveUploadResponse>, ApiError> {
     state
         .persistence
-        .jobs
+        .jobs()
         .get(job_id)
         .await?
         .filter(|job| job.agent_id == Some(agent.agent_id) && job.attempt == attempt)
@@ -319,7 +319,7 @@ pub(crate) async fn agent_archive_upload(
     }
     state
         .persistence
-        .jobs
+        .jobs()
         .get(job_id)
         .await?
         .filter(|job| job.agent_id == Some(agent.agent_id) && job.attempt == attempt)

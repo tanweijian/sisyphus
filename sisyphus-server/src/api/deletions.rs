@@ -40,7 +40,7 @@ pub async fn list(
     Ok(Json(DeletionJobsResponse {
         items: state
             .persistence
-            .deletions
+            .deletions()
             .list_by_project(access.project.id)
             .await?,
     }))
@@ -64,7 +64,7 @@ pub async fn retry(
 ) -> Result<(StatusCode, Json<DeletionJob>), ApiError> {
     let job = state
         .persistence
-        .deletions
+        .deletions()
         .retry(access.project.id, id)
         .await?
         .ok_or_else(|| ApiError::resource_not_found("删除任务不存在"))?;
@@ -86,7 +86,11 @@ pub async fn list_projects(
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
 ) -> Result<Json<DeletionJobsResponse>, ApiError> {
     Ok(Json(DeletionJobsResponse {
-        items: state.persistence.deletions.list_project_deletions().await?,
+        items: state
+            .persistence
+            .deletions()
+            .list_project_deletions()
+            .await?,
     }))
 }
 
@@ -108,7 +112,7 @@ pub async fn retry_project(
 ) -> Result<(StatusCode, Json<DeletionJob>), ApiError> {
     let job = state
         .persistence
-        .deletions
+        .deletions()
         .retry_project(id)
         .await?
         .ok_or_else(|| ApiError::resource_not_found("项目删除任务不存在"))?;

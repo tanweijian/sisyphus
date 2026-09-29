@@ -491,7 +491,7 @@ pub async fn rerun(
             state.engine.drive(rerun.id).await?;
             let row = state
                 .persistence
-                .builds
+                .builds()
                 .get(rerun.id)
                 .await?
                 .expect("刚重跑的构建必存在");
@@ -687,7 +687,7 @@ pub async fn remove(
     }
     let job = state
         .persistence
-        .deletions
+        .deletions()
         .enqueue_build(access.project.id, build.id, &access.operator)
         .await?;
     Ok((StatusCode::ACCEPTED, Json(job)).into_response())
@@ -716,7 +716,7 @@ pub(crate) async fn load_build(
 ) -> Result<BuildRow, ApiError> {
     state
         .persistence
-        .builds
+        .builds()
         .get_by_number(*project_id, pipeline, number)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("构建 #{number} 不存在")))

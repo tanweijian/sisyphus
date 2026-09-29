@@ -286,7 +286,7 @@ async fn sqlite_prior_artifact_schema_and_keys_survive_publication() {
         sqlx::query_as("SELECT created_at, retention_until FROM artifacts WHERE build_id=7 AND name='new.bin'")
             .fetch_one(pool).await.unwrap()
     }).await;
-    let identity = persistence.s3_identity;
+    let identity = persistence.s3_identity();
     identity
         .ensure_compatible(&S3BackendIdentity::from_config(&s3_config()))
         .await

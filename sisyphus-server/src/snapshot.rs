@@ -1,4 +1,4 @@
-//! 概览快照的存储实现由 sisyphus-storage 提供。
+//! 概览快照的业务持久化实现由 sisyphus-persistence 提供。
 pub use sisyphus_persistence::snapshot::*;
 
 #[cfg(test)]

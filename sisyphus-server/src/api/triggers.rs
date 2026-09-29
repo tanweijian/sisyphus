@@ -156,7 +156,7 @@ pub async fn list(
 ) -> Result<Json<Vec<TriggerResponse>>, ApiError> {
     let rows = state
         .persistence
-        .triggers
+        .triggers()
         .list_by_pipeline(access.project.id, &pipeline)
         .await?;
     let mut out = Vec::with_capacity(rows.len());
@@ -218,7 +218,7 @@ pub async fn create(
     let enabled = req.enabled.unwrap_or(true);
     let row = state
         .persistence
-        .triggers
+        .triggers()
         .create(TriggerInput {
             project_id: access.project.id,
             pipeline_name: pipeline,
@@ -312,7 +312,7 @@ pub async fn patch(
     // update 返回是否命中行；行刚由 load_one 确认存在，此处只看错误。
     state
         .persistence
-        .triggers
+        .triggers()
         .update(row.id, new_spec.as_deref(), req.enabled)
         .await?;
     if !old_enabled && new_enabled && kind == TriggerKindDto::Poll {
@@ -322,7 +322,7 @@ pub async fn patch(
     }
     let fresh = state
         .persistence
-        .triggers
+        .triggers()
         .get(row.id)
         .await?
         .expect("刚更新的触发器必存在");
@@ -342,7 +342,7 @@ async fn load_one(
 ) -> Result<TriggerRow, ApiError> {
     state
         .persistence
-        .triggers
+        .triggers()
         .get_by_key(*project_id, pipeline, kind.to_store())
         .await?
         .ok_or_else(|| {

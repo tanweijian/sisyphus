@@ -92,9 +92,9 @@ impl BusinessBackend for SqliteBackend {
     type Error = sisyphus_persistence::database::StoreError;
 
     async fn create_project_and_pipeline(&self, pipeline: &Pipeline) -> Result<i64, Self::Error> {
-        let project = self.stores.projects.create(project_input()).await?;
+        let project = self.stores.projects().create(project_input()).await?;
         self.stores
-            .pipelines
+            .pipelines()
             .save("contract-project", "build", pipeline, "owner")
             .await?;
         Ok(project.id)
@@ -102,7 +102,7 @@ impl BusinessBackend for SqliteBackend {
 
     async fn missing_project_rejects_pipeline(&self, pipeline: &Pipeline) -> bool {
         self.stores
-            .pipelines
+            .pipelines()
             .save("missing-project", "build", pipeline, "owner")
             .await
             .is_err()
@@ -122,7 +122,7 @@ impl BusinessBackend for SqliteBackend {
     ) -> Result<(i64, i64), Self::Error> {
         let build = self
             .stores
-            .builds
+            .builds()
             .start(start_input(project_id, snapshot))
             .await?;
         Ok((build.id, build.number))
@@ -130,7 +130,7 @@ impl BusinessBackend for SqliteBackend {
 
     async fn finish_build(&self, build_id: i64) -> Result<bool, Self::Error> {
         self.stores
-            .builds
+            .builds()
             .transition(
                 build_id,
                 BuildStatus::Succeeded,
@@ -142,7 +142,7 @@ impl BusinessBackend for SqliteBackend {
     async fn build_status(&self, build_id: i64) -> Result<BuildStatus, Self::Error> {
         Ok(self
             .stores
-            .builds
+            .builds()
             .get(build_id)
             .await?
             .expect("build")
@@ -314,7 +314,7 @@ async fn sqlite_backend_business_contract() {
         .expect("reopen sqlite");
     assert_eq!(
         reopened
-            .builds
+            .builds()
             .get_by_number(project_id, "build", 2)
             .await
             .expect("build lookup")

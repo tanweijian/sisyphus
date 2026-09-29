@@ -229,7 +229,7 @@ pub struct Scheduler {
 
 impl Scheduler {
     /// Assemble the scheduler from the business persistence root while
-    /// retaining the infrastructure bundle for snapshot/maintenance helpers.
+    /// sharing the same persistence root for snapshot and maintenance operations.
     pub fn new(
         engine: Engine,
         persistence: &SqlitePersistence,
