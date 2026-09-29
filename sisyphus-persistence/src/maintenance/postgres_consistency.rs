@@ -131,6 +131,35 @@ pub async fn run(
         }
     }
 
+    // Upgrade package bodies retain their package-name object key under the
+    // data directory's sibling `upgrade-packages` namespace.  Include them in
+    // the read-only report so an old package reference cannot silently drift
+    // outside the administrator's consistency view.
+    if let Some(upgrade_root) = local_artifacts_root
+        .parent()
+        .map(|parent| parent.join("upgrade-packages"))
+    {
+        let package_rows: Vec<(String, i64, String)> =
+            sqlx::query_as("SELECT package_name, size, sha256 FROM upgrade_packages")
+                .fetch_all(pool)
+                .await?;
+        for (name, size, sha256) in package_rows {
+            check_object(
+                &mut findings,
+                &mut errors,
+                &upgrade_root,
+                None,
+                "upgrade_package",
+                "local",
+                &name,
+                size,
+                &sha256,
+                deep_hash,
+            )
+            .await;
+        }
+    }
+
     // 临时对象与候选最终对象都有合法的数据库登记，不要误报为 bucket 漂移。
     for key in sqlx::query_scalar::<_, String>(
         "SELECT path FROM artifacts WHERE backend='s3' AND state != 'ready'

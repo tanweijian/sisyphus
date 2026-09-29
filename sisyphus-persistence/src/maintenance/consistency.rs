@@ -131,6 +131,35 @@ pub async fn run(
         }
     }
 
+    // Upgrade packages keep their historical object key (the package name)
+    // under the data directory's sibling `upgrade-packages` namespace.  They
+    // are business objects too, so a missing or changed body must appear in
+    // the same administrator report as artifacts and log archives.
+    if let Some(upgrade_root) = local_artifacts_root
+        .parent()
+        .map(|parent| parent.join("upgrade-packages"))
+    {
+        let package_rows: Vec<(String, i64, String)> =
+            sqlx::query_as("SELECT package_name, size, sha256 FROM upgrade_packages")
+                .fetch_all(pool)
+                .await?;
+        for (name, size, sha256) in package_rows {
+            check_object(
+                &mut findings,
+                &mut errors,
+                &upgrade_root,
+                None,
+                "upgrade_package",
+                "local",
+                &name,
+                size,
+                &sha256,
+                deep_hash,
+            )
+            .await;
+        }
+    }
+
     // 临时对象与候选最终对象都有合法的数据库登记，不要误报为 bucket 漂移。
     for key in sqlx::query_scalar::<_, String>(
         "SELECT path FROM artifacts WHERE backend='s3' AND state != 'ready'
@@ -471,5 +500,28 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(state, "pending");
+    }
+
+    #[tokio::test]
+    async fn read_only_check_reports_missing_upgrade_package_body() {
+        let (dir, pool) = fixture().await;
+        sqlx::query(
+            "INSERT INTO upgrade_packages
+                (package_name, version, target_os, target_arch, size, sha256, created_at)
+             VALUES ('sisyphus-agent-0.1.0-linux-x86_64.tar.gz', '{\"major\":0,\"minor\":1,\"patch\":0}',
+                     'linux', 'x86_64', 7, 'deadbeef', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let report = run(&pool, &dir.path().join("artifacts"), None, true)
+            .await
+            .unwrap();
+        assert!(report.findings.iter().any(|finding| {
+            finding.resource == "upgrade_package"
+                && finding.kind == "ready_missing_object"
+                && finding.key == "sisyphus-agent-0.1.0-linux-x86_64.tar.gz"
+        }));
     }
 }

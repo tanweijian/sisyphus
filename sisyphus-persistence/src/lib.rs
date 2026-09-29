@@ -12,6 +12,7 @@ pub mod maintenance;
 pub mod object_store;
 /// PostgreSQL object repository construction.
 pub mod postgres_objects;
+use crate::postgres_objects::PostgresObjects;
 use bundle::StoreBundle;
 use legacy_management::ManagementStore;
 pub use sisyphus_storage::{database, snapshot};
@@ -104,6 +105,52 @@ impl SqlitePersistence {
     pub fn artifact_metadata(&self, retention_days: i64) -> artifacts::ArtifactMetadataRepo {
         self.stores.artifact_metadata(retention_days)
     }
+
+    /// Run the read-only consistency report owned by the business layer.
+    pub async fn check_consistency(
+        &self,
+        artifacts_root: &Path,
+        s3: Option<&sisyphus_storage::object_store::S3Client>,
+        deep_hash: bool,
+    ) -> Result<maintenance::ConsistencyReport, StoreError> {
+        self.stores
+            .check_consistency(artifacts_root, s3, deep_hash)
+            .await
+    }
+
+    /// Remove terminal build data while preserving the build history rows.
+    pub async fn delete_build_data(
+        &self,
+        artifacts_root: &Path,
+        build_id: i64,
+        s3: Option<&sisyphus_storage::object_store::S3Client>,
+    ) -> Result<maintenance::CleanupReport, StoreError> {
+        self.stores
+            .delete_build_data(artifacts_root, build_id, s3)
+            .await
+    }
+
+    /// Retry deletion of bodies for archives already marked permanently lost.
+    pub async fn cleanup_lost_archives(
+        &self,
+        s3: Option<&sisyphus_storage::object_store::S3Client>,
+    ) -> Result<(), StoreError> {
+        self.stores.cleanup_lost_archives(s3).await
+    }
+
+    /// Run the configured local retention and archive cleanup loop.
+    pub async fn run_daily_cleanup(
+        &self,
+        artifacts_root: std::path::PathBuf,
+        retention_days: i64,
+        log_retention_days: i64,
+        s3: Option<std::sync::Arc<sisyphus_storage::object_store::S3Client>>,
+    ) {
+        self.stores
+            .run_daily_cleanup(artifacts_root, retention_days, log_retention_days, s3)
+            .await;
+    }
+
     /// Persisted artifact and project deletion work.
     pub fn deletions(&self) -> artifacts::deletions::DeletionRepo {
         self.stores.deletions.clone()
@@ -321,6 +368,65 @@ impl PostgresPersistence {
     /// the SQLite trigger repository.
     pub fn triggers(&self) -> triggers::PostgresTriggerRepo {
         self.triggers.clone()
+    }
+
+    /// Artifact metadata repository assembled inside the PostgreSQL
+    /// persistence composition root.
+    pub fn artifacts(&self, retention_days: i64) -> artifacts::postgres::ArtifactMetadataRepo {
+        PostgresObjects::artifacts(&self.store, retention_days)
+    }
+
+    /// Persisted deletion queue assembled inside the PostgreSQL composition root.
+    pub fn deletions(&self) -> artifacts::postgres_deletions::DeletionRepo {
+        PostgresObjects::deletions(&self.store)
+    }
+
+    /// Read-only consistency report owned by the business persistence layer.
+    pub async fn check_consistency(
+        &self,
+        artifacts_root: &Path,
+        s3: Option<&sisyphus_storage::object_store::S3Client>,
+        deep_hash: bool,
+    ) -> Result<maintenance::postgres_consistency::ConsistencyReport, StoreError> {
+        PostgresObjects::check_consistency(&self.store, artifacts_root, s3, deep_hash).await
+    }
+
+    /// Remove terminal build data while preserving build history rows.
+    pub async fn delete_build_data(
+        &self,
+        artifacts_root: &Path,
+        build_id: i64,
+        s3: Option<&sisyphus_storage::object_store::S3Client>,
+    ) -> Result<maintenance::postgres_cleanup::CleanupReport, StoreError> {
+        PostgresObjects::delete_build_data(&self.store, artifacts_root, build_id, s3).await
+    }
+
+    /// Retry deletion of bodies for archives already marked permanently lost.
+    pub async fn cleanup_lost_archives(
+        &self,
+        s3: Option<&sisyphus_storage::object_store::S3Client>,
+    ) -> Result<(), StoreError> {
+        PostgresObjects::cleanup_lost_archives(&self.store, s3).await
+    }
+
+    /// Run one PostgreSQL retention pass through the persistence composition root.
+    pub async fn sweep_cleanup(
+        &self,
+        artifacts_root: &Path,
+        now: i64,
+        retention_days: i64,
+        log_retention_days: i64,
+        s3: Option<&sisyphus_storage::object_store::S3Client>,
+    ) -> Result<maintenance::postgres_cleanup::CleanupReport, StoreError> {
+        maintenance::postgres_cleanup::sweep_with_log_retention(
+            self.store.pool_for_maintenance(),
+            artifacts_root,
+            now,
+            retention_days,
+            log_retention_days,
+            s3,
+        )
+        .await
     }
 
     /// Connect to the configured PostgreSQL database and apply business migrations.

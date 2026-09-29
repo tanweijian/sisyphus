@@ -10,6 +10,7 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 use sisyphus_model::{role::Permission, validate::BuildSnapshot};
 use sisyphus_persistence::{
+    PostgresPersistence,
     artifacts::{
         ArtifactBackend, ArtifactMeta, ArtifactMetaRepo, ArtifactState, ArtifactStore,
         LocalDiskArtifactStore, validate_artifact_name,
@@ -183,13 +184,14 @@ async fn create_set(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let (store, job) = agent_job(&runtime, &headers, job_id).await?;
+    let persistence = super::persistence(&runtime).await?;
     let request: ArtifactSetRequest = parse_body(&body)?;
     validate_artifact_name(&request.name)
         .map_err(|e| ApiError::validation(e.to_string(), vec![]))?;
     if request.name.starts_with(".set-") {
         return Err(ApiError::conflict("内部文件名不能声明为产物集"));
     }
-    let repo = metadata(&runtime, &store);
+    let repo = metadata(&runtime, &persistence);
     declared_upload(&store, &repo, &job, &request.name).await?;
     let _guard = repo.lock_build_writes(job.build_id).await?;
     if repo
@@ -212,8 +214,9 @@ async fn publish_set(
     headers: HeaderMap,
     Path((job_id, set_id)): Path<(i64, i64)>,
 ) -> Result<StatusCode, ApiError> {
-    let (store, job) = agent_job(&runtime, &headers, job_id).await?;
-    let repo = metadata(&runtime, &store);
+    let (_store, job) = agent_job(&runtime, &headers, job_id).await?;
+    let persistence = super::persistence(&runtime).await?;
+    let repo = metadata(&runtime, &persistence);
     let _guard = repo.lock_build_writes(job.build_id).await?;
     let set = repo
         .set(set_id)
@@ -234,7 +237,7 @@ async fn list_sets(
     headers: HeaderMap,
     Path((project, pipeline, number)): Path<(String, String, i64)>,
 ) -> Result<Response, ApiError> {
-    let (store, build) = build_access(
+    let (_store, build) = build_access(
         &runtime,
         &headers,
         &project,
@@ -243,7 +246,8 @@ async fn list_sets(
         Permission::View,
     )
     .await?;
-    let repo = metadata(&runtime, &store);
+    let persistence = super::persistence(&runtime).await?;
+    let repo = metadata(&runtime, &persistence);
     let mut items = Vec::new();
     for set in repo.list_sets(build.id).await? {
         items.push(set_response(&runtime, &repo, set).await?);
@@ -279,7 +283,7 @@ async fn download_set_file(
     Path((project, pipeline, number, set_id)): Path<(String, String, i64, i64)>,
     Query(query): Query<SetFileQuery>,
 ) -> Result<Response, ApiError> {
-    let (store, build) = build_access(
+    let (_store, build) = build_access(
         &runtime,
         &headers,
         &project,
@@ -288,7 +292,8 @@ async fn download_set_file(
         Permission::View,
     )
     .await?;
-    let repo = metadata(&runtime, &store);
+    let persistence = super::persistence(&runtime).await?;
+    let repo = metadata(&runtime, &persistence);
     let set = repo
         .set(set_id)
         .await?
@@ -304,7 +309,8 @@ async fn agent_set_file(
     Query(query): Query<SetFileQuery>,
 ) -> Result<Response, ApiError> {
     let (store, job) = agent_job(&runtime, &headers, job_id).await?;
-    let repo = metadata(&runtime, &store);
+    let persistence = super::persistence(&runtime).await?;
+    let repo = metadata(&runtime, &persistence);
     let set = repo
         .set(set_id)
         .await?
@@ -326,7 +332,7 @@ async fn delete_set(
     headers: HeaderMap,
     Path((project, pipeline, number, set_id)): Path<(String, String, i64, i64)>,
 ) -> Result<Response, ApiError> {
-    let (store, build) = build_access(
+    let (_store, build) = build_access(
         &runtime,
         &headers,
         &project,
@@ -342,7 +348,8 @@ async fn delete_set(
         return Err(ApiError::csrf_rejected());
     }
     let (_, user) = super::authenticated(&runtime, &headers).await?;
-    let job = store
+    let persistence = super::persistence(&runtime).await?;
+    let job = persistence
         .deletions()
         .enqueue_set(build.project_id, build.id, set_id, &user.username)
         .await?;
@@ -353,8 +360,8 @@ fn disk(runtime: &Runtime) -> LocalDiskArtifactStore {
     LocalDiskArtifactStore::new(runtime.config.data_dir.join("artifacts"))
 }
 
-fn metadata(runtime: &Runtime, store: &PgStore) -> ArtifactMetadataRepo {
-    store.artifacts(runtime.config.retention_days)
+fn metadata(runtime: &Runtime, persistence: &PostgresPersistence) -> ArtifactMetadataRepo {
+    persistence.artifacts(runtime.config.retention_days)
 }
 
 fn declared_uploads(job: &JobRow) -> Vec<String> {
@@ -481,7 +488,8 @@ async fn own(
 ) -> Result<(PgStore, JobRow, ArtifactMetadataRepo), ApiError> {
     validate_artifact_name(name).map_err(|e| ApiError::validation(e.to_string(), vec![]))?;
     let (store, job) = agent_job(runtime, headers, job_id).await?;
-    let repo = metadata(runtime, &store);
+    let persistence = super::persistence(runtime).await?;
+    let repo = metadata(runtime, &persistence);
     declared_upload(&store, &repo, &job, name).await?;
     if !name.starts_with(".set-") && repo.set_by_name(job.id, job.attempt, name).await?.is_some() {
         return Err(ApiError::conflict("同名产物已经作为目录清单创建"));
@@ -519,7 +527,8 @@ async fn preflight(
 ) -> Result<StatusCode, ApiError> {
     let (store, job) = agent_job(&runtime, &headers, job_id).await?;
     let request: crate::api::artifacts::ArtifactPreflightRequest = parse_body(&body)?;
-    let repo = metadata(&runtime, &store);
+    let persistence = super::persistence(&runtime).await?;
+    let repo = metadata(&runtime, &persistence);
     let mut names = std::collections::HashSet::new();
     let mut total = 0_u64;
     for file in request.files {
@@ -638,7 +647,8 @@ async fn complete(
 ) -> Result<(StatusCode, Json<ArtifactUploadedResponse>), ApiError> {
     validate_artifact_name(&name).map_err(|e| ApiError::validation(e.to_string(), vec![]))?;
     let (store, job) = agent_job(&runtime, &headers, job_id).await?;
-    let repo = metadata(&runtime, &store);
+    let persistence = super::persistence(&runtime).await?;
+    let repo = metadata(&runtime, &persistence);
     let _guard = repo.lock_build_writes(job.build_id).await?;
     let s3 = runtime
         .s3
@@ -766,7 +776,8 @@ async fn agent_download(
     if source_jobs.is_empty() {
         return Err(ApiError::resource_not_found("来源任务不存在"));
     }
-    let repo = metadata(&runtime, &store);
+    let persistence = super::persistence(&runtime).await?;
+    let repo = metadata(&runtime, &persistence);
     if let Some(set) = repo
         .list_sets(job.build_id)
         .await?
@@ -809,7 +820,7 @@ async fn list(
     headers: HeaderMap,
     Path((project, pipeline, number)): Path<(String, String, i64)>,
 ) -> Result<Response, ApiError> {
-    let (store, build) = build_access(
+    let (_store, build) = build_access(
         &runtime,
         &headers,
         &project,
@@ -818,7 +829,8 @@ async fn list(
         Permission::View,
     )
     .await?;
-    let items = metadata(&runtime, &store).list_with_created_at(build.id).await?.into_iter()
+    let persistence = super::persistence(&runtime).await?;
+    let items = metadata(&runtime, &persistence).list_with_created_at(build.id).await?.into_iter()
         .map(|entry| json!({"name":entry.meta.name,"size":entry.meta.size,"sha256":entry.meta.sha256,
             "created_at":entry.created_at,"backend":entry.meta.backend.as_str(),
             "job_id":entry.meta.job_id,"attempt":entry.meta.attempt,"state":entry.meta.state.as_str()}))
@@ -831,7 +843,7 @@ async fn download(
     headers: HeaderMap,
     Path((project, pipeline, number, artifact)): Path<(String, String, i64, String)>,
 ) -> Result<Response, ApiError> {
-    let (store, build) = build_access(
+    let (_store, build) = build_access(
         &runtime,
         &headers,
         &project,
@@ -840,15 +852,14 @@ async fn download(
         Permission::View,
     )
     .await?;
-    let repo = metadata(&runtime, &store);
+    let persistence = super::persistence(&runtime).await?;
+    let repo = metadata(&runtime, &persistence);
     let meta = repo
         .find(build.id, &artifact)
         .await?
         .ok_or_else(|| ApiError::resource_not_found("产物不存在"))?;
     artifact_response(&runtime, &repo, meta).await
 }
-
-use sisyphus_persistence::postgres_objects::PostgresObjects;
 
 use sisyphus_persistence::artifacts::postgres::{
     ArtifactEntryKind, ArtifactMetadataRepo, ArtifactSetEntry, ArtifactSetRow, ArtifactSetState,

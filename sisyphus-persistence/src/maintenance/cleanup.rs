@@ -19,6 +19,7 @@
 
 use std::path::Path;
 
+use crate::execution::BuildStatus;
 use crate::object_store::S3Client;
 use sqlx::SqlitePool;
 
@@ -145,12 +146,14 @@ pub async fn sweep_with_log_retention(
     );
     let mut report = purge_expired_archives(pool, log_cutoff, s3).await?;
     let build_ids = sqlx::query_scalar::<_, i64>(
-        "SELECT build_id FROM (
+        "SELECT activity.build_id FROM (
              SELECT build_id, created_at AS last FROM logs
              UNION ALL
              SELECT build_id, created_at AS last FROM artifacts WHERE backend = 'local'
-         )
-         GROUP BY build_id HAVING MAX(last) < ?",
+         ) activity
+         JOIN builds b ON b.id = activity.build_id
+         WHERE b.status IN ('succeeded', 'failed', 'cancelled', 'timeout')
+         GROUP BY activity.build_id HAVING MAX(activity.last) < ?",
     )
     .bind(cutoff)
     .fetch_all(pool)
@@ -159,6 +162,9 @@ pub async fn sweep_with_log_retention(
     for build_id in build_ids {
         match purge_build(pool, artifacts_root, build_id, s3, false).await {
             Ok(partial) => {
+                if partial == CleanupReport::default() {
+                    continue;
+                }
                 report.builds_purged += 1;
                 report.logs_deleted += partial.logs_deleted;
                 report.artifact_files_deleted += partial.artifact_files_deleted;
@@ -209,14 +215,24 @@ async fn purge_expired_archives(
     s3: Option<&S3Client>,
 ) -> Result<CleanupReport, StoreError> {
     let rows = sqlx::query_as::<_, (i64, i32, String, String, String, String, Option<String>)>(
-        "SELECT job_id, attempt, path, index_path, state, backend, temp_path FROM log_archives
-         WHERE state='lost' OR COALESCE(execution_finished_at, created_at) <= ?",
+        "SELECT a.job_id, a.attempt, a.path, a.index_path, a.state, a.backend, a.temp_path
+         FROM log_archives a JOIN jobs j ON j.id = a.job_id
+         WHERE a.state='lost' OR (COALESCE(a.execution_finished_at, a.created_at) <= ?
+             AND (a.execution_finished_at IS NOT NULL
+                  OR j.status IN ('succeeded', 'failed', 'cancelled', 'timeout')))",
     )
     .bind(cutoff)
     .fetch_all(pool)
     .await?;
     let mut report = CleanupReport::default();
     for (job_id, attempt, path, index_path, state, backend, temp_path) in &rows {
+        let candidates = sqlx::query_scalar::<_, String>(
+            "SELECT key FROM log_archive_publish_candidates WHERE job_id=? AND attempt=?",
+        )
+        .bind(job_id)
+        .bind(attempt)
+        .fetch_all(pool)
+        .await?;
         // 先撤销可读/发布资格，之后字节删除失败只产生清理积压，不复活日志。
         if state != "lost" {
             sqlx::query(
@@ -230,10 +246,8 @@ async fn purge_expired_archives(
             .await?;
         }
         if !delete_archive_bytes(
-            pool,
             ArchiveBytes {
-                job_id: *job_id,
-                attempt: *attempt,
+                candidates: &candidates,
                 backend,
                 path,
                 index_path,
@@ -262,8 +276,7 @@ async fn purge_expired_archives(
 }
 
 struct ArchiveBytes<'a> {
-    job_id: i64,
-    attempt: i32,
+    candidates: &'a [String],
     backend: &'a str,
     path: &'a str,
     index_path: &'a str,
@@ -280,25 +293,18 @@ pub async fn cleanup_lost_archives(
 }
 
 async fn delete_archive_bytes(
-    pool: &SqlitePool,
     archive: ArchiveBytes<'_>,
     s3: Option<&S3Client>,
     report: &mut CleanupReport,
 ) -> Result<bool, StoreError> {
     // 候选对象属于发布尝试，不属于行当前的后端：pending S3 改走 local
     // 后也须先回收它们，不能因行级联删除而丢失最后的 S3 key 线索。
-    let candidates = sqlx::query_scalar::<_, String>(
-        "SELECT key FROM log_archive_publish_candidates WHERE job_id=? AND attempt=?",
-    )
-    .bind(archive.job_id)
-    .bind(archive.attempt)
-    .fetch_all(pool)
-    .await?;
+    let candidates = archive.candidates;
     if !candidates.is_empty() && s3.is_none() {
         return Ok(false);
     }
     if let Some(s3) = s3 {
-        for key in &candidates {
+        for key in candidates {
             if let Err(error) = s3.delete_object(key).await {
                 tracing::warn!(key, error = %error, "S3 日志归档清理失败，保留元数据待重试");
                 return Ok(false);
@@ -361,6 +367,23 @@ async fn purge_build(
     include_archives: bool,
 ) -> Result<CleanupReport, StoreError> {
     let mut report = CleanupReport::default();
+    // Serialize local artifact uploads with cleanup for this build. The lock is
+    // process-local, matching the single-Server SQLite runtime.
+    let _guard = sisyphus_storage::postgres::lock_object_scope(build_id).await;
+
+    // Every cleanup entry point must enforce the terminal-build contract.
+    // Terminal states are absorbing in the execution state machine, so this
+    // guard remains valid while the external bytes are being removed.
+    let status: Option<String> = sqlx::query_scalar("SELECT status FROM builds WHERE id = ?")
+        .bind(build_id)
+        .fetch_optional(pool)
+        .await?;
+    let Some(status) = status else {
+        return Ok(report);
+    };
+    if !BuildStatus::parse(&status)?.is_terminal() {
+        return Err(StoreError::Conflict("运行中或排队中构建不可清理".into()));
+    }
 
     if include_archives {
         // 先固化清理决定，包括尚未到达 Server 的终态日志；迟到补传不得复活。
@@ -380,7 +403,10 @@ async fn purge_build(
         .await?;
         sqlx::query("UPDATE log_archives SET state='lost', lost_reason=COALESCE(lost_reason, 'build_data_cleaned'),
             lost_at=COALESCE(lost_at, ?) WHERE job_id IN (SELECT id FROM jobs WHERE build_id=?)")
-            .bind(super::now_ms()).bind(build_id).execute(pool).await?;
+            .bind(super::now_ms())
+            .bind(build_id)
+            .execute(pool)
+            .await?;
     }
 
     // 归档正文与索引不在 artifacts/<build> 下，先按 job 归属取出并删除；
@@ -395,11 +421,16 @@ async fn purge_build(
     .await?;
     let mut cleaned = Vec::new();
     for (job_id, attempt, path, index_path, backend, temp_path) in &archives {
+        let candidates = sqlx::query_scalar::<_, String>(
+            "SELECT key FROM log_archive_publish_candidates WHERE job_id=? AND attempt=?",
+        )
+        .bind(job_id)
+        .bind(attempt)
+        .fetch_all(pool)
+        .await?;
         if delete_archive_bytes(
-            pool,
             ArchiveBytes {
-                job_id: *job_id,
-                attempt: *attempt,
+                candidates: &candidates,
                 backend,
                 path,
                 index_path,
@@ -419,6 +450,12 @@ async fn purge_build(
     // 反推；旧行 path 同样是 build/name 形式，直接按根拼接兼容两者。
     let paths = sqlx::query_scalar::<_, String>(
         "SELECT path FROM artifacts WHERE build_id = ? AND backend = 'local'",
+    )
+    .bind(build_id)
+    .fetch_all(pool)
+    .await?;
+    let artifact_ids = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM artifacts WHERE build_id = ? AND backend = 'local'",
     )
     .bind(build_id)
     .fetch_all(pool)
@@ -443,10 +480,17 @@ async fn purge_build(
         .bind(build_id)
         .execute(&mut *tx)
         .await?;
-    let metas = sqlx::query("DELETE FROM artifacts WHERE build_id = ? AND backend = 'local'")
+    let mut artifact_meta_deleted = 0;
+    for artifact_id in artifact_ids {
+        artifact_meta_deleted += sqlx::query(
+            "DELETE FROM artifacts WHERE id = ? AND build_id = ? AND backend = 'local'",
+        )
+        .bind(artifact_id)
         .bind(build_id)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
+    }
     let mut archives_deleted = 0;
     for (job_id, attempt) in cleaned {
         archives_deleted += sqlx::query(
@@ -460,7 +504,7 @@ async fn purge_build(
     }
     tx.commit().await?;
     report.logs_deleted = logs.rows_affected() as i64;
-    report.artifact_meta_deleted = metas.rows_affected() as i64;
+    report.artifact_meta_deleted = artifact_meta_deleted as i64;
     report.log_archives_deleted = archives_deleted as i64;
 
     // 空目录回收：仅当目录已空（全部产物删净）才移除；非空/不存在忽略——
@@ -763,6 +807,70 @@ mod tests {
         let _ = dir;
     }
 
+    #[tokio::test]
+    async fn sweep_never_removes_running_build_data_or_pending_archive() {
+        let (dir, pool, artifacts_root) = fixture().await;
+        let (build_id, job_id) = create_build(&pool, 1, "release", 1).await;
+        sqlx::query("UPDATE builds SET status='running' WHERE id=?")
+            .bind(build_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE jobs SET status='running' WHERE id=?")
+            .bind(job_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        insert_log(&pool, build_id, job_id, NOW - 31 * DAY_MS).await;
+        insert_artifact(
+            &pool,
+            &artifacts_root,
+            build_id,
+            "in-flight.bin",
+            NOW - 31 * DAY_MS,
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO log_archives (job_id, attempt, state, path, index_path, created_at)
+             VALUES (?, 1, 'pending', 'pending.log', 'pending.idx', ?)",
+        )
+        .bind(job_id)
+        .bind(NOW - 31 * DAY_MS)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let report = sweep_with_log_retention(&pool, &artifacts_root, NOW, 30, 30, None)
+            .await
+            .unwrap();
+        assert_eq!(report, CleanupReport::default());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM logs WHERE build_id=?")
+                .bind(build_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, String>(
+                "SELECT state FROM log_archives WHERE job_id=? AND attempt=1",
+            )
+            .bind(job_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            "pending"
+        );
+        assert!(
+            artifacts_root
+                .join(build_id.to_string())
+                .join("in-flight.bin")
+                .exists()
+        );
+        let _ = dir;
+    }
+
     /// AC：手动删构建（REST DELETE）复用同一裁剪——无论新旧立即全删日志 +
     /// 产物 + 回收空目录；构建记录保留（ADR-0013 语义）。
     #[tokio::test]
@@ -781,6 +889,51 @@ mod tests {
         assert_eq!(report.empty_dirs_reclaimed, 1);
         assert!(!artifacts_root.join(b.0.to_string()).exists(), "目录回收");
         assert_eq!(build_count(&pool).await, 1, "构建记录保留");
+        let _ = dir;
+    }
+
+    #[tokio::test]
+    async fn delete_build_data_rejects_running_build_without_touching_data() {
+        let (dir, pool, artifacts_root) = fixture().await;
+        let (build_id, job_id) = create_build(&pool, 1, "release", 1).await;
+        sqlx::query("UPDATE builds SET status='running' WHERE id=?")
+            .bind(build_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE jobs SET status='running' WHERE id=?")
+            .bind(job_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        insert_log(&pool, build_id, job_id, NOW - DAY_MS).await;
+        insert_artifact(
+            &pool,
+            &artifacts_root,
+            build_id,
+            "in-flight.bin",
+            NOW - DAY_MS,
+        )
+        .await;
+
+        let error = delete_build_data(&pool, &artifacts_root, build_id)
+            .await
+            .expect_err("运行中构建不得清理");
+        assert!(matches!(error, StoreError::Conflict(_)));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM logs WHERE build_id=?")
+                .bind(build_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(
+            artifacts_root
+                .join(build_id.to_string())
+                .join("in-flight.bin")
+                .exists()
+        );
         let _ = dir;
     }
 

@@ -6,7 +6,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use sisyphus_model::role::Permission;
-use sisyphus_persistence::postgres::BusinessManagement;
+use sisyphus_persistence::{PostgresPersistence, postgres::BusinessManagement};
 use sisyphus_storage::{
     execution::{builds::BuildRow, jobs::JobRow},
     postgres::PgStore,
@@ -32,6 +32,15 @@ pub(super) fn router() -> Router<Runtime> {
 pub(super) async fn store(runtime: &Runtime) -> Result<PgStore, ApiError> {
     runtime
         .postgres
+        .read()
+        .await
+        .clone()
+        .ok_or_else(ApiError::unauthorized)
+}
+
+pub(super) async fn persistence(runtime: &Runtime) -> Result<PostgresPersistence, ApiError> {
+    runtime
+        .persistence
         .read()
         .await
         .clone()

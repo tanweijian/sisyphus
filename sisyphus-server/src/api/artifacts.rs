@@ -724,6 +724,8 @@ pub async fn agent_upload(
     }
     validate_name(&name)?;
     let job = load_own_job(&state, &agent, job_id).await?;
+    // Keep local upload bytes and SQLite cleanup's metadata snapshot serialized.
+    let _guard = sisyphus_storage::postgres::lock_object_scope(job.build_id).await;
 
     let expected = if name.starts_with(".set-") {
         ensure_declared_upload(&state, &job, &name).await?;

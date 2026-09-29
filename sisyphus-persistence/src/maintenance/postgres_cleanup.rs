@@ -19,6 +19,7 @@
 
 use std::path::Path;
 
+use crate::execution::BuildStatus;
 use crate::object_store::S3Client;
 use sqlx::PgPool;
 
@@ -202,8 +203,9 @@ async fn purge_expired_archives(
     let rows = sqlx::query_as::<_, (i64, i32, String)>(
         "SELECT a.job_id, a.attempt, a.state FROM log_archives a
          JOIN jobs j ON j.id=a.job_id
-         WHERE a.state='lost' OR (j.status NOT IN ('queued', 'running', 'unknown')
-             AND COALESCE(a.execution_finished_at, a.created_at) <= $1)",
+         WHERE a.state='lost' OR (COALESCE(a.execution_finished_at, a.created_at) <= $1
+             AND (a.execution_finished_at IS NOT NULL
+                  OR j.status NOT IN ('queued', 'running', 'unknown')))",
     )
     .bind(cutoff)
     .fetch_all(pool)
@@ -217,9 +219,9 @@ async fn purge_expired_archives(
                 lost_reason=COALESCE(lost_reason, 'retention_expired'),
                 lost_at=COALESCE(lost_at, $1)
              WHERE job_id=$2 AND attempt=$3
-               AND (state='lost' OR (COALESCE(execution_finished_at, created_at) <= $4
-                 AND EXISTS (SELECT 1 FROM jobs WHERE id=$2
-                   AND status NOT IN ('queued', 'running', 'unknown'))))
+                 AND (state='lost' OR (COALESCE(execution_finished_at, created_at) <= $4
+                 AND (execution_finished_at IS NOT NULL OR EXISTS (SELECT 1 FROM jobs WHERE id=$2
+                   AND status NOT IN ('queued', 'running', 'unknown')))))
              RETURNING path, index_path, backend, temp_path",
             )
             .bind(super::now_ms())
@@ -370,64 +372,89 @@ async fn purge_build(
     let mut report = CleanupReport::default();
     // Serialise with local uploads on this build before deciding which files may be removed.
     let _guard = sisyphus_storage::postgres::lock_object_scope(build_id).await;
-    let mut tx = pool.begin().await?;
-    let status: Option<String> =
-        sqlx::query_scalar("SELECT status FROM builds WHERE id=$1 FOR NO KEY UPDATE")
+
+    // Commit the terminal-build decision and lost tombstones before touching external
+    // bytes. Partial object/file deletion is represented by retained metadata and can
+    // be retried; no database transaction spans an external system operation.
+    let (archives, paths, artifact_ids) = {
+        let mut tx = pool.begin().await?;
+        let status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM builds WHERE id=$1 FOR NO KEY UPDATE")
+                .bind(build_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(status) = status else {
+            return Ok(report);
+        };
+        if !BuildStatus::parse(&status)?.is_terminal() {
+            return Err(StoreError::Conflict("运行中或排队中构建不可清理".into()));
+        }
+        if let Some(cutoff) = cutoff {
+            let latest: Option<i64> = sqlx::query_scalar(
+                "SELECT MAX(last) FROM (SELECT created_at AS last FROM logs WHERE build_id=$1
+                 UNION ALL SELECT created_at AS last FROM artifacts WHERE build_id=$1 AND backend='local') activity")
+                .bind(build_id).fetch_one(&mut *tx).await?;
+            if latest.is_none_or(|value| value >= cutoff) {
+                return Ok(report);
+            }
+        }
+
+        if include_archives {
+            // 先固化清理决定，包括尚未到达 Server 的终态日志；迟到补传不得复活。
+            sqlx::query(
+                "INSERT INTO log_archives (job_id, attempt, state, path, index_path, created_at,
+                execution_finished_at, lost_reason, lost_at)
+                SELECT id, attempt, 'lost', '', '', $1, finished_at, 'build_data_cleaned', $2 FROM jobs
+                WHERE build_id=$3 AND status NOT IN ('running', 'unknown', 'queued')
+                ON CONFLICT(job_id, attempt) DO UPDATE SET state='lost',
+                lost_reason=COALESCE(log_archives.lost_reason, 'build_data_cleaned'),
+                lost_at=COALESCE(log_archives.lost_at, excluded.lost_at)",
+            )
+            .bind(super::now_ms())
+            .bind(super::now_ms())
             .bind(build_id)
-            .fetch_optional(&mut *tx)
+            .execute(&mut *tx)
             .await?;
-    if let Some(cutoff) = cutoff {
-        if !status
-            .as_deref()
-            .is_some_and(|value| matches!(value, "succeeded" | "failed" | "cancelled" | "timeout"))
-        {
-            return Ok(report);
+            sqlx::query("UPDATE log_archives SET state='lost', lost_reason=COALESCE(lost_reason, 'build_data_cleaned'),
+                lost_at=COALESCE(lost_at, $1) WHERE job_id IN (SELECT id FROM jobs WHERE build_id=$2)")
+                .bind(super::now_ms()).bind(build_id).execute(&mut *tx).await?;
         }
-        let latest: Option<i64> = sqlx::query_scalar(
-            "SELECT MAX(last) FROM (SELECT created_at AS last FROM logs WHERE build_id=$1
-             UNION ALL SELECT created_at AS last FROM artifacts WHERE build_id=$1 AND backend='local') activity")
-            .bind(build_id).fetch_one(&mut *tx).await?;
-        if latest.is_none_or(|value| value >= cutoff) {
-            return Ok(report);
-        }
-    }
 
-    if include_archives {
-        // 先固化清理决定，包括尚未到达 Server 的终态日志；迟到补传不得复活。
-        sqlx::query(
-            "INSERT INTO log_archives (job_id, attempt, state, path, index_path, created_at,
-            execution_finished_at, lost_reason, lost_at)
-            SELECT id, attempt, 'lost', '', '', $1, finished_at, 'build_data_cleaned', $2 FROM jobs
-            WHERE build_id=$3 AND status NOT IN ('running', 'unknown', 'queued')
-            ON CONFLICT(job_id, attempt) DO UPDATE SET state='lost',
-            lost_reason=COALESCE(log_archives.lost_reason, 'build_data_cleaned'),
-            lost_at=COALESCE(log_archives.lost_at, excluded.lost_at)",
+        let archive_rows = sqlx::query_as::<_, (i64, i32, String, String, String, Option<String>)>(
+            "SELECT a.job_id, a.attempt, a.path, a.index_path, a.backend, a.temp_path FROM log_archives a
+             JOIN jobs j ON j.id = a.job_id WHERE j.build_id = $1 AND $2",
         )
-        .bind(super::now_ms())
-        .bind(super::now_ms())
         .bind(build_id)
-        .execute(&mut *tx)
+        .bind(include_archives)
+        .fetch_all(&mut *tx)
         .await?;
-        sqlx::query("UPDATE log_archives SET state='lost', lost_reason=COALESCE(lost_reason, 'build_data_cleaned'),
-            lost_at=COALESCE(lost_at, $1) WHERE job_id IN (SELECT id FROM jobs WHERE build_id=$2)")
-            .bind(super::now_ms()).bind(build_id).execute(&mut *tx).await?;
-    }
+        let mut archives = Vec::with_capacity(archive_rows.len());
+        for (job_id, attempt, path, index_path, backend, temp_path) in archive_rows {
+            let candidates = archive_candidates(&mut *tx, job_id, attempt).await?;
+            archives.push((
+                job_id, attempt, path, index_path, backend, temp_path, candidates,
+            ));
+        }
+        let paths = sqlx::query_scalar::<_, String>(
+            "SELECT path FROM artifacts WHERE build_id = $1 AND backend = 'local'",
+        )
+        .bind(build_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let artifact_ids = sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM artifacts WHERE build_id = $1 AND backend = 'local'",
+        )
+        .bind(build_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        (archives, paths, artifact_ids)
+    };
 
-    // 归档正文与索引不在 artifacts/<build> 下，先按 job 归属取出并删除；
-    // 删除成功后清除索引与临时定位，保留 lost 墓碑阻止迟到补传复活。
-    let archives = sqlx::query_as::<_, (i64, i32, String, String, String, Option<String>)>(
-        "SELECT a.job_id, a.attempt, a.path, a.index_path, a.backend, a.temp_path FROM log_archives a
-         JOIN jobs j ON j.id = a.job_id WHERE j.build_id = $1 AND $2",
-    )
-    .bind(build_id)
-    .bind(include_archives)
-    .fetch_all(&mut *tx)
-    .await?;
     let mut cleaned = Vec::new();
-    for (job_id, attempt, path, index_path, backend, temp_path) in &archives {
-        let candidates = archive_candidates(&mut *tx, *job_id, *attempt).await?;
+    for (job_id, attempt, path, index_path, backend, temp_path, candidates) in &archives {
         if delete_archive_bytes(
-            &candidates,
+            candidates,
             ArchiveBytes {
                 backend,
                 path,
@@ -446,12 +473,6 @@ async fn purge_build(
 
     // 产物字节先删。path 可能包含任务 attempt 隔离键，不能再由 public name
     // 反推；旧行 path 同样是 build/name 形式，直接按根拼接兼容两者。
-    let paths = sqlx::query_scalar::<_, String>(
-        "SELECT path FROM artifacts WHERE build_id = $1 AND backend = 'local'",
-    )
-    .bind(build_id)
-    .fetch_all(&mut *tx)
-    .await?;
     for relative in &paths {
         let path = artifacts_root.join(relative);
         match tokio::fs::remove_file(&path).await {
@@ -466,15 +487,23 @@ async fn purge_build(
         }
     }
 
-    // 日志 chunk + 产物元数据行：一事务删（外键关联均以 build_id 定位）。
+    // 日志 chunk + 产物元数据行：外部删除完成后再用短事务清理登记。
+    let mut tx = pool.begin().await?;
     let logs = sqlx::query("DELETE FROM logs WHERE build_id = $1")
         .bind(build_id)
         .execute(&mut *tx)
         .await?;
-    let metas = sqlx::query("DELETE FROM artifacts WHERE build_id = $1 AND backend = 'local'")
+    let mut artifact_meta_deleted = 0;
+    for artifact_id in artifact_ids {
+        artifact_meta_deleted += sqlx::query(
+            "DELETE FROM artifacts WHERE id = $1 AND build_id = $2 AND backend = 'local'",
+        )
+        .bind(artifact_id)
         .bind(build_id)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
+    }
     let mut archives_deleted = 0;
     for (job_id, attempt) in cleaned {
         archives_deleted += sqlx::query(
@@ -488,7 +517,7 @@ async fn purge_build(
     }
     tx.commit().await?;
     report.logs_deleted = logs.rows_affected() as i64;
-    report.artifact_meta_deleted = metas.rows_affected() as i64;
+    report.artifact_meta_deleted = artifact_meta_deleted as i64;
     report.log_archives_deleted = archives_deleted as i64;
 
     // 空目录回收：仅当目录已空（全部产物删净）才移除；非空/不存在忽略——

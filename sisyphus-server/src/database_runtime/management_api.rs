@@ -514,8 +514,8 @@ async fn delete_project(
         .get_project_by_name(&name)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("项目 {name} 不存在")))?;
-    let backend = super::object_api::store(&runtime).await?;
-    let job = backend
+    let persistence = super::object_api::persistence(&runtime).await?;
+    let job = persistence
         .deletions()
         .enqueue_project(project.id, &user.username)
         .await?;
@@ -528,9 +528,9 @@ async fn list_project_deletions(
 ) -> Result<Json<Value>, ApiError> {
     let (user, _) = context(&runtime, &headers).await?;
     require_global_admin(&user)?;
-    let backend = super::object_api::store(&runtime).await?;
+    let persistence = super::object_api::persistence(&runtime).await?;
     Ok(Json(
-        json!({"items": backend.deletions().list_project_deletions().await?}),
+        json!({"items": persistence.deletions().list_project_deletions().await?}),
     ))
 }
 
@@ -542,8 +542,8 @@ async fn retry_project_deletion(
     let (user, _) = context(&runtime, &headers).await?;
     require_global_admin(&user)?;
     require_write(&headers)?;
-    let backend = super::object_api::store(&runtime).await?;
-    let job = backend
+    let persistence = super::object_api::persistence(&runtime).await?;
+    let job = persistence
         .deletions()
         .retry_project(id)
         .await?
@@ -1294,7 +1294,5 @@ async fn patch_trigger(
             .ok_or_else(ApiError::not_found)?,
     )?))
 }
-
-use sisyphus_persistence::postgres_objects::PostgresObjects;
 
 use sisyphus_persistence::artifacts::postgres_deletions::DeletionJob;

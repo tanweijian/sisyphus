@@ -39,7 +39,7 @@ pub async fn run_once(state: &AppState) -> Result<bool, StoreError> {
                 .map_err(|error| error.to_string())?
             {
                 state
-                    .stores
+                    .persistence
                     .delete_build_data(state.artifacts.root(), build_id, None)
                     .await
                     .map_err(|error| error.to_string())?;

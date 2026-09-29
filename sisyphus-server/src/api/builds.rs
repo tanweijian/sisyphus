@@ -679,10 +679,9 @@ pub async fn remove(
     // builds/jobs 记录保留）。
     let artifacts_root = state.artifacts.root().to_path_buf();
     state
-        .stores
+        .persistence
         .delete_build_data(&artifacts_root, build.id, state.s3.as_deref())
-        .await
-        .map_err(|e| ApiError::internal("构建数据清理", &e))?;
+        .await?;
     if !query.delete_s3_artifacts {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }

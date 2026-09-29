@@ -12,9 +12,8 @@ use sisyphus_persistence::object_store::{
     ObjectClass, ObjectPhase, artifact_blob_name, object_key,
 };
 use sisyphus_persistence::postgres::BusinessManagement;
-use sisyphus_storage::postgres::PgStore;
 
-use super::{Runtime, authenticated, build_access, json_response, store};
+use super::{Runtime, authenticated, build_access, json_response, persistence, store};
 use crate::api::{
     artifact_repository::ArtifactRepositoryQuery, builds::DeleteBuildQuery,
     consistency::ConsistencyQuery, error::ApiError,
@@ -38,7 +37,7 @@ pub(in crate::database_runtime) async fn delete_build_data(
     Path((project, pipeline, number)): Path<(String, String, i64)>,
     Query(query): Query<DeleteBuildQuery>,
 ) -> Result<Response, ApiError> {
-    let (store, build) = build_access(
+    let (_store, build) = build_access(
         &runtime,
         &headers,
         &project,
@@ -53,7 +52,8 @@ pub(in crate::database_runtime) async fn delete_build_data(
     if !build.status.is_terminal() {
         return Err(ApiError::conflict("运行中或排队中构建不可删除"));
     }
-    store
+    persistence(&runtime)
+        .await?
         .delete_build_data(
             &runtime.config.data_dir.join("artifacts"),
             build.id,
@@ -64,7 +64,8 @@ pub(in crate::database_runtime) async fn delete_build_data(
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
     let (_, user) = authenticated(&runtime, &headers).await?;
-    let job = store
+    let job = persistence(&runtime)
+        .await?
         .deletions()
         .enqueue_build(build.project_id, build.id, &user.username)
         .await?;
@@ -85,8 +86,9 @@ async fn list_deletions(
         Permission::Manage,
     )
     .await?;
+    let persistence = persistence(&runtime).await?;
     Ok(json_response(
-        json!({"items":store.deletions().list_by_project(project.id).await?}),
+        json!({"items":persistence.deletions().list_by_project(project.id).await?}),
     ))
 }
 
@@ -107,7 +109,8 @@ async fn retry_deletion(
     if !crate::api::csrf::cookie_write_allowed(&headers) {
         return Err(ApiError::csrf_rejected());
     }
-    let job = store
+    let job = persistence(&runtime)
+        .await?
         .deletions()
         .retry(project.id, id)
         .await?
@@ -124,8 +127,8 @@ async fn consistency(
     if !user.is_admin {
         return Err(ApiError::forbidden("仅全局管理员可执行此操作"));
     }
-    let store = store(&runtime).await?;
-    let report = store
+    let persistence = persistence(&runtime).await?;
+    let report = persistence
         .check_consistency(
             &runtime.config.data_dir.join("artifacts"),
             runtime.s3.as_deref(),
@@ -173,7 +176,9 @@ async fn repository_items(
         .into_iter()
         .map(|project| project.id)
         .collect::<Vec<_>>();
-    let repo = store.artifacts(runtime.config.retention_days);
+    let repo = persistence(&runtime)
+        .await?
+        .artifacts(runtime.config.retention_days);
     let filter = ArtifactRepositoryFilter {
         project: query.project,
         pipeline: query.pipeline,
@@ -208,9 +213,11 @@ async fn repository_items(
 /// Process one durable deletion job; object deletion is safe to repeat after restart.
 pub(in crate::database_runtime) async fn run_deletion_once(
     runtime: &Runtime,
-    store: &PgStore,
 ) -> Result<bool, sisyphus_storage::database::StoreError> {
-    let repo = store.deletions();
+    let persistence = runtime.persistence.read().await.clone().ok_or_else(|| {
+        sisyphus_storage::database::StoreError::Conflict("PostgreSQL 持久化尚未就绪".into())
+    })?;
+    let repo = persistence.deletions();
     let Some(job) = repo
         .claim_next(sisyphus_storage::database::now_ms())
         .await?
@@ -233,7 +240,7 @@ pub(in crate::database_runtime) async fn run_deletion_once(
                 .await
                 .map_err(|e| e.to_string())?
             {
-                store
+                persistence
                     .delete_build_data(
                         &runtime.config.data_dir.join("artifacts"),
                         id,
@@ -302,11 +309,11 @@ pub(in crate::database_runtime) async fn run(runtime: Runtime) {
         {
             continue;
         }
-        if let Err(error) = cleanup_multipart(&runtime, &store).await {
+        if let Err(error) = cleanup_multipart(&runtime).await {
             tracing::warn!(%error, "PostgreSQL 过期分片上传清理失败");
         }
         loop {
-            match run_deletion_once(&runtime, &store).await {
+            match run_deletion_once(&runtime).await {
                 Ok(true) => continue,
                 Ok(false) => break,
                 Err(error) => {
@@ -320,16 +327,16 @@ pub(in crate::database_runtime) async fn run(runtime: Runtime) {
 
 async fn cleanup_multipart(
     runtime: &Runtime,
-    store: &PgStore,
 ) -> Result<(), sisyphus_storage::database::StoreError> {
     let Some(s3) = &runtime.s3 else { return Ok(()) };
-    let repo = store.artifacts(runtime.config.retention_days);
+    let persistence = runtime.persistence.read().await.clone().ok_or_else(|| {
+        sisyphus_storage::database::StoreError::Conflict("PostgreSQL 持久化尚未就绪".into())
+    })?;
+    let repo = persistence.artifacts(runtime.config.retention_days);
     sisyphus_persistence::artifacts::publication::ArtifactPublication::new(&repo)
         .cleanup_expired_postgres(s3.as_ref())
         .await
 }
-
-use sisyphus_persistence::postgres_objects::PostgresObjects;
 
 use sisyphus_persistence::artifacts::{
     postgres::ArtifactRepositoryFilter, postgres_deletions::DeletionScope,

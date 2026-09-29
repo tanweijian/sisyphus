@@ -261,15 +261,14 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
         );
         loop {
             ticker.tick().await;
-            let Ok(store) = object_api::store(&retention_runtime).await else {
+            let Ok(persistence) = object_api::persistence(&retention_runtime).await else {
                 continue;
             };
-            if auth_store(&store).setup_needed().await.unwrap_or(true) {
+            if persistence.setup_needed().await.unwrap_or(true) {
                 continue;
             }
-            if let Err(error) =
-                sisyphus_persistence::maintenance::postgres_cleanup::sweep_with_log_retention(
-                    store.pool_for_maintenance(),
+            if let Err(error) = persistence
+                .sweep_cleanup(
                     &retention_runtime.config.data_dir.join("artifacts"),
                     now_ms(),
                     retention_runtime.config.retention_days,
@@ -2204,7 +2203,7 @@ mod tests {
             .unwrap();
         assert_eq!(queued_deletion.id, retry.id, "deletion target uniqueness");
         assert!(
-            object_api::maintenance::run_deletion_once(&runtime, &store)
+            object_api::maintenance::run_deletion_once(&runtime)
                 .await
                 .unwrap()
         );

@@ -15,10 +15,11 @@ use serde_json::json;
 use sisyphus_model::role::Permission;
 use sisyphus_persistence::PostgresPersistence;
 use sisyphus_persistence::logs::{self, LogStore, postgres::log_archives::ArchiveIndex};
-use sisyphus_persistence::postgres_objects::PostgresObjects;
 use tokio::io::AsyncWriteExt;
 
-use super::{Runtime, agent_job, authenticated, build_access, job_by_name, json_response, store};
+use super::{
+    Runtime, agent_job, authenticated, build_access, job_by_name, json_response, persistence, store,
+};
 use crate::{
     api::{
         error::ApiError,
@@ -222,7 +223,11 @@ async fn mark_lost(
         &user.username,
     )
     .await?;
-    if let Err(error) = store.cleanup_lost_archives(runtime.s3.as_deref()).await {
+    if let Err(error) = persistence(&runtime)
+        .await?
+        .cleanup_lost_archives(runtime.s3.as_deref())
+        .await
+    {
         tracing::warn!(job_id, attempt, %error, "丢失归档正文清理失败，保留墓碑待重试");
     }
     Ok(Json(archives.status(job_id, attempt).await?).into_response())

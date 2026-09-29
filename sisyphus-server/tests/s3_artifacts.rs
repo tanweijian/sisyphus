@@ -975,6 +975,11 @@ async fn artifact_cleanup_cannot_remove_a_log_with_a_longer_independent_retentio
     .await;
     assert_eq!(list[0]["state"], "pending");
     // 手动清理立即撤销归档资格，之后补传只收到清理确认。
+    sqlx::query("UPDATE builds SET status='succeeded' WHERE id=?")
+        .bind(h.build.id)
+        .execute(&h.app.pool)
+        .await
+        .unwrap();
     sisyphus_server::store::delete_build_data_with_s3(
         &h.app.pool,
         &h._dir.path().join("artifacts"),

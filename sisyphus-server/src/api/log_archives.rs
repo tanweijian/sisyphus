@@ -64,11 +64,12 @@ pub async fn mark_lost(
             vec![],
         ));
     }
-    sisyphus_persistence::SqlitePersistence::from_legacy_bundle(state.stores.clone())
+    state
+        .persistence
         .mark_log_archive_lost(job, attempt, reason, &auth.username)
         .await?;
     if let Err(error) = state
-        .stores
+        .persistence
         .cleanup_lost_archives(state.s3.as_deref())
         .await
     {
