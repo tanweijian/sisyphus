@@ -64,9 +64,8 @@ pub async fn mark_lost(
             vec![],
         ));
     }
-    state
-        .log_archives
-        .mark_lost(job, attempt, reason, &auth.username)
+    sisyphus_persistence::SqlitePersistence::from_legacy_bundle(state.stores.clone())
+        .mark_log_archive_lost(job, attempt, reason, &auth.username)
         .await?;
     if let Err(error) = state
         .stores

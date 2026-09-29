@@ -87,12 +87,6 @@ async fn upload(
     };
     execution.record_upgrade_package(&meta).await?;
     runtime
-        .postgres
-        .read()
-        .await
-        .as_ref()
-        .expect("ready")
-        .management()
         .audit(
             now_ms(),
             &user.username,
@@ -135,12 +129,6 @@ async fn remove(
     }
     let _ = files(&runtime).delete(&name).await;
     runtime
-        .postgres
-        .read()
-        .await
-        .as_ref()
-        .expect("ready")
-        .management()
         .audit(
             now_ms(),
             &user.username,
@@ -252,12 +240,6 @@ async fn upgrade_all(
         targets.push(agent.name);
     }
     runtime
-        .postgres
-        .read()
-        .await
-        .as_ref()
-        .expect("ready")
-        .management()
         .audit(
             now_ms(),
             &user.username,
@@ -312,12 +294,6 @@ async fn upgrade_one(
         )
         .await;
     runtime
-        .postgres
-        .read()
-        .await
-        .as_ref()
-        .expect("ready")
-        .management()
         .audit(
             now_ms(),
             &user.username,

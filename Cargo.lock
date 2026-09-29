@@ -2726,6 +2726,8 @@ dependencies = [
 name = "sisyphus-persistence"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
+ "sisyphus-model",
  "sisyphus-storage",
  "sqlx",
  "tempfile",

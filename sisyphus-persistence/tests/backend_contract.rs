@@ -1,10 +1,7 @@
 //! Shared backend contract tests.
 //!
-//! Every relational backend must preserve the same externally visible setup
-//! invariants: setup starts open, exactly one concurrent first-admin claim wins,
-//! the losing claim has no side effects, and the initialized marker survives a
-//! reopen.  Keeping the assertions in one generic function prevents the SQLite
-//! and PostgreSQL tests from drifting into two different specifications.
+//! Preserve project, pipeline and build contract coverage while their repositories
+//! move through the staged persistence migration.
 
 use std::{fmt::Debug, path::Path};
 
@@ -12,21 +9,18 @@ use sisyphus_model::{
     pipeline::{Job, Pipeline, Revision, Shell, Stage, Step},
     validate::BuildSnapshot,
 };
+use sisyphus_persistence::{PostgresPersistence, SqlitePersistence};
 
-use crate::{
+use sisyphus_storage::{
     bundle::StoreBundle,
     execution::builds::{BuildStatus, StartBuild, TriggerSource},
     postgres::{Connection, PgStore},
     projects::repository::{NewProject, ScmType},
 };
 
-trait SetupBackend {
+trait BusinessBackend {
     type Error: Debug;
 
-    async fn setup_needed(&self) -> Result<bool, Self::Error>;
-    async fn seed_claim_conflict(&self) -> Result<(), Self::Error>;
-    async fn claim_first_admin(&self, username: &str) -> Result<bool, Self::Error>;
-    async fn duplicate_user_is_rejected(&self) -> Result<bool, Self::Error>;
     async fn create_project_and_pipeline(&self, pipeline: &Pipeline) -> Result<i64, Self::Error>;
     async fn missing_project_rejects_pipeline(&self, pipeline: &Pipeline) -> bool;
     async fn foreign_key_rejects_orphan_pipeline(&self) -> bool;
@@ -95,41 +89,8 @@ struct SqliteBackend {
     stores: StoreBundle,
 }
 
-impl SetupBackend for SqliteBackend {
-    type Error = crate::database::StoreError;
-
-    async fn setup_needed(&self) -> Result<bool, Self::Error> {
-        self.stores.setup.setup_needed().await
-    }
-
-    async fn seed_claim_conflict(&self) -> Result<(), Self::Error> {
-        self.stores
-            .users
-            .create("contract-conflict", "existing-hash", false)
-            .await?;
-        Ok(())
-    }
-
-    async fn claim_first_admin(&self, username: &str) -> Result<bool, Self::Error> {
-        self.stores
-            .setup
-            .create_first_admin(username, "contract-hash")
-            .await
-            .map(|user| user.is_some())
-    }
-
-    async fn duplicate_user_is_rejected(&self) -> Result<bool, Self::Error> {
-        self.stores
-            .users
-            .create("contract-user", "contract-hash", false)
-            .await?;
-        Ok(self
-            .stores
-            .users
-            .create("contract-user", "contract-hash", false)
-            .await
-            .is_err())
-    }
+impl BusinessBackend for SqliteBackend {
+    type Error = sisyphus_storage::database::StoreError;
 
     async fn create_project_and_pipeline(&self, pipeline: &Pipeline) -> Result<i64, Self::Error> {
         let project = self.stores.projects.create(project_input()).await?;
@@ -171,7 +132,11 @@ impl SetupBackend for SqliteBackend {
     async fn finish_build(&self, build_id: i64) -> Result<bool, Self::Error> {
         self.stores
             .builds
-            .transition(build_id, BuildStatus::Succeeded, crate::database::now_ms())
+            .transition(
+                build_id,
+                BuildStatus::Succeeded,
+                sisyphus_storage::database::now_ms(),
+            )
             .await
     }
 
@@ -188,44 +153,10 @@ impl SetupBackend for SqliteBackend {
 
 struct PostgresBackend {
     store: PgStore,
-    installation_id: String,
 }
 
-impl SetupBackend for PostgresBackend {
-    type Error = crate::postgres::PgError;
-
-    async fn setup_needed(&self) -> Result<bool, Self::Error> {
-        self.store.setup_needed().await
-    }
-
-    async fn seed_claim_conflict(&self) -> Result<(), Self::Error> {
-        self.store
-            .management()
-            .create_user("contract-conflict", "existing-hash", false)
-            .await
-            .map_err(pg_store_error)?;
-        Ok(())
-    }
-
-    async fn claim_first_admin(&self, username: &str) -> Result<bool, Self::Error> {
-        self.store
-            .create_first_admin(username, "contract-hash", &self.installation_id)
-            .await
-    }
-
-    async fn duplicate_user_is_rejected(&self) -> Result<bool, Self::Error> {
-        self.store
-            .management()
-            .create_user("contract-user", "contract-hash", false)
-            .await
-            .map_err(|error| crate::postgres::PgError::Query(error.to_string()))?;
-        Ok(self
-            .store
-            .management()
-            .create_user("contract-user", "contract-hash", false)
-            .await
-            .is_err())
-    }
+impl BusinessBackend for PostgresBackend {
+    type Error = sisyphus_storage::postgres::PgError;
 
     async fn create_project_and_pipeline(&self, pipeline: &Pipeline) -> Result<i64, Self::Error> {
         let management = self.store.management();
@@ -273,7 +204,11 @@ impl SetupBackend for PostgresBackend {
         Ok(self
             .store
             .execution()
-            .transition_build(build_id, BuildStatus::Succeeded, crate::database::now_ms())
+            .transition_build(
+                build_id,
+                BuildStatus::Succeeded,
+                sisyphus_storage::database::now_ms(),
+            )
             .await
             .map_err(pg_store_error)?
             .changed)
@@ -291,12 +226,14 @@ impl SetupBackend for PostgresBackend {
     }
 }
 
-fn pg_store_error(error: crate::database::StoreError) -> crate::postgres::PgError {
-    crate::postgres::PgError::Query(error.to_string())
+fn pg_store_error(
+    error: sisyphus_storage::database::StoreError,
+) -> sisyphus_storage::postgres::PgError {
+    sisyphus_storage::postgres::PgError::Query(error.to_string())
 }
 
 fn test_data_dir() -> tempfile::TempDir {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.test-temp");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     std::fs::create_dir_all(&root).expect("test root");
     tempfile::tempdir_in(root).expect("data directory")
 }
@@ -319,51 +256,8 @@ fn postgres_test_connection() -> Connection {
     }
 }
 
-/// The single assertion body executed by every backend implementation.
-async fn run_setup_contract<B: SetupBackend>(backend: &B) -> i64 {
-    assert!(backend.setup_needed().await.expect("setup state"));
-    backend.seed_claim_conflict().await.expect("existing user");
-    assert!(
-        backend
-            .claim_first_admin("contract-conflict")
-            .await
-            .is_err(),
-        "a failed administrator insert must abort the Setup transaction"
-    );
-    assert!(
-        backend
-            .setup_needed()
-            .await
-            .expect("rolled back setup state")
-    );
-
-    let (left, right) = tokio::join!(
-        backend.claim_first_admin("contract-owner-a"),
-        backend.claim_first_admin("contract-owner-b"),
-    );
-    let claims = [
-        left.expect("first concurrent claim"),
-        right.expect("second concurrent claim"),
-    ];
-    assert_eq!(claims.iter().filter(|claimed| **claimed).count(), 1);
-    assert!(!backend.setup_needed().await.expect("initialized state"));
-
-    assert!(
-        backend
-            .duplicate_user_is_rejected()
-            .await
-            .expect("unique username contract")
-    );
-
-    // The conditional marker makes a later request a no-op, rather than a
-    // second administrator or a partial transaction.
-    assert!(
-        !backend
-            .claim_first_admin("contract-owner-late")
-            .await
-            .expect("late claim")
-    );
-
+/// Project, pipeline and build behavior shared by both relational backends.
+async fn run_business_contract<B: BusinessBackend>(backend: &B) -> i64 {
     let pipeline = pipeline();
     assert!(backend.missing_project_rejects_pipeline(&pipeline).await);
     assert!(backend.foreign_key_rejects_orphan_pipeline().await);
@@ -412,20 +306,17 @@ async fn run_setup_contract<B: SetupBackend>(backend: &B) -> i64 {
 }
 
 #[tokio::test]
-async fn sqlite_backend_setup_contract() {
+async fn sqlite_backend_business_contract() {
     let dir = test_data_dir();
-    let stores = StoreBundle::open_sqlite(dir.path()).await.expect("sqlite");
-    let project_id = run_setup_contract(&SqliteBackend { stores }).await;
-    let reopened = StoreBundle::open_sqlite(dir.path())
+    let stores = SqlitePersistence::open(dir.path())
         .await
-        .expect("reopen sqlite");
-    assert!(
-        !reopened
-            .setup
-            .setup_needed()
-            .await
-            .expect("persistent setup")
-    );
+        .expect("sqlite")
+        .into_legacy_bundle();
+    let project_id = run_business_contract(&SqliteBackend { stores }).await;
+    let reopened = SqlitePersistence::open(dir.path())
+        .await
+        .expect("reopen sqlite")
+        .into_legacy_bundle();
     assert_eq!(
         reopened
             .builds
@@ -445,33 +336,20 @@ async fn sqlite_backend_setup_contract() {
 /// this test for both the oldest and newest supported PostgreSQL majors.
 #[tokio::test]
 #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields"]
-async fn postgres_backend_setup_contract() {
+async fn postgres_backend_business_contract() {
     let dir = test_data_dir();
     let connection = postgres_test_connection();
     let identity = dir.path().join("installation.id");
     std::fs::write(&identity, "contract-installation").expect("local identity");
-    let store = PgStore::open(
-        &connection,
-        &identity,
-        false,
-        crate::test_support::postgres_migrations(),
-    )
-    .await
-    .expect("postgres");
-    let project_id = run_setup_contract(&PostgresBackend {
-        store,
-        installation_id: "contract-installation".into(),
-    })
-    .await;
-    let reopened = PgStore::open(
-        &connection,
-        &identity,
-        true,
-        crate::test_support::postgres_migrations(),
-    )
-    .await
-    .expect("reopen postgres");
-    assert!(!reopened.setup_needed().await.expect("persistent setup"));
+    let store = PostgresPersistence::open(&connection, &identity, false)
+        .await
+        .expect("postgres")
+        .into_legacy_store();
+    let project_id = run_business_contract(&PostgresBackend { store }).await;
+    let reopened = PostgresPersistence::open(&connection, &identity, false)
+        .await
+        .expect("reopen postgres")
+        .into_legacy_store();
     assert_eq!(
         reopened
             .execution()
@@ -481,66 +359,5 @@ async fn postgres_backend_setup_contract() {
             .expect("build 2")
             .number,
         2
-    );
-}
-
-/// A database left at the first supported PostgreSQL schema migrates forward
-/// without losing its existing users. The actual migrations, rather than a
-/// hand-written approximation of the old schema, seed the fixture.
-#[tokio::test]
-#[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields"]
-async fn postgres_prior_schema_upgrades_without_losing_users() {
-    use sqlx::{
-        PgPool,
-        migrate::Migrator,
-        postgres::{PgConnectOptions, PgSslMode},
-    };
-
-    let dir = test_data_dir();
-    let connection = postgres_test_connection();
-    let options = PgConnectOptions::new()
-        .host(&connection.host)
-        .port(connection.port)
-        .database(&connection.database)
-        .username(&connection.username)
-        .password(&connection.password)
-        .ssl_mode(if connection.verify_tls {
-            PgSslMode::VerifyFull
-        } else {
-            PgSslMode::Disable
-        });
-    let pool = PgPool::connect_with(options)
-        .await
-        .expect("connect old schema");
-    let migrations = crate::test_support::postgres_migrations();
-    Migrator::with_migrations(vec![migrations.migrations[0].clone()])
-        .run(&pool)
-        .await
-        .expect("first schema");
-    sqlx::query("INSERT INTO users (username, password_hash, is_admin, created_at, updated_at) VALUES ('legacy-owner', 'legacy-hash', TRUE, 1, 1)")
-        .execute(&pool).await.expect("legacy user");
-    pool.close().await;
-
-    let store = PgStore::open(
-        &connection,
-        &dir.path().join("installation.id"),
-        false,
-        crate::test_support::postgres_migrations(),
-    )
-    .await
-    .expect("forward migration");
-    let user = store
-        .user_by_name("legacy-owner")
-        .await
-        .expect("user lookup")
-        .expect("preserved user");
-    assert_eq!(user.password_hash, "legacy-hash");
-    assert!(
-        store
-            .management()
-            .list_projects(true, user.id, false)
-            .await
-            .expect("new schema works")
-            .is_empty()
     );
 }

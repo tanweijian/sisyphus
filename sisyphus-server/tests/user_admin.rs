@@ -11,7 +11,9 @@ use serde_json::Value;
 
 mod common;
 
-use common::{TestApp, body_json, cookie_of, req_with_cookie, test_app, test_app_with};
+use common::{
+    TestApp, body_json, cookie_of, req_with_cookie, test_app, test_app_at, test_app_with,
+};
 
 /// 建号端点统一用的测试密码（setup admin 的密码由 setup_and_login 自带）。
 const USER_PASSWORD: &str = "user-password-12";
@@ -79,6 +81,96 @@ async fn bearer_get(app: &TestApp, path: &str, token: &str) -> Response {
         common::DEFAULT_PEER,
     )
     .await
+}
+
+/// Existing identity rows remain usable through REST after reopening the database.
+#[tokio::test]
+async fn identity_routes_keep_historical_credentials_and_audit_after_restart() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
+    std::fs::create_dir_all(&root).unwrap();
+    let dir = tempfile::tempdir_in(root).unwrap();
+    let app = test_app_at(dir.path()).await;
+    let admin = common::setup_and_login(&app).await;
+    let (alice_cookie, pat) = user_with_credentials(&app, &admin, "alice").await;
+    drop(app);
+
+    let reopened = test_app_at(dir.path()).await;
+    assert_eq!(
+        req_with_cookie(
+            &reopened,
+            "GET",
+            "/api/v1/auth/me",
+            None,
+            Some(&alice_cookie)
+        )
+        .await
+        .status(),
+        StatusCode::OK,
+    );
+    assert_eq!(
+        bearer_get(&reopened, "/api/v1/auth/me", &pat)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        login_raw(&reopened, "alice", USER_PASSWORD).await.status(),
+        StatusCode::OK
+    );
+    let audit = req_with_cookie(
+        &reopened,
+        "GET",
+        "/api/v1/audit?event=pat_created",
+        None,
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(audit.status(), StatusCode::OK);
+    assert!(
+        body_json(audit)
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["event"] == "pat_created")
+    );
+
+    let disabled = req_with_cookie(
+        &reopened,
+        "PATCH",
+        "/api/v1/users/alice",
+        Some(r#"{"disabled":true}"#.into()),
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(disabled.status(), StatusCode::OK);
+    assert_eq!(
+        req_with_cookie(
+            &reopened,
+            "GET",
+            "/api/v1/auth/me",
+            None,
+            Some(&alice_cookie)
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        bearer_get(&reopened, "/api/v1/auth/me", &pat)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let logout =
+        req_with_cookie(&reopened, "POST", "/api/v1/auth/logout", None, Some(&admin)).await;
+    assert_eq!(logout.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        req_with_cookie(&reopened, "GET", "/api/v1/auth/me", None, Some(&admin))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
 }
 
 /// 建/列：默认非管理员、可选 is_admin、重名 409、列表含禁用行且无哈希形态。

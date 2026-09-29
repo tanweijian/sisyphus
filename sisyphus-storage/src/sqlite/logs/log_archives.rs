@@ -116,32 +116,6 @@ impl LocalLogArchiveStore {
             .await?)
     }
 
-    /// 丢失标记与审计同事务提交；不改执行结果、不误伤 ready。
-    pub async fn mark_lost(
-        &self,
-        job: i64,
-        attempt: i32,
-        reason: &str,
-        actor: &str,
-    ) -> Result<(), StoreError> {
-        let mut tx = self.pool.begin().await?;
-        let now = super::now_ms();
-        let changed = sqlx::query("UPDATE log_archives SET state='lost', lost_reason=?, lost_at=?
-            WHERE job_id=? AND attempt=? AND state='pending'
-            AND EXISTS (SELECT 1 FROM jobs WHERE id=job_id AND status NOT IN ('queued', 'running', 'unknown'))")
-            .bind(reason).bind(now).bind(job).bind(attempt).execute(&mut *tx).await?;
-        if changed.rows_affected() != 1 {
-            return Err(StoreError::Conflict(
-                "只有待归档日志可以标记永久丢失".into(),
-            ));
-        }
-        let detail =
-            serde_json::json!({"job_id":job,"attempt":attempt,"reason":reason}).to_string();
-        sqlx::query("INSERT INTO audit_log (ts, actor, event_type, project_name, detail) VALUES (?, ?, 'log_archive_lost', NULL, ?)")
-            .bind(now).bind(actor).bind(detail).execute(&mut *tx).await?;
-        tx.commit().await?;
-        Ok(())
-    }
     pub fn new(pool: SqlitePool, root: PathBuf) -> Self {
         Self {
             pool,

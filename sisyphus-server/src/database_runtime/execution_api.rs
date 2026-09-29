@@ -146,12 +146,6 @@ async fn create_agent(
         match created {
             Ok(row) => {
                 runtime
-                    .postgres
-                    .read()
-                    .await
-                    .as_ref()
-                    .expect("ready")
-                    .management()
                     .audit(
                         now_ms(),
                         &user.username,
@@ -215,8 +209,7 @@ async fn register_agent(
     {
         return Err(ApiError::conflict("注册码已使用（一次性，兑完作废）"));
     }
-    store
-        .management()
+    super::identity_store(&store)
         .audit(
             now_ms(),
             &agent.name,
@@ -278,12 +271,6 @@ async fn patch_agent(
             AuditEvent::AgentEnabled
         };
         runtime
-            .postgres
-            .read()
-            .await
-            .as_ref()
-            .expect("ready")
-            .management()
             .audit(
                 now_ms(),
                 &user.username,

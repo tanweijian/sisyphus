@@ -57,6 +57,7 @@ pub mod store {
     pub use sisyphus_storage::projects::ScmCredentialRepo;
     pub use sisyphus_storage::smtp_config::{SmtpConfigRepo, SmtpTls};
 
+    pub use sisyphus_persistence::security::{audit, sessions, tokens, users};
     pub use sisyphus_storage::agents::{registry as agents, upgrade_packages};
     pub use sisyphus_storage::artifacts::{deletions, repository as artifacts};
     pub use sisyphus_storage::execution::{builds, jobs};
@@ -66,7 +67,6 @@ pub mod store {
     pub use sisyphus_storage::projects::{
         favorites, members, pipelines, repository as projects, scm_credentials, secrets, triggers,
     };
-    pub use sisyphus_storage::security::{audit, sessions, tokens, users};
     pub use sisyphus_storage::smtp_config;
 }
 pub mod trigger;

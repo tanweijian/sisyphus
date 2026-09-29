@@ -116,7 +116,6 @@ impl MemberRepo {
 mod tests {
     use super::super::repository::{NewProject, ProjectRepo, ScmType};
     use super::*;
-    use crate::security::users::UserRepo;
 
     /// 独立临时目录 + 已迁移库（store 缝测试形态，沿用 projects/users）。
     async fn migrated_pool() -> (tempfile::TempDir, SqlitePool) {
@@ -143,10 +142,10 @@ mod tests {
                 .await
                 .expect("建项目");
         }
-        let users = UserRepo::new(pool.clone());
         for name in ["alice", "bob"] {
-            users
-                .create(name, "$argon2id$dummy", false)
+            sqlx::query("INSERT INTO users (username, password_hash, is_admin, disabled, created_at, updated_at) VALUES (?, '$argon2id$dummy', 0, 0, 0, 0)")
+                .bind(name)
+                .execute(&pool)
                 .await
                 .expect("建用户");
         }

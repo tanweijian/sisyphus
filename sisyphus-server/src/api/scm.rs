@@ -250,7 +250,6 @@ pub async fn put_scm_credential(
         .await?;
     // 审计（ADR-0015）：SCM 凭据 set/clear——detail 只记动作，永不记值。
     state
-        .stores
         .audit
         .insert(
             now_ms(),

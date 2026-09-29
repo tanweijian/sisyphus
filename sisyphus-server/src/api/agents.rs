@@ -347,7 +347,6 @@ pub async fn create(
                 // 审计（ADR-0015 清单：Agent 建立 + 注册码签发）——detail
                 // 记构建机名，token/注册码值永不落审计（与 PAT 同纪律）。
                 state
-                    .stores
                     .audit
                     .insert(
                         now_ms(),
@@ -453,7 +452,6 @@ pub async fn register(
     // 审计（ADR-0015：注册码兑 token 入账）——actor 记 Agent 名（非认证
     // 用户；detail 记构建机名，token/注册码值永不落审计）。
     state
-        .stores
         .audit
         .insert(
             now_ms(),
@@ -578,7 +576,6 @@ pub async fn patch(
         // 审计（ADR-0015：token 吊销/恢复——停用即吊销踢线）——detail 记
         // 构建机名（值永不落审计）。
         state
-            .stores
             .audit
             .insert(
                 now_ms(),
@@ -683,7 +680,6 @@ pub async fn upgrade_all(
         targets.push(agent.name);
     }
     state
-        .stores
         .audit
         .insert(
             now_ms(),
@@ -764,7 +760,6 @@ pub async fn upgrade_one(
         .send(row.id, upgrade_message(&pending))
         .await;
     state
-        .stores
         .audit
         .insert(
             now_ms(),

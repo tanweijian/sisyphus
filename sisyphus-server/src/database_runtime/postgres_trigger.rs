@@ -205,7 +205,11 @@ pub(super) async fn run(runtime: Runtime) {
         let Some(store) = runtime.postgres.read().await.clone() else {
             continue;
         };
-        if store.setup_needed().await.unwrap_or(true) {
+        if crate::database_runtime::auth_store(&store)
+            .setup_needed()
+            .await
+            .unwrap_or(true)
+        {
             continue;
         }
         let probe = Arc::new(PgScmProbe {

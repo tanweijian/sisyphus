@@ -15,7 +15,10 @@ use axum::{
     routing::{get, post},
 };
 use serde_json::{Value, json};
-use sisyphus_persistence::{PostgresPersistence, SqlitePersistence};
+use sisyphus_persistence::{
+    PostgresPersistence, SqlitePersistence,
+    security::{postgres_auth::PostgresAuth, postgres_identity::PostgresIdentity},
+};
 use sisyphus_storage::{
     object_store::{S3BackendIdentity, S3Client},
     postgres::{Connection, InstanceLock, PgError, PgStore},
@@ -60,7 +63,30 @@ struct Runtime {
     s3: Option<Arc<S3Client>>,
 }
 
+pub(super) fn auth_store(store: &PgStore) -> PostgresAuth {
+    PostgresPersistence::auth_from_legacy_store(store)
+}
+
+fn identity_store(store: &PgStore) -> PostgresIdentity {
+    PostgresPersistence::identity_from_legacy_store(store)
+}
+
 impl Runtime {
+    async fn audit(
+        &self,
+        ts: i64,
+        actor: &str,
+        event_type: &str,
+        project_name: Option<&str>,
+        detail: Option<&str>,
+    ) -> Result<(), sisyphus_storage::database::StoreError> {
+        let guard = self.postgres.read().await;
+        let store = guard.as_ref().expect("ready");
+        identity_store(store)
+            .audit(ts, actor, event_type, project_name, detail)
+            .await
+    }
+
     async fn new(config: Config) -> Result<Self, PgError> {
         let identity_path = config.data_dir.join(INSTALLATION_ID_FILE);
         let complete_path = config.data_dir.join(INSTALLATION_COMPLETE_FILE);
@@ -88,7 +114,7 @@ impl Runtime {
             _ => None,
         };
         let setup_needed = match &postgres {
-            Some(store) => store.setup_needed().await?,
+            Some(store) => auth_store(store).setup_needed().await?,
             None => true,
         };
         // SQLite validates the local master key before assembling the normal
@@ -133,7 +159,7 @@ impl Runtime {
 
     async fn setup_needed(&self) -> Result<bool, ApiError> {
         match self.postgres.read().await.as_ref() {
-            Some(store) => store.setup_needed().await.map_err(pg_api_error),
+            Some(store) => auth_store(store).setup_needed().await.map_err(pg_api_error),
             None => Ok(true),
         }
     }
@@ -196,7 +222,7 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
     let web_dir = config.data_dir.join(WEB_DIR);
     let runtime = Runtime::new(config).await?;
     let database_lock = if let Some(store) = runtime.postgres.read().await.as_ref() {
-        if !store.setup_needed().await? {
+        if !auth_store(store).setup_needed().await? {
             Some(store.acquire_instance_lock().await?)
         } else {
             None
@@ -230,7 +256,7 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
             let Ok(store) = object_api::store(&retention_runtime).await else {
                 continue;
             };
-            if store.setup_needed().await.unwrap_or(true) {
+            if auth_store(&store).setup_needed().await.unwrap_or(true) {
                 continue;
             }
             if let Err(error) = sisyphus_storage::postgres::cleanup::sweep_with_log_retention(
@@ -791,17 +817,24 @@ async fn login(
         .await
         .clone()
         .ok_or_else(|| ApiError::forbidden("请先完成数据库初始化"))?;
-    if store.setup_needed().await.map_err(pg_api_error)? {
+    if auth_store(&store)
+        .setup_needed()
+        .await
+        .map_err(pg_api_error)?
+    {
         return Err(ApiError::forbidden("请先完成数据库初始化"));
     }
     if let Some(remaining) = runtime.login_limiter.check_login(&ip, username, now) {
-        store
+        auth_store(&store)
             .record_login(username, false, now)
             .await
             .map_err(pg_api_error)?;
         return Err(ApiError::too_many_requests(remaining));
     }
-    let user = store.user_by_name(username).await.map_err(pg_api_error)?;
+    let user = auth_store(&store)
+        .user_by_name(username)
+        .await
+        .map_err(pg_api_error)?;
     let valid = match &user {
         Some(user) => {
             !user.disabled && verify_password(&request.password, &user.password_hash).await
@@ -816,20 +849,20 @@ async fn login(
         runtime
             .login_limiter
             .record_login_failure(&ip, username, now);
-        store
+        auth_store(&store)
             .record_login(username, false, now)
             .await
             .map_err(pg_api_error)?;
         return Err(ApiError::unauthorized());
     }
     runtime.login_limiter.record_login_success(&ip, username);
-    store
+    auth_store(&store)
         .record_login(username, true, now)
         .await
         .map_err(pg_api_error)?;
     let user = user.expect("valid user");
     let session_id = generate_session_id();
-    store
+    auth_store(&store)
         .insert_session(
             &session_id_hash(&session_id),
             user.id,
@@ -867,13 +900,16 @@ async fn register(
         .await
         .clone()
         .ok_or_else(|| ApiError::forbidden("请先完成数据库初始化"))?;
-    if store.setup_needed().await.map_err(pg_api_error)? {
+    if auth_store(&store)
+        .setup_needed()
+        .await
+        .map_err(pg_api_error)?
+    {
         return Err(ApiError::forbidden(
             "注册不可用：请先完成初始化引导（创建全局管理员）",
         ));
     }
-    if store
-        .management()
+    if identity_store(&store)
         .list_users()
         .await
         .map_err(ApiError::from)?
@@ -886,13 +922,11 @@ async fn register(
     let request: CredentialsRequest = parse_body(&body)?;
     crate::api::auth::validate_new_account(&request.username, &request.password)?;
     let hash = hash_password(&request.password).await;
-    let user = store
-        .management()
+    let user = identity_store(&store)
         .create_user(request.username.trim(), &hash, false)
         .await
         .map_err(ApiError::from)?;
-    store
-        .management()
+    identity_store(&store)
         .audit(
             now_ms(),
             &user.username,
@@ -925,8 +959,7 @@ async fn authenticated(
         if crate::auth::token_family(&token) != Some(crate::auth::TokenFamily::Pat) {
             return Err(ApiError::unauthorized());
         }
-        let user = store
-            .management()
+        let user = identity_store(&store)
             .find_valid_pat(&crate::auth::token_hash(&token), now_ms())
             .await
             .map_err(ApiError::from)?
@@ -936,7 +969,7 @@ async fn authenticated(
     let session = crate::api::auth::cookie_value(headers, SESSION_COOKIE_NAME)
         .ok_or_else(ApiError::unauthorized)?;
     let hash = session_id_hash(&session);
-    let user = store
+    let user = auth_store(&store)
         .session_user(&hash)
         .await
         .map_err(pg_api_error)?
@@ -955,7 +988,7 @@ async fn logout(State(runtime): State<Runtime>, headers: HeaderMap) -> Result<Re
     if !csrf::cookie_write_allowed(&headers) {
         return Err(ApiError::csrf_rejected());
     }
-    let (hash, _) = authenticated(&runtime, &headers).await?;
+    let (hash, user) = authenticated(&runtime, &headers).await?;
     if crate::api::auth::bearer_token(&headers).is_some() {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
@@ -965,7 +998,13 @@ async fn logout(State(runtime): State<Runtime>, headers: HeaderMap) -> Result<Re
         .await
         .clone()
         .ok_or_else(ApiError::unauthorized)?;
-    store.delete_session(&hash).await.map_err(pg_api_error)?;
+    auth_store(&store)
+        .delete_session(&hash)
+        .await
+        .map_err(pg_api_error)?;
+    identity_store(&store)
+        .audit(now_ms(), &user.username, "logout", None, None)
+        .await?;
     let mut response = StatusCode::NO_CONTENT.into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
@@ -1024,16 +1063,21 @@ mod tests {
         use tower::ServiceExt;
         let mut request = axum::http::Request::builder()
             .method(method)
-            .uri(path)
+            .uri(format!("/api/v1{path}"))
             .header(header::CONTENT_TYPE, "application/json")
+            .extension(ConnectInfo(
+                "127.0.0.1:12345".parse::<SocketAddr>().unwrap(),
+            ))
             .body(axum::body::Body::from(body.to_owned()))
             .expect("management request");
         request.headers_mut().extend(headers.clone());
-        management_api::router()
-            .with_state(runtime.clone())
-            .oneshot(request)
-            .await
-            .expect("management response")
+        router(
+            runtime.clone(),
+            runtime.config.data_dir.join(crate::config::WEB_DIR),
+        )
+        .oneshot(request)
+        .await
+        .expect("management response")
     }
 
     fn authorized_headers(runtime: &Runtime) -> HeaderMap {
@@ -1365,6 +1409,32 @@ mod tests {
         let config = Config::load(dir.path().to_path_buf(), Default::default(), env.clone())
             .expect("reload");
         let restarted = Runtime::new(config).await.expect("idempotent migration");
+        let route_me = management_request(
+            &restarted,
+            &session_headers,
+            axum::http::Method::GET,
+            "/auth/me",
+            "",
+        )
+        .await;
+        assert_eq!(
+            route_me.status(),
+            StatusCode::OK,
+            "historical session through router"
+        );
+        let route_login = management_request(
+            &restarted,
+            &HeaderMap::new(),
+            axum::http::Method::POST,
+            "/auth/login",
+            r#"{"username":"owner","password":"owner-password"}"#,
+        )
+        .await;
+        assert_eq!(
+            route_login.status(),
+            StatusCode::OK,
+            "historical credential through router"
+        );
         assert_eq!(
             me(State(restarted.clone()), session_headers.clone())
                 .await
@@ -1381,6 +1451,52 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::CREATED);
+        let token_response = management_request(
+            &restarted,
+            &session_headers,
+            axum::http::Method::POST,
+            "/auth/tokens",
+            r#"{"name":"historical-cli"}"#,
+        )
+        .await;
+        assert_eq!(token_response.status(), StatusCode::CREATED);
+        let token_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(token_response.into_body(), 100_000)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let token = token_body["token"].as_str().unwrap();
+        let mut bearer = HeaderMap::new();
+        bearer.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {token}").parse().unwrap(),
+        );
+        let route_bearer =
+            management_request(&restarted, &bearer, axum::http::Method::GET, "/auth/me", "").await;
+        assert_eq!(route_bearer.status(), StatusCode::OK);
+        let audit = management_request(
+            &restarted,
+            &session_headers,
+            axum::http::Method::GET,
+            "/audit?event=pat_created",
+            "",
+        )
+        .await;
+        assert_eq!(audit.status(), StatusCode::OK);
+        let entries: Value = serde_json::from_slice(
+            &axum::body::to_bytes(audit.into_body(), 100_000)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            entries
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["event"] == "pat_created")
+        );
         let response = management_request(
             &restarted,
             &session_headers,
@@ -1470,6 +1586,40 @@ mod tests {
             .unwrap();
         let mut viewer_headers = session_headers.clone();
         viewer_headers.insert(header::COOKIE, viewer_cookie.parse().unwrap());
+        let viewer_token = management_request(
+            &restarted,
+            &viewer_headers,
+            axum::http::Method::POST,
+            "/auth/tokens",
+            r#"{"name":"viewer-cli"}"#,
+        )
+        .await;
+        assert_eq!(viewer_token.status(), StatusCode::CREATED);
+        let viewer_token_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(viewer_token.into_body(), 100_000)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let mut viewer_bearer = HeaderMap::new();
+        viewer_bearer.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {}", viewer_token_body["token"].as_str().unwrap())
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(
+            management_request(
+                &restarted,
+                &viewer_bearer,
+                axum::http::Method::GET,
+                "/auth/me",
+                "",
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
         let response = management_request(
             &restarted,
             &viewer_headers,
@@ -1488,6 +1638,39 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let disabled = management_request(
+            &restarted,
+            &session_headers,
+            axum::http::Method::PATCH,
+            "/users/builder",
+            r#"{"disabled":true}"#,
+        )
+        .await;
+        assert_eq!(disabled.status(), StatusCode::OK);
+        assert_eq!(
+            management_request(
+                &restarted,
+                &viewer_headers,
+                axum::http::Method::GET,
+                "/auth/me",
+                "",
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            management_request(
+                &restarted,
+                &viewer_bearer,
+                axum::http::Method::GET,
+                "/auth/me",
+                "",
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
         // Fresh connection and migration run retain project, membership and secret metadata.
         let config =
             Config::load(dir.path().to_path_buf(), Default::default(), env.clone()).unwrap();
@@ -1514,10 +1697,30 @@ mod tests {
         assert!(store.acquire_instance_lock().await.is_err());
         drop(lock);
         drop(store);
-        logout(State(restarted.clone()), session_headers.clone())
+        assert_eq!(
+            management_request(
+                &restarted,
+                &session_headers,
+                axum::http::Method::POST,
+                "/auth/logout",
+                "",
+            )
             .await
-            .unwrap();
-        assert!(me(State(restarted.clone()), session_headers).await.is_err());
+            .status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            management_request(
+                &restarted,
+                &session_headers,
+                axum::http::Method::GET,
+                "/auth/me",
+                "",
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
         drop(restarted);
         std::fs::write(dir.path().join(INSTALLATION_ID_FILE), "wrong-instance").unwrap();
         let config = Config::load(dir.path().to_path_buf(), Default::default(), env).unwrap();

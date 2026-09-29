@@ -101,7 +101,7 @@ pub async fn list(
     State(state): State<AppState>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
 ) -> Result<Json<Vec<UserResponse>>, ApiError> {
-    let users = state.stores.users.list().await?;
+    let users = state.users.list().await?;
     Ok(Json(users.into_iter().map(Into::into).collect()))
 }
 
@@ -129,14 +129,12 @@ pub async fn create(
 
     let hash = hash_password(&req.password).await;
     let user = state
-        .stores
         .users
         .create(req.username.trim(), &hash, req.is_admin.unwrap_or(false))
         .await?;
     // 审计（票 B2b-T7，ADR-0015）：用户建立——actor 为认证操作人实名，
     // detail 记目标用户名（历史字段永不悬空）。
     state
-        .stores
         .audit
         .insert(
             crate::store::now_ms(),
@@ -175,13 +173,11 @@ pub async fn patch(
 ) -> Result<Json<UserResponse>, ApiError> {
     let req: PatchUserRequest = parse_body(&body)?;
     let user = state
-        .stores
         .users
         .get_by_username(&name)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("用户 {name} 不存在")))?;
     let updated = state
-        .stores
         .users
         .set_disabled(user.id, req.disabled)
         .await?
@@ -189,7 +185,6 @@ pub async fn patch(
     // 审计（票 B2b-T7）：禁用/启用同记（detail 记目标用户名与动作）——
     // 禁用是「即时踢线」的安全动作，启用是撤销动作。
     state
-        .stores
         .audit
         .insert(
             crate::store::now_ms(),
@@ -232,16 +227,14 @@ pub async fn reset_password(
     validate_new_password("new_password", &req.new_password)?;
 
     let user = state
-        .stores
         .users
         .get_by_username(&name)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("用户 {name} 不存在")))?;
     let hash = hash_password(&req.new_password).await;
-    state.stores.users.set_password(user.id, &hash).await?;
+    state.users.set_password(user.id, &hash).await?;
     // 审计（票 B2b-T7）：管理员代办重置密码（detail 记目标用户名）。
     state
-        .stores
         .audit
         .insert(
             crate::store::now_ms(),
@@ -291,7 +284,6 @@ pub async fn directory(
         ));
     }
     let entries = state
-        .stores
         .users
         .list_directory()
         .await?

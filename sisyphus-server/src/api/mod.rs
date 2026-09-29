@@ -62,7 +62,8 @@ use axum::http::Uri;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
-use sisyphus_storage::bundle::{SetupRepository, StoreBundle};
+use sisyphus_persistence::SqlitePersistence;
+use sisyphus_storage::bundle::StoreBundle;
 
 pub use docs::ApiDoc;
 
@@ -100,7 +101,7 @@ pub struct AppState {
     /// 同一后端的业务存储能力。
     pub stores: StoreBundle,
     /// 首次初始化的后端中立仓储与事务能力。
-    pub setup: Arc<dyn SetupRepository>,
+    pub setup: Arc<UserRepo>,
     /// Effective data directory, available to the Setup configuration view.
     pub data_dir: PathBuf,
     /// Effective startup paths and their origins for the authorized Setup view.
@@ -223,7 +224,10 @@ impl AppState {
         metrics_auth: bool,
     ) -> Result<Self, crate::store::StoreError> {
         let bus = EventBus::new();
-        let setup_access = if stores.setup.setup_needed().await? {
+        let persistence = SqlitePersistence::from_legacy_bundle(stores.clone());
+        let users = persistence.users();
+        let setup = Arc::new(users.clone());
+        let setup_access = if setup.setup_needed().await? {
             Some(SetupAccess::new())
         } else {
             None
@@ -235,7 +239,7 @@ impl AppState {
         let (logs, log_archives) = stores.open_log_stores(&data_dir).await?;
         Ok(Self {
             stores: stores.clone(),
-            setup: stores.setup.clone(),
+            setup,
             data_dir: data_dir.clone(),
             setup_data_dir_source: crate::config::ConfigSource::Default,
             setup_master_key_path: data_dir.join(crate::config::MASTER_KEY_FILE_NAME),
@@ -253,9 +257,9 @@ impl AppState {
             .expect("default startup configuration"),
             projects: stores.projects.clone(),
             pipelines: stores.pipelines.clone(),
-            users: stores.users.clone(),
-            sessions: stores.sessions.clone(),
-            pats: stores.pats.clone(),
+            users,
+            sessions: persistence.sessions(),
+            pats: persistence.pats(),
             favorites: stores.favorites.clone(),
             members: stores.members.clone(),
             secrets: stores.secrets.clone(),
@@ -263,7 +267,7 @@ impl AppState {
             smtp_config: stores.smtp_config.clone(),
             agents: stores.agents.clone(),
             triggers: stores.triggers.clone(),
-            audit: stores.audit.clone(),
+            audit: persistence.audit(),
             logs,
             log_archives,
             log_archive_backend: LogArchiveBackend::Local,

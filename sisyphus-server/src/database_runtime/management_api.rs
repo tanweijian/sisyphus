@@ -14,6 +14,7 @@ use sisyphus_model::{
     pipeline::Pipeline,
     role::{Permission, Role},
 };
+use sisyphus_persistence::security::postgres_identity::PostgresIdentity;
 use sisyphus_storage::{
     postgres::deletions::DeletionJob,
     postgres::management::ManagementStore,
@@ -116,6 +117,10 @@ pub(super) async fn context(
     Ok((user, store.management()))
 }
 
+fn identity(store: &ManagementStore) -> PostgresIdentity {
+    sisyphus_persistence::PostgresPersistence::identity_from_legacy_management(store)
+}
+
 fn require_write(headers: &HeaderMap) -> Result<(), ApiError> {
     if csrf::cookie_write_allowed(headers) {
         Ok(())
@@ -138,7 +143,7 @@ async fn list_tokens(
 ) -> Result<Json<Vec<crate::api::tokens::TokenResponse>>, ApiError> {
     let (user, store) = context(&runtime, &headers).await?;
     Ok(Json(
-        store
+        identity(&store)
             .list_pats(user.id)
             .await?
             .into_iter()
@@ -160,7 +165,7 @@ async fn create_token(
         return Err(ApiError::validation("令牌输入校验失败", vec![]));
     }
     let token = crate::auth::generate_token(crate::auth::TokenFamily::Pat);
-    let row = store
+    let row = identity(&store)
         .insert_pat(
             user.id,
             req.name.trim(),
@@ -169,7 +174,7 @@ async fn create_token(
             now,
         )
         .await?;
-    store
+    identity(&store)
         .audit(
             now,
             &user.username,
@@ -200,11 +205,11 @@ async fn revoke_token(
     let id = id
         .parse::<i64>()
         .map_err(|_| ApiError::resource_not_found("令牌不存在"))?;
-    let row = store
+    let row = identity(&store)
         .revoke_pat(user.id, id)
         .await?
         .ok_or_else(|| ApiError::resource_not_found("令牌不存在"))?;
-    store
+    identity(&store)
         .audit(
             now_ms(),
             &user.username,
@@ -223,7 +228,7 @@ async fn list_users(
     let (user, store) = context(&runtime, &headers).await?;
     require_global_admin(&user)?;
     Ok(Json(
-        store
+        identity(&store)
             .list_users()
             .await?
             .into_iter()
@@ -243,10 +248,10 @@ async fn create_user(
     let req: crate::api::users::CreateUserRequest = parse_body(&body)?;
     crate::api::auth::validate_new_account(&req.username, &req.password)?;
     let hash = crate::auth::hash_password(&req.password).await;
-    let user = store
+    let user = identity(&store)
         .create_user(req.username.trim(), &hash, req.is_admin.unwrap_or(false))
         .await?;
-    store
+    identity(&store)
         .audit(
             now_ms(),
             &actor.username,
@@ -269,7 +274,7 @@ async fn user_directory(
         ));
     }
     Ok(Json(
-        store
+        identity(&store)
             .list_user_directory()
             .await?
             .into_iter()
@@ -288,15 +293,15 @@ async fn patch_user(
     require_global_admin(&actor)?;
     require_write(&headers)?;
     let req: crate::api::users::PatchUserRequest = parse_body(&body)?;
-    let user = store
+    let user = identity(&store)
         .user_by_name(&name)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("用户 {name} 不存在")))?;
-    let updated = store
+    let updated = identity(&store)
         .set_user_disabled(user.id, req.disabled)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("用户 {name} 不存在")))?;
-    store
+    identity(&store)
         .audit(
             now_ms(),
             &actor.username,
@@ -323,13 +328,13 @@ async fn reset_user_password(
     require_write(&headers)?;
     let req: crate::api::users::ResetPasswordRequest = parse_body(&body)?;
     crate::api::auth::validate_new_password("new_password", &req.new_password)?;
-    let user = store
+    let user = identity(&store)
         .user_by_name(&name)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("用户 {name} 不存在")))?;
     let hash = crate::auth::hash_password(&req.new_password).await;
-    store.set_user_password(user.id, &hash).await?;
-    store
+    identity(&store).set_user_password(user.id, &hash).await?;
+    identity(&store)
         .audit(
             now_ms(),
             &actor.username,
@@ -410,7 +415,7 @@ async fn create_project(
                 .filter(|s| !s.is_empty()),
         })
         .await?;
-    store
+    identity(&store)
         .audit(
             now_ms(),
             &user.username,
@@ -435,7 +440,7 @@ async fn create_project(
                 now_ms(),
             )
             .await?;
-        store
+        identity(&store)
             .audit(
                 now_ms(),
                 &user.username,
@@ -656,7 +661,7 @@ async fn replace_members(
                 path: format!("members[{i}].username"),
                 message: format!("成员清单中用户名重复：{username}"),
             });
-        } else if let Some(member) = store.user_by_name(username).await? {
+        } else if let Some(member) = identity(&store).user_by_name(username).await? {
             resolved.push((member.id, sisyphus_model::role::Role::from(assignment.role)));
         } else {
             issues.push(crate::api::error::ValidationIssue {
@@ -671,7 +676,7 @@ async fn replace_members(
     store.replace_members(project.id, &resolved).await?;
     let members = store.list_members(project.id).await?;
     let detail = json!({"members": members.iter().map(|m| json!({"username":m.username,"role":m.role.as_str()})).collect::<Vec<_>>()}).to_string();
-    store
+    identity(&store)
         .audit(
             now_ms(),
             &user.username,
@@ -789,7 +794,7 @@ async fn put_secret(
     store
         .upsert_secret(project.id, &secret, &blob, &user.username, now)
         .await?;
-    store
+    identity(&store)
         .audit(
             now,
             &user.username,
@@ -819,7 +824,7 @@ async fn delete_secret(
             "机密不存在：{secret}"
         )));
     }
-    store
+    identity(&store)
         .audit(
             now_ms(),
             &user.username,
@@ -871,7 +876,7 @@ async fn put_scm_credential(
     } else {
         "set"
     };
-    store
+    identity(&store)
         .audit(
             now_ms(),
             &user.username,
@@ -1076,7 +1081,7 @@ async fn put_smtp(
             now_ms(),
         )
         .await?;
-    store.audit(now_ms(), &user.username, "smtp_config_changed", None,
+    identity(&store).audit(now_ms(), &user.username, "smtp_config_changed", None,
         Some(&json!({"host":req.host,"port":req.port,"tls":req.tls.as_str(),"from_address":req.from_address,"password_changed":changed}).to_string())).await?;
     Ok(Json(SmtpConfigState {
         configured: true,
@@ -1100,7 +1105,7 @@ async fn list_audit(
     require_global_admin(&user)?;
     let filter = crate::api::audit::parse_filter(&params)?;
     let (limit, offset) = crate::api::audit::parse_paging(&params)?;
-    let rows = store.query_audit(&filter, limit, offset).await?;
+    let rows = identity(&store).query_audit(&filter, limit, offset).await?;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let detail = row

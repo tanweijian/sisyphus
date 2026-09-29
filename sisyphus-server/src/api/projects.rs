@@ -242,7 +242,6 @@ pub async fn create(
     // 审计（票 B2b-T7，ADR-0015）：项目建——项目域事件记项目名（审计
     // 保留名不保留引用，项目行随未来批次删除也不悬空）。
     state
-        .stores
         .audit
         .insert(
             crate::store::now_ms(),
@@ -273,7 +272,6 @@ pub async fn create(
             )
             .await?;
         state
-            .stores
             .audit
             .insert(
                 crate::store::now_ms(),
@@ -392,7 +390,6 @@ pub async fn remove(
             other => ApiError::internal("项目删除入队", &other),
         })?;
     state
-        .stores
         .audit
         .insert(
             crate::store::now_ms(),

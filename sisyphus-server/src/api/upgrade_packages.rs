@@ -126,7 +126,7 @@ pub async fn upload(
         .map_err(|e| ApiError::internal("升级包元数据落库", &e))?;
 
     state
-        .stores.audit
+        .audit
         .insert(
             now_ms(),
             &auth.username,
@@ -192,7 +192,6 @@ pub async fn delete(
     // 字节文件幂等删除（元数据已删即视为成功，残留字节无害）。
     let _ = state.upgrade_packages.delete(&package_name).await;
     state
-        .stores
         .audit
         .insert(
             now_ms(),

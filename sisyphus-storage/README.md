@@ -1,14 +1,14 @@
 # sisyphus-storage
 
-Server 的存储基础设施 crate。#177 先把数据库连接、迁移运行能力与业务迁移集合分离；其余业务仓储在后续阶段迁移，当前保留过渡入口：
+Server 的存储基础设施 crate。数据库连接、迁移运行能力与业务迁移集合已分离；项目、构建与 Agent 等业务仓储仍有过渡入口：
 
 | 模块 | 内容 |
 | --- | --- |
-| `bundle.rs` | Server 存储组合根与首次初始化的后端中立仓储/事务接口 |
+| `bundle.rs` | 尚未迁移的 SQLite 业务仓储组合根 |
 | `sqlite/` | SQLite 连接池、PRAGMA、迁移前备份及过渡查询实现 |
 | `projects/`、`execution/`、`agents/` | 项目、构建、Agent 的业务类型及仓储入口 |
 | `artifacts/`、`logs/` | 产物与日志的业务接口；SQLite 元数据实现位于 `sqlite/` |
-| `security/` | 用户、会话、令牌及审计的 SQLite 持久化实现；哈希与加密由 Server 负责 |
+| `security/` | 用户、会话、令牌及审计的共享数据类型；业务 SQL 和事务位于 `sisyphus-persistence`，哈希与加密由 Server 负责 |
 | `maintenance/` | 清理和一致性检查的业务类型；SQLite 查询位于 `sqlite/` |
 | `object_store/` | 通用 `ObjectStore` 对象生命周期、Local/S3 适配器；S3 分片和预签名由可选能力接口提供；SQLite 后端身份查询位于 `sqlite/` |
 

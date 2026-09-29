@@ -4,10 +4,12 @@ use std::path::Path;
 
 use sisyphus_storage::{
     bundle::StoreBundle,
-    database::{SqliteDatabase, StoreError},
-    postgres::{Connection, InstanceLock, PgError, PgStore},
+    database::{PostgresDatabase, SqliteDatabase, StoreError},
+    postgres::{Connection, InstanceLock, PgError, PgStore, management::ManagementStore},
 };
 use sqlx::migrate::Migrator;
+
+pub mod security;
 
 /// SQLite 业务迁移集合；迁移文件沿用已发布的版本与内容。
 pub static SQLITE_MIGRATIONS: Migrator = sqlx::migrate!("./src/sqlite/migrations");
@@ -17,19 +19,74 @@ pub static POSTGRES_MIGRATIONS: Migrator = sqlx::migrate!("./src/postgres/migrat
 /// SQLite 的首个业务组合入口。其余仓储暂经旧组合根过渡。
 pub struct SqlitePersistence {
     stores: StoreBundle,
+    users: security::users::UserRepo,
+    sessions: security::sessions::SessionRepo,
+    pats: security::tokens::PatRepo,
+    audit: security::audit::AuditRepo,
 }
 
 impl SqlitePersistence {
     /// Open the configured SQLite file and apply the business migration set.
     pub async fn open(data_dir: &Path) -> Result<Self, StoreError> {
         let database = SqliteDatabase::open(data_dir, &SQLITE_MIGRATIONS).await?;
-        let stores = StoreBundle::from_sqlite_pool(database.into_pool());
-        Ok(Self { stores })
+        let pool = database.into_pool();
+        let stores = StoreBundle::from_sqlite_pool(pool);
+        Ok(Self::from_legacy_bundle(stores))
+    }
+
+    /// Assemble migrated identity repositories from an existing transitional bundle.
+    pub fn from_legacy_bundle(stores: StoreBundle) -> Self {
+        let pool = stores.sqlite_pool_compat().clone();
+        Self {
+            stores,
+            users: security::users::UserRepo::new(pool.clone()),
+            sessions: security::sessions::SessionRepo::new(pool.clone()),
+            pats: security::tokens::PatRepo::new(pool.clone()),
+            audit: security::audit::AuditRepo::new(pool),
+        }
+    }
+
+    /// User and Setup operations for this installation.
+    pub fn users(&self) -> security::users::UserRepo {
+        self.users.clone()
+    }
+
+    /// Session operations for this installation.
+    pub fn sessions(&self) -> security::sessions::SessionRepo {
+        self.sessions.clone()
+    }
+
+    /// Personal access token operations for this installation.
+    pub fn pats(&self) -> security::tokens::PatRepo {
+        self.pats.clone()
+    }
+
+    /// Audit operations for this installation.
+    pub fn audit(&self) -> security::audit::AuditRepo {
+        self.audit.clone()
+    }
+
+    /// Confirm an archive loss and write its audit event atomically.
+    pub async fn mark_log_archive_lost(
+        &self,
+        job: i64,
+        attempt: i32,
+        reason: &str,
+        actor: &str,
+    ) -> Result<(), StoreError> {
+        security::log_archive::sqlite_mark_lost(
+            self.stores.sqlite_pool_compat(),
+            job,
+            attempt,
+            reason,
+            actor,
+        )
+        .await
     }
 
     /// Whether this installation still needs its first administrator.
     pub async fn setup_needed(&self) -> Result<bool, StoreError> {
-        self.stores.setup.setup_needed().await
+        self.users.setup_needed().await
     }
 
     /// Atomically create the first administrator; false means Setup was already claimed.
@@ -39,8 +96,7 @@ impl SqlitePersistence {
         password_hash: &str,
     ) -> Result<bool, StoreError> {
         Ok(self
-            .stores
-            .setup
+            .users
             .create_first_admin(username, password_hash)
             .await?
             .is_some())
@@ -55,23 +111,118 @@ impl SqlitePersistence {
 /// PostgreSQL 的首个业务组合入口。其余仓储暂经旧 store 过渡。
 pub struct PostgresPersistence {
     store: PgStore,
+    auth: security::postgres_auth::PostgresAuth,
 }
 
 impl PostgresPersistence {
+    /// Assemble migrated authentication operations while other domains still use PgStore.
+    pub fn auth_from_legacy_store(store: &PgStore) -> security::postgres_auth::PostgresAuth {
+        security::postgres_auth::PostgresAuth::new(store.pool_for_maintenance().clone())
+    }
+
+    /// Assemble migrated identity operations while other domains still use PgStore.
+    pub fn identity_from_legacy_store(
+        store: &PgStore,
+    ) -> security::postgres_identity::PostgresIdentity {
+        security::postgres_identity::PostgresIdentity::new(store.pool_for_maintenance().clone())
+    }
+
+    /// Assemble identity operations for a transitional management repository.
+    pub fn identity_from_legacy_management(
+        store: &ManagementStore,
+    ) -> security::postgres_identity::PostgresIdentity {
+        security::postgres_identity::PostgresIdentity::new(
+            store.pool_for_business_migration().clone(),
+        )
+    }
+
+    /// Confirm an archive loss and write its audit event atomically.
+    pub async fn mark_log_archive_lost(
+        store: &PgStore,
+        job: i64,
+        attempt: i32,
+        reason: &str,
+        actor: &str,
+    ) -> Result<(), StoreError> {
+        security::log_archive::postgres_mark_lost(
+            store.pool_for_maintenance(),
+            job,
+            attempt,
+            reason,
+            actor,
+        )
+        .await
+    }
+
     /// Connect to the configured PostgreSQL database and apply business migrations.
     pub async fn open(
         connection: &Connection,
         identity_path: &Path,
         completed: bool,
     ) -> Result<Self, PgError> {
-        let store =
-            PgStore::open(connection, identity_path, completed, &POSTGRES_MIGRATIONS).await?;
-        Ok(Self { store })
+        let database = PostgresDatabase::connect(connection).await?;
+        let pool = database.pool();
+        let identity_table: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('public.instance_identity')::text")
+                .fetch_one(pool)
+                .await
+                .map_err(|error| PgError::Query(error.to_string()))?;
+        if completed && identity_table.is_none() {
+            return Err(PgError::Identity("已初始化实例不能连接空数据库".into()));
+        }
+        if identity_table.is_some() {
+            let database_id: Option<String> = sqlx::query_scalar(
+                "SELECT installation_id FROM public.instance_identity WHERE id = 1",
+            )
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| PgError::Query(error.to_string()))?;
+            if let Some(database_id) = database_id {
+                let local_id = std::fs::read_to_string(identity_path)
+                    .map_err(|_| PgError::Identity("缺少本地 installation.id 文件".into()))?;
+                if local_id.trim() != database_id {
+                    return Err(PgError::Identity(
+                        "本地 data dir 与目标数据库不是同一安装".into(),
+                    ));
+                }
+            } else if completed {
+                return Err(PgError::Identity("已初始化实例不能连接空数据库".into()));
+            }
+        }
+        database.migrate(&POSTGRES_MIGRATIONS).await?;
+        let store = PgStore::from_pool(database.into_pool());
+        let auth = security::postgres_auth::PostgresAuth::new(store.pool_for_maintenance().clone());
+        let database_id: Option<String> =
+            sqlx::query_scalar("SELECT installation_id FROM instance_identity WHERE id = 1")
+                .fetch_optional(store.pool_for_maintenance())
+                .await
+                .map_err(|error| PgError::Query(error.to_string()))?;
+        let local_id = if identity_path.is_file() {
+            Some(
+                std::fs::read_to_string(identity_path)
+                    .map_err(PgError::Io)?
+                    .trim()
+                    .to_owned(),
+            )
+        } else {
+            None
+        };
+        match (local_id, database_id) {
+            (Some(local), Some(database)) if local == database => {}
+            (None, None) => {}
+            (Some(_), None) if !completed && auth.setup_needed().await? => {}
+            _ => {
+                return Err(PgError::Identity(
+                    "本地 data dir 与目标数据库不是同一安装".into(),
+                ));
+            }
+        }
+        Ok(Self { store, auth })
     }
 
     /// Whether this installation still needs its first administrator.
     pub async fn setup_needed(&self) -> Result<bool, PgError> {
-        self.store.setup_needed().await
+        self.auth.setup_needed().await
     }
 
     /// Hold the single Server advisory lock for this installation.
@@ -86,7 +237,7 @@ impl PostgresPersistence {
         password_hash: &str,
         installation_id: &str,
     ) -> Result<bool, PgError> {
-        self.store
+        self.auth
             .create_first_admin(username, password_hash, installation_id)
             .await
     }

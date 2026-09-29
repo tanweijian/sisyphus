@@ -14,7 +14,9 @@ workspace = true
 [dependencies]
 sisyphus-storage = { path = "../sisyphus-storage" }
 sqlx.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
+sisyphus-model = { path = "../sisyphus-model" }
 tempfile = "3"
 tokio.workspace = true

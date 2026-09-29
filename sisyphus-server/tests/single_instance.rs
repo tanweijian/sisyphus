@@ -165,7 +165,7 @@ fn two_server_processes_cannot_share_a_data_directory() {
 #[tokio::test]
 #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields"]
 async fn two_postgres_server_processes_cannot_share_an_installation() {
-    use sisyphus_storage::postgres::{Connection, PgStore};
+    use sisyphus_storage::postgres::Connection;
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.test-temp");
     std::fs::create_dir_all(&root).expect("test root");
@@ -189,20 +189,20 @@ async fn two_postgres_server_processes_cannot_share_an_installation() {
         std::fs::write(dir.path().join("installation.complete"), "complete")
             .expect("completion marker");
     }
-    let store = PgStore::open(
+    let persistence = sisyphus_persistence::PostgresPersistence::open(
         &connection,
         &first_dir.path().join("installation.id"),
         false,
-        &sisyphus_persistence::POSTGRES_MIGRATIONS,
     )
     .await
     .expect("initialize database");
     assert!(
-        store
+        persistence
             .create_first_admin("owner", "hash", "same-installation")
             .await
             .expect("first admin")
     );
+    let store = persistence.into_legacy_store();
 
     let mut first = Server::start_postgres(first_dir.path(), &connection);
     wait_for_database_lock(&mut first, &store).await;

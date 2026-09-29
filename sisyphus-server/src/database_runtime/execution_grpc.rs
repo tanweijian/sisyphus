@@ -208,7 +208,7 @@ impl AgentChannel for PgAgentChannel {
             .await
             .clone()
             .ok_or_else(|| Status::unavailable("PostgreSQL Setup 尚未完成"))?;
-        if store
+        if crate::database_runtime::auth_store(&store)
             .setup_needed()
             .await
             .map_err(|error| Status::internal(error.to_string()))?
@@ -503,7 +503,11 @@ pub(super) async fn scheduler_loop(runtime: Runtime, sessions: PgSessions) {
         let Some(store) = runtime.postgres.read().await.clone() else {
             continue;
         };
-        if store.setup_needed().await.unwrap_or(true) {
+        if crate::database_runtime::auth_store(&store)
+            .setup_needed()
+            .await
+            .unwrap_or(true)
+        {
             continue;
         }
         let execution = store.execution();

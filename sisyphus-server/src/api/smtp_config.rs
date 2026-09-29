@@ -173,7 +173,6 @@ pub async fn put(
     // `password_changed` 布尔；密码值永不落审计（与机密同纪律），username 视作
     // 凭据邻近、不记（与 SCM 凭据只记 set/clear 动作同保守取）。
     state
-        .stores
         .audit
         .insert(
             now_ms(),

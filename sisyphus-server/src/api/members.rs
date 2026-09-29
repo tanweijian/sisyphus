@@ -159,7 +159,7 @@ pub async fn replace(
         if username.is_empty() {
             continue; // 空名已在上面记过 issue
         }
-        match state.stores.users.get_by_username(username).await? {
+        match state.users.get_by_username(username).await? {
             Some(user) => resolved.push((user.id, assignment.role.into())),
             None => issues.push(ValidationIssue {
                 path: format!("members[{i}].username"),
@@ -191,7 +191,6 @@ pub async fn replace(
     })
     .to_string();
     state
-        .stores
         .audit
         .insert(
             crate::store::now_ms(),

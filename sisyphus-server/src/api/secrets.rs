@@ -95,7 +95,6 @@ pub async fn put_secret(
     // 审计（票 B2b-T7，ADR-0015）：机密建/覆写——detail 只记名 + 操作人
     // + 时间，永不记值（值形态在本模块审计路径不存在）。
     state
-        .stores
         .audit
         .insert(
             now,
@@ -173,7 +172,6 @@ pub async fn delete_secret(
     }
     // 审计（票 B2b-T7）：机密删除——detail 只记名，永不记值。
     state
-        .stores
         .audit
         .insert(
             now_ms(),

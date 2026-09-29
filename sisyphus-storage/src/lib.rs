@@ -19,19 +19,11 @@ pub mod smtp_config;
 pub mod snapshot;
 pub mod sqlite;
 
-// The backend contract suite lives beside the adapters so SQLite and PostgreSQL
-// can execute the same observable setup/transaction assertions without exposing
-// driver types to production callers.
-#[cfg(test)]
-mod backend_contract;
-
 pub use object_store::S3Config;
 
 #[cfg(test)]
 mod test_support {
     use std::path::Path;
-
-    pub const PASSWORD_HASH: &str = "opaque-password-hash";
 
     pub fn opaque_ciphertext(value: &str) -> Vec<u8> {
         format!("opaque-ciphertext-{value}").into_bytes()
@@ -40,12 +32,6 @@ mod test_support {
     pub fn sqlite_migrations() -> &'static sqlx::migrate::Migrator {
         static MIGRATIONS: sqlx::migrate::Migrator =
             sqlx::migrate!("../sisyphus-persistence/src/sqlite/migrations");
-        &MIGRATIONS
-    }
-
-    pub fn postgres_migrations() -> &'static sqlx::migrate::Migrator {
-        static MIGRATIONS: sqlx::migrate::Migrator =
-            sqlx::migrate!("../sisyphus-persistence/src/postgres/migrations");
         &MIGRATIONS
     }
 

@@ -215,9 +215,14 @@ async fn mark_lost(
     }
     let store = store(&runtime).await?;
     let archives = store.log_archives(&runtime.config.data_dir);
-    archives
-        .mark_lost(job_id, attempt, reason, &user.username)
-        .await?;
+    sisyphus_persistence::PostgresPersistence::mark_log_archive_lost(
+        &store,
+        job_id,
+        attempt,
+        reason,
+        &user.username,
+    )
+    .await?;
     if let Err(error) = store.cleanup_lost_archives(runtime.s3.as_deref()).await {
         tracing::warn!(job_id, attempt, %error, "丢失归档正文清理失败，保留墓碑待重试");
     }

@@ -9,7 +9,7 @@ pub mod contract;
 #[path = "../sqlite/logs/log_archives.rs"]
 mod log_archives;
 
-use crate::database::{StoreError, now_ms};
+use crate::database::StoreError;
 
 pub use chunks::BuildLogStore;
 /// SQLite-era name kept for callers outside the REST storage boundary.

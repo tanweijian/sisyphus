@@ -284,7 +284,11 @@ pub(in crate::database_runtime) async fn run(runtime: Runtime) {
         let Ok(store) = store(&runtime).await else {
             continue;
         };
-        if store.setup_needed().await.unwrap_or(true) {
+        if crate::database_runtime::auth_store(&store)
+            .setup_needed()
+            .await
+            .unwrap_or(true)
+        {
             continue;
         }
         if let Err(error) = cleanup_multipart(&runtime, &store).await {

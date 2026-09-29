@@ -99,7 +99,6 @@ pub async fn create(
     for _ in 0..TOKEN_ATTEMPTS {
         let token = generate_token(TokenFamily::Pat);
         match state
-            .stores
             .pats
             .insert(
                 auth.user_id,
@@ -114,7 +113,6 @@ pub async fn create(
                 // 审计（票 B2b-T7，ADR-0015）：PAT 建立——detail 记令牌名
                 // （永不记值：值只在本响应出现一次）。
                 state
-                    .stores
                     .audit
                     .insert(
                         now,
@@ -159,7 +157,7 @@ pub async fn list(
     State(state): State<AppState>,
     axum::Extension(auth): axum::Extension<AuthContext>,
 ) -> Result<Json<Vec<TokenResponse>>, ApiError> {
-    let rows = state.stores.pats.list_by_user(auth.user_id).await?;
+    let rows = state.pats.list_by_user(auth.user_id).await?;
     Ok(Json(rows.into_iter().map(Into::into).collect()))
 }
 
@@ -188,15 +186,13 @@ pub async fn revoke(
     // 吊销前取行（令牌名落审计 detail）：先查后删——他人 id 在查的阶段
     // 即 404（不暴露存在性，与删后 404 同形）。
     let pat = state
-        .stores
         .pats
         .get_by_user(auth.user_id, id)
         .await?
         .ok_or_else(|| ApiError::resource_not_found("令牌不存在"))?;
-    state.stores.pats.delete(auth.user_id, id).await?;
+    state.pats.delete(auth.user_id, id).await?;
     // 审计（票 B2b-T7）：PAT 吊销——detail 记令牌名（值永不落审计）。
     state
-        .stores
         .audit
         .insert(
             crate::store::now_ms(),
