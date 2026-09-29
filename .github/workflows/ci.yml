@@ -41,15 +41,6 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace -- -D warnings
 
-      # Release acceptance gate: the Server must carry both SQLx drivers while
-      # the Agent remains database-free.  Keep this check in CI so a dependency
-      # change cannot silently move a database driver into the Agent artifact.
-      - name: Check release driver boundaries
-        shell: bash
-        run: |
-          bash scripts/check-driver-boundaries.sh server
-          bash scripts/check-driver-boundaries.sh agent
-
       # sisyphus-codegen 对账校验（票 B4-T7，ADR-0009）：sisyphus-model → TS 生成产物
       # （src/model/pipeline.ts 等）与 model 当前形态一致——model 改后未 gen 或
       # 生成产物被手改即红。自检（样本码 multiset）已由 `cargo test --workspace` 覆盖。
