@@ -24,9 +24,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::process::Command;
 
-use crate::secrets::MasterKey;
-use crate::store::projects::Project;
-use crate::store::scm_credentials::ScmCredentialRepo;
+use crate::security::MasterKey;
+use sisyphus_persistence::projects::repository::Project;
+use sisyphus_persistence::projects::scm_credentials::ScmCredentialRepo;
 
 /// SCM 探测端口（trait 缝，ADR-0016）：poll 触发源经此拿项目默认分支 /
 /// HEAD 的当前提交标识。生产面是真实 git / svn 探测（随 scm 批次），测试
@@ -667,7 +667,7 @@ pub(crate) async fn svn_info_revision(
 /// 生产 SCM 探测（B5-T3）：解密项目存储凭据 → shell 出 `git ls-remote` /
 /// `svn info` 探测 head。装配于 main（生产唯一探测，测试面用
 /// [`crate::scm::FakeProbe`]）。凭据经
-/// ADR-0015 链路解密（[`crate::secrets::decrypt`] + 主密钥），探测毕即弃，
+/// ADR-0015 链路解密（[`crate::security::decrypt`] + 主密钥），探测毕即弃，
 /// 永不上命令行/URL。缺 git/svn 二进制 → 清晰报错（不静默降级，ADR-0016）。
 pub struct SystemScmProbe {
     repo: ScmCredentialRepo,
@@ -701,7 +701,7 @@ impl SystemScmProbe {
 /// → None：公开 / file:// 仓库免认证）。解密失败 → Err（调用侧映射为探测失败）。
 /// poll 的 [`SystemScmProbe`] 与既有项目的测试连接端点共用此解密逻辑。
 pub(crate) fn resolve_plain_cred(
-    row: Option<crate::store::scm_credentials::ScmCredentialRow>,
+    row: Option<sisyphus_persistence::projects::scm_credentials::ScmCredentialRow>,
     master_key: &MasterKey,
 ) -> Result<Option<PlainScmCred>, String> {
     let Some(row) = row else {
@@ -710,7 +710,7 @@ pub(crate) fn resolve_plain_cred(
     let username = row.username.unwrap_or_default();
     let password = match row.password_ciphertext {
         Some(blob) => {
-            let plain = crate::secrets::decrypt(master_key, &blob)
+            let plain = crate::security::decrypt(master_key, &blob)
                 .map_err(|e| format!("SCM 凭据解密失败：{e}"))?;
             String::from_utf8_lossy(&plain).into_owned()
         }
@@ -727,18 +727,18 @@ impl ScmProbe for SystemScmProbe {
     async fn probe_head(&self, project: &Project) -> Result<Option<String>, String> {
         let cred = self.load_cred(project).await?;
         match project.scm_type {
-            crate::store::projects::ScmType::Git => {
+            sisyphus_persistence::projects::repository::ScmType::Git => {
                 git_ls_remote_head(&project.scm_url, cred.as_ref(), &self.bins)
                     .await
                     .map(|(sha, _)| sha)
                     .map_err(|e| e.message())
             }
-            crate::store::projects::ScmType::Svn => {
+            sisyphus_persistence::projects::repository::ScmType::Svn => {
                 svn_info_revision(&project.scm_url, cred.as_ref(), &self.bins)
                     .await
                     .map_err(|e| e.message())
             }
-            crate::store::projects::ScmType::None => Ok(None),
+            sisyphus_persistence::projects::repository::ScmType::None => Ok(None),
         }
     }
 }
@@ -746,7 +746,7 @@ impl ScmProbe for SystemScmProbe {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::projects::ScmType;
+    use sisyphus_persistence::projects::repository::ScmType;
 
     fn proj() -> Project {
         Project {
@@ -1040,9 +1040,10 @@ mod tests {
     // ---- SystemScmProbe（解密存储凭据 → 探测）----
 
     use crate::config;
-    use crate::secrets::encrypt;
-    use crate::store::projects::{NewProject, ProjectRepo};
-    use crate::store::scm_credentials::ScmCredentialRepo;
+    use crate::security::encrypt;
+    use sisyphus_persistence::projects::repository::NewProject;
+    use sisyphus_persistence::projects::repository::ProjectRepo;
+    use sisyphus_persistence::projects::scm_credentials::ScmCredentialRepo;
     use sqlx::SqlitePool;
 
     /// 已迁移库 + 空白项目（scm_url 后填），返回 (pool, master_key, project_id)。

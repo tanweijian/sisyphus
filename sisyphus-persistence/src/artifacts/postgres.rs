@@ -214,7 +214,7 @@ impl ArtifactRow {
 impl ArtifactMetadataRepo {
     /// Hold the build lock used by retention while publishing bytes and metadata.
     pub async fn lock_build_writes(&self, build_id: i64) -> Result<BuildWriteGuard, StoreError> {
-        let lock = sisyphus_storage::postgres::lock_object_scope(build_id).await;
+        let lock = crate::object_lock::lock_object_scope(build_id).await;
         let deleting: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM artifact_deletions d JOIN builds b ON b.id=$1
              WHERE d.state!='completed' AND ((d.scope='build' AND d.build_id=b.id)

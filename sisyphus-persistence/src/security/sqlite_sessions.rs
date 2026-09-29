@@ -10,7 +10,7 @@ use sqlx::SqlitePool;
 use super::StoreError;
 use super::is_unique_violation;
 
-pub use sisyphus_storage::security::sessions::SessionRow;
+pub use crate::models::security::sessions::*;
 
 /// 会话 repo：写入 / 有效读取 / 顺延 / 删除。
 #[derive(Debug, Clone)]

@@ -2727,6 +2727,7 @@ name = "sisyphus-persistence"
 version = "0.1.0"
 dependencies = [
  "base64ct",
+ "chrono",
  "flate2",
  "futures",
  "rand_core 0.6.4",
@@ -2809,13 +2810,10 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "sisyphus-model",
- "sisyphus-proto",
  "sqlx",
  "tempfile",
  "tokio",
  "tracing",
- "utoipa",
 ]
 
 [[package]]

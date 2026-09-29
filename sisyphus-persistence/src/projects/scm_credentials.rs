@@ -1,7 +1,7 @@
 //! SQLite project SCM credential repository; ciphertext is opaque.
 
 use super::StoreError;
-pub use sisyphus_storage::projects::scm_credentials::ScmCredentialRow;
+pub use crate::models::projects::scm_credentials::*;
 use sqlx::SqlitePool;
 
 /// SQLite project SCM credential repository; ciphertext is opaque.

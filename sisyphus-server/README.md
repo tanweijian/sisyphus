@@ -8,7 +8,7 @@ sisyphus Server 二进制：单进程承载 web UI、REST API、编排调度与 
 
 ## 启动路径（`src/main.rs`）
 
-解析 CLI → 合并配置（ADR-0010）→ 初始化 tracing（ADR-0019）→ 存储底座开池+迁移前备份+前向迁移（B2a-T2）→ 主密钥文件（ADR-0015）→ 装配 `AppState` → 调度循环 + 通知钩子 + 触发器装配 → 绑定双端口 → REST（axum）与 gRPC（tonic）并行 serve + 心跳超时扫描。任一端口被占即启动失败，不带病运行半个服务。
+解析 CLI → 合并配置（ADR-0010）→ 初始化 tracing（ADR-0019）→ Storage 类型化数据库 → Persistence 业务仓储与迁移→ 主密钥文件（ADR-0015）→ 装配 `AppState` → 调度循环 + 通知钩子 + 触发器装配 → 绑定双端口 → REST（axum）与 gRPC（tonic）并行 serve + 心跳超时扫描。任一端口被占即启动失败，不带病运行半个服务。
 
 ## 模块结构
 
@@ -25,8 +25,9 @@ sisyphus Server 二进制：单进程承载 web UI、REST API、编排调度与 
 | `notify` | 构建终态通知钩子（留位点，SMTP 发送随 notify 批次接） |
 | `sched` | 调度与下发：事件驱动单循环、全局 FIFO pending 池、在线+空槽+标签 AND 匹配、per-Agent 槽位、job 超时、build 级取消、fail-fast 级联、Agent 离线 orphan 宽限（ADR-0008） |
 | `scm` | SCM 集成 trait 缝：poll 触发源探测隔离（真实 `git ls-remote`/`svn info` 随 scm 批次换入） |
-| `secrets` | Server 拥有的机密加密和主密钥接口（ADR-0015/0032） |
-| `store` / `storage` | `sisyphus-storage` 的兼容重导出；仓储、迁移、本地文件与 S3 实现位于独立 crate（ADR-0031） |
+| `security` | Server 拥有的机密加密和主密钥接口（ADR-0015/0032） |
+| `log_events` | Server 合成的 SSE 任务终态事件；持久化日志编码归 persistence |
+| `database_runtime` | PostgreSQL/Setup 组合根，注入 `PostgresPersistence` |
 | `trigger` | cron + poll 触发源：cron 按表达式节奏扫表、poll 按项目节奏轮询（ADR-0016） |
 
 ### `api/` 子模块
@@ -43,15 +44,9 @@ sisyphus Server 二进制：单进程承载 web UI、REST API、编排调度与 
 | `web` | 静态资源：本地覆盖目录 → 内嵌产物（rust-embed） |
 | `projects` / `pipelines` / `members` / `secrets` / `triggers` / `builds` / `agents` / `audit` / `users` / `tokens` | 各业务域端点 |
 
-### `sisyphus-storage/src/` 模块
+### 持久化依赖
 
-| 模块 | 说明 |
-| --- | --- |
-| `database` | `bootstrap`：开池 + PRAGMA + 待迁移检查 + `VACUUM INTO` 备份 + 前向迁移 |
-| `projects` / `execution` / `agents` | 项目、构建任务、Agent 与升级包的持久化 |
-| `artifacts` / `logs` | 元数据、正文及各自的持久化接口 |
-| `security` / `maintenance` | 身份与加密、跨产物和日志的维护任务 |
-| `object_store` | S3 配置、对象键、客户端与后端身份 |
+Storage 提供类型化数据库与通用对象能力；Persistence 拥有业务仓储、SQL、迁移、日志格式、对象 key 和维护状态机。API 状态、Engine、Scheduler 和 TriggerEngine 只接收业务组合根，Server 生产代码不使用 sqlx 连接池。旧 `store/storage/logs/secrets` 兼容导出已删除，驱动只在测试夹具中使用。详细依赖图与测试门槛见 [存储架构](../docs/storage-architecture.md)。
 
 ### `engine/` 子模块
 
@@ -78,7 +73,7 @@ cargo clippy -p sisyphus-server -- -D warnings
 
 ### 数据库迁移工作流
 
-迁移 SQL 在 `../sisyphus-storage/src/sqlite/migrations/`，经 `sqlx::migrate!` 编译期嵌入。查询使用运行时 `sqlx::query()` 与绑定参数，CI 构建无需 `DATABASE_URL` 或 `.sqlx/` 离线缓存。启动时自动前向迁移、迁移前自动备份，不支持降级。
+迁移 SQL 在 `../sisyphus-persistence/src/{sqlite,postgres}/migrations/`，经 `sqlx::migrate!` 编译期嵌入。查询使用运行时 `sqlx::query()` 与绑定参数，CI 构建无需 `DATABASE_URL` 或 `.sqlx/` 离线缓存。启动时自动前向迁移、迁移前自动备份，不支持降级。
 
 ### REST 契约与 OpenAPI snapshot 守护
 

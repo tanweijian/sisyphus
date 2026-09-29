@@ -18,7 +18,7 @@ use sisyphus_model::role::{Permission as ModelPermission, Role as ModelRole};
 
 pub use crate::credentials::*;
 
-use crate::store::StoreError;
+use sisyphus_persistence::database::StoreError;
 
 /// Server 公开的项目角色；值域由 `sisyphus-model` 定义。
 /// 保留 `Role::parse -> StoreError` 接口。

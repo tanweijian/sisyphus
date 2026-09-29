@@ -6,7 +6,7 @@ use sisyphus_persistence::{
     agents::AgentVersion,
     agents::upgrade_packages::{NewUpgradePackage, TargetArch, TargetOs},
 };
-use sisyphus_storage::{
+use sisyphus_persistence::{
     database::StoreError,
     object_store::{LocalObjectStore, ObjectError, ObjectStore, ObjectStream},
 };

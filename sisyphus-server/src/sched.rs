@@ -37,16 +37,17 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use sisyphus_persistence::SqlitePersistence;
-use sisyphus_persistence::bundle::StoreBundle;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::engine::Engine;
 use crate::events::{Event, EventBus};
-use crate::store::agents::{AgentRepo, AgentRow};
-use crate::store::projects::ProjectRepo;
-use crate::store::{StoreError, now_ms};
+use sisyphus_persistence::agents::sqlite::AgentRepo;
+use sisyphus_persistence::agents::sqlite::AgentRow;
+use sisyphus_persistence::database::StoreError;
+use sisyphus_persistence::database::now_ms;
 use sisyphus_persistence::execution::{BuildRepo, BuildStatus};
 use sisyphus_persistence::execution::{DependencyState, JobRepo, JobRow, JobStatus};
+use sisyphus_persistence::projects::repository::ProjectRepo;
 
 /// 调度循环周期 tick（超时/宽限/匹配兜底唤醒；秒级整秒，sleep 用）。
 const LOOP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
@@ -217,7 +218,7 @@ pub struct Scheduler {
     agents: AgentRepo,
     projects: ProjectRepo,
     /// 同一组合根提供调度所需的仓储和指标快照。
-    stores: StoreBundle,
+    persistence: SqlitePersistence,
     dispatcher: Arc<dyn JobDispatcher>,
     /// orphan 宽限时长（毫秒）。
     orphan_grace_ms: i64,
@@ -229,10 +230,9 @@ pub struct Scheduler {
 impl Scheduler {
     /// Assemble the scheduler from the business persistence root while
     /// retaining the infrastructure bundle for snapshot/maintenance helpers.
-    pub fn new_from_persistence(
+    pub fn new(
         engine: Engine,
         persistence: &SqlitePersistence,
-        stores: &StoreBundle,
         dispatcher: Arc<dyn JobDispatcher>,
         orphan_grace_minutes: i64,
     ) -> Self {
@@ -241,31 +241,14 @@ impl Scheduler {
             engine,
             builds: persistence.builds(),
             jobs: persistence.jobs(),
-            agents: AgentRepo::from_bundle(stores),
-            projects: ProjectRepo::new(persistence.sqlite_pool_compat().clone()),
-            stores: stores.clone(),
+            agents: persistence.agents(),
+            projects: persistence.projects(),
+            persistence: persistence.clone(),
             dispatcher,
             orphan_grace_ms: orphan_grace_minutes.max(0) * 60_000,
             tx,
             rx: Some(rx),
         }
-    }
-
-    /// 装配：engine（编排推进）+ 下发端口（grpc 会话面）+ orphan 宽限分钟。
-    pub fn new(
-        engine: Engine,
-        stores: &StoreBundle,
-        dispatcher: Arc<dyn JobDispatcher>,
-        orphan_grace_minutes: i64,
-    ) -> Self {
-        let persistence = SqlitePersistence::from_legacy_bundle(stores.clone());
-        Self::new_from_persistence(
-            engine,
-            &persistence,
-            stores,
-            dispatcher,
-            orphan_grace_minutes,
-        )
     }
 
     /// 调度器句柄（grpc 面转发任务事件、REST 面取消构建）。
@@ -415,7 +398,7 @@ impl Scheduler {
         // 活动时间」（只进 /metrics，不进 healthz，ADR-0019）。灌入失败不
         // 影响调度（指标是旁路）。
         let snapshot = match self.agents.snapshot_stats().await {
-            Ok(stats) => self.stores.snapshot(stats).await,
+            Ok(stats) => self.persistence.snapshot(stats).await,
             Err(error) => Err(error),
         };
         match snapshot {
@@ -462,7 +445,7 @@ impl Scheduler {
         for (agent_id, cmd) in self.agents.pending_upgrade_resend().await? {
             let _ = self
                 .dispatcher
-                .dispatch_upgrade(agent_id, cmd.to_upgrade_command())
+                .dispatch_upgrade(agent_id, crate::agent_protocol::upgrade_command(&cmd))
                 .await;
         }
         Ok(())
@@ -698,7 +681,7 @@ impl Scheduler {
         {
             let _ = self
                 .dispatcher
-                .dispatch_upgrade(agent_id, cmd.to_upgrade_command())
+                .dispatch_upgrade(agent_id, crate::agent_protocol::upgrade_command(&cmd))
                 .await;
         }
         self.match_pass(now).await
@@ -830,11 +813,13 @@ impl Scheduler {
 mod tests {
     use super::*;
     use crate::engine::{StartBuildInput, TriggerDetail};
-    use crate::store::agents::PendingUpgrade;
-    use crate::store::pipelines::PipelineRepo;
-    use crate::store::projects::{NewProject, ProjectRepo, ScmType};
     use sisyphus_model::pipeline::{Job, Pipeline, Shell, Stage, Step};
+    use sisyphus_persistence::agents::sqlite::PendingUpgrade;
     use sisyphus_persistence::execution::TriggerSource;
+    use sisyphus_persistence::projects::pipelines::PipelineRepo;
+    use sisyphus_persistence::projects::repository::NewProject;
+    use sisyphus_persistence::projects::repository::ProjectRepo;
+    use sisyphus_persistence::projects::repository::ScmType;
     use std::sync::atomic::{AtomicI64, Ordering};
 
     /// 内存 fake 下发端口：记录下发/取消/升级；`online=false` 模拟「Agent 无
@@ -956,19 +941,21 @@ mod tests {
 
         let dispatcher = Arc::new(FakeDispatcher::default());
         dispatcher.online.store(true, Ordering::SeqCst);
-        let stores = StoreBundle::from_sqlite_pool(pool.clone());
-        let engine = crate::engine::Engine::from_bundle(
+        let stores = sisyphus_persistence::SqlitePersistence::from_database(
+            sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
+        );
+        let engine = crate::engine::Engine::from_persistence(
             &stores,
-            crate::secrets::MasterKey::generate(),
+            crate::security::MasterKey::generate(),
             EventBus::new(),
         );
         let sched = Scheduler::new(engine, &stores, dispatcher.clone(), 10);
 
         if !agent_labels.is_empty() {
             let agent_json = serde_json::to_string(&agent_labels).expect("json");
-            let agents = crate::store::agents::AgentRepo::new(pool.clone());
+            let agents = sisyphus_persistence::agents::sqlite::AgentRepo::new(pool.clone());
             let row = agents
-                .create(crate::store::agents::NewAgent {
+                .create(sisyphus_persistence::agents::sqlite::NewAgent {
                     name: "linux-1".into(),
                     token_hash: "sisa-hash-sched-test".into(),
                     system_labels: agent_json.clone(),
@@ -1189,9 +1176,9 @@ mod tests {
             .expect("清单");
         let job_id = jobs[0].id;
         // 建 Agent 并下发（agent_offline_to_unknown 按 agent_id 匹配）。
-        let agents = crate::store::agents::AgentRepo::new(t.pool.clone());
+        let agents = sisyphus_persistence::agents::sqlite::AgentRepo::new(t.pool.clone());
         let agent = agents
-            .create(crate::store::agents::NewAgent {
+            .create(sisyphus_persistence::agents::sqlite::NewAgent {
                 name: "linux-2".into(),
                 token_hash: "sisa-hash-sched-orphan".into(),
                 system_labels: "[\"x=y\"]".into(),
@@ -1279,9 +1266,9 @@ mod tests {
             .expect("清单");
         let job_id = jobs[0].id;
         // 建 Agent 并下发（by_agent 查询依赖 agent_id）。
-        let agents = crate::store::agents::AgentRepo::new(t.pool.clone());
+        let agents = sisyphus_persistence::agents::sqlite::AgentRepo::new(t.pool.clone());
         let agent = agents
-            .create(crate::store::agents::NewAgent {
+            .create(sisyphus_persistence::agents::sqlite::NewAgent {
                 name: "linux-2".into(),
                 token_hash: "sisa-hash-sched-recon".into(),
                 system_labels: "[]".into(),

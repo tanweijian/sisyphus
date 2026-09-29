@@ -12,8 +12,6 @@ description = "sisyphus database and generic local/S3 object infrastructure"
 workspace = true
 
 [dependencies]
-sisyphus-model = { path = "../sisyphus-model" }
-sisyphus-proto = { path = "../sisyphus-proto" }
 tokio.workspace = true
 tracing.workspace = true
 serde.workspace = true
@@ -21,7 +19,6 @@ serde_json.workspace = true
 sqlx.workspace = true
 futures.workspace = true
 sha2.workspace = true
-utoipa.workspace = true
 chrono.workspace = true
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "stream"] }
 

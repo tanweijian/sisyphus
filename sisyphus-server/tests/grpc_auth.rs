@@ -10,13 +10,13 @@
 #[path = "common/sqlite.rs"]
 mod sqlite_fixture;
 
+use sisyphus_persistence::agents::sqlite::NewAgent;
 use sisyphus_proto::agent::{
     ChannelMessage, DiskUsage, Handshake, Heartbeat, Version,
     agent_channel_client::AgentChannelClient, channel_message::Kind,
 };
 use sisyphus_server::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
 use sisyphus_server::sched::SchedulerHandle;
-use sisyphus_server::store::agents::NewAgent;
 use sisyphus_server::{api, grpc};
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -52,13 +52,15 @@ async fn harness() -> Harness {
     let pool = sqlite_fixture::migrated_pool(dir.path())
         .await
         .expect("bootstrap");
-    let master_key = sisyphus_server::secrets::ensure_master_key(
+    let master_key = sisyphus_server::security::ensure_master_key(
         &dir.path()
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = api::AppState::from_bundle(
-        sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool),
+    let state = api::AppState::from_persistence(
+        sisyphus_persistence::SqlitePersistence::from_database(
+            sisyphus_storage::database::SqliteDatabase::from_pool(pool),
+        ),
         dir.path().to_path_buf(),
         false,
         master_key,

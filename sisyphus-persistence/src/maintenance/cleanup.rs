@@ -369,7 +369,7 @@ async fn purge_build(
     let mut report = CleanupReport::default();
     // Serialize local artifact uploads with cleanup for this build. The lock is
     // process-local, matching the single-Server SQLite runtime.
-    let _guard = sisyphus_storage::postgres::lock_object_scope(build_id).await;
+    let _guard = crate::object_lock::lock_object_scope(build_id).await;
 
     // Every cleanup entry point must enforce the terminal-build contract.
     // Terminal states are absorbing in the execution state machine, so this
@@ -776,7 +776,10 @@ mod tests {
         insert_log(&pool, expired.0, expired.1, NOW - 31 * DAY_MS).await;
 
         // 在 backups/ 放一个假备份文件（模拟迁移前备份存在）。
-        let backups = dir.path().join(crate::database::BACKUPS_DIR).join("123");
+        let backups = dir
+            .path()
+            .join(sisyphus_storage::database::BACKUPS_DIR)
+            .join("123");
         std::fs::create_dir_all(&backups).expect("备份目录");
         std::fs::write(backups.join("sisyphus.db"), b"backup").expect("假备份");
 
@@ -784,7 +787,7 @@ mod tests {
         assert_eq!(report.logs_deleted, 1, "过期日志删");
         assert!(
             dir.path()
-                .join(crate::database::BACKUPS_DIR)
+                .join(sisyphus_storage::database::BACKUPS_DIR)
                 .join("123")
                 .join("sisyphus.db")
                 .exists(),

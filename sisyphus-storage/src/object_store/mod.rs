@@ -7,7 +7,6 @@ pub mod keys;
 pub mod local;
 pub mod s3;
 
-use crate::database::StoreError;
 pub use config::S3Config;
 
 pub use keys::probe_key;
@@ -208,8 +207,6 @@ pub enum StorageError {
         /// 不含凭据的说明。
         message: String,
     },
-    /// 身份表。
-    Store(StoreError),
     /// HTTP 传输。
     Transport(String),
 }
@@ -218,12 +215,6 @@ impl StorageError {
     pub(crate) fn from_reqwest(err: reqwest::Error) -> Self {
         // URL 可能含 bucket/key，但不含签名查询（本客户端走头签名）。
         Self::Transport(format!("S3 请求失败：{err}"))
-    }
-}
-
-impl From<StoreError> for StorageError {
-    fn from(e: StoreError) -> Self {
-        Self::Store(e)
     }
 }
 
@@ -249,7 +240,6 @@ impl std::fmt::Display for StorageError {
                     write!(f, "S3 错误 {status}/{code}：{message}")
                 }
             }
-            Self::Store(e) => write!(f, "{e}"),
         }
     }
 }

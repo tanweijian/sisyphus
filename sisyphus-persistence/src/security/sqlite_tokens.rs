@@ -13,7 +13,7 @@ use sqlx::SqlitePool;
 use super::StoreError;
 use super::is_unique_violation;
 
-pub use sisyphus_storage::security::tokens::PatRow;
+pub use crate::models::security::tokens::*;
 
 /// PAT repo：创建 / 列表 / 吊销（删行）/ 按哈希查有效行。
 #[derive(Debug, Clone)]

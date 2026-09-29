@@ -6,10 +6,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use sisyphus_model::role::Permission;
-use sisyphus_persistence::{PostgresPersistence, postgres::BusinessManagement};
-use sisyphus_storage::{
+
+use sisyphus_persistence::{
+    PostgresPersistence,
     execution::{builds::BuildRow, jobs::JobRow},
-    postgres::PgStore,
 };
 
 use super::{Runtime, authenticated, management_api::project_access};
@@ -29,15 +29,6 @@ pub(super) fn router() -> Router<Runtime> {
         .merge(maintenance::router())
 }
 
-pub(super) async fn store(runtime: &Runtime) -> Result<PgStore, ApiError> {
-    runtime
-        .postgres
-        .read()
-        .await
-        .clone()
-        .ok_or_else(ApiError::unauthorized)
-}
-
 pub(super) async fn persistence(runtime: &Runtime) -> Result<PostgresPersistence, ApiError> {
     runtime
         .persistence
@@ -51,14 +42,15 @@ async fn agent_job(
     runtime: &Runtime,
     headers: &HeaderMap,
     job_id: i64,
-) -> Result<(PgStore, JobRow), ApiError> {
+) -> Result<(PostgresPersistence, JobRow), ApiError> {
     let token = crate::api::auth::bearer_token(headers).ok_or_else(ApiError::unauthorized)?;
     if token_family(&token) != Some(TokenFamily::Agent) {
         return Err(ApiError::unauthorized());
     }
-    let store = store(runtime).await?;
+    let store = persistence(runtime).await?;
     let execution = store.execution();
-    let agent = sisyphus_persistence::agents::postgres::AgentRepo::from_store(&store)
+    let agent = store
+        .agents()
         .agent_by_token(&token_hash(&token))
         .await?
         .ok_or_else(ApiError::unauthorized)?;
@@ -88,9 +80,9 @@ async fn build_access(
     pipeline: &str,
     number: i64,
     permission: Permission,
-) -> Result<(PgStore, BuildRow), ApiError> {
+) -> Result<(PostgresPersistence, BuildRow), ApiError> {
     let (_, user) = authenticated(runtime, headers).await?;
-    let store = store(runtime).await?;
+    let store = persistence(runtime).await?;
     let project = project_access(&store.business_management(), &user, name, permission).await?;
     let build = store
         .execution()
@@ -101,7 +93,7 @@ async fn build_access(
 }
 
 async fn job_by_name(
-    store: &PgStore,
+    store: &PostgresPersistence,
     build: &BuildRow,
     name: &str,
     attempt: i32,

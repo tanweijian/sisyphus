@@ -25,7 +25,7 @@ use super::AppState;
 use super::auth::AuthContext;
 use super::error::ApiError;
 use crate::auth::{Permission, Role};
-use crate::store::projects::Project;
+use sisyphus_persistence::projects::repository::Project;
 
 /// 授权通过的产物：已解析的项目行（handler 免二次查询）+ 调用者在该项目的
 /// 有效角色（全局 admin 无成员行也是 [`Role::Admin`]）+ 操作人实名

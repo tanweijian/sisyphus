@@ -12,12 +12,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sisyphus_model::pipeline::{EnvVar, Job, Pipeline, Stage, Step};
+use sisyphus_persistence::execution::builds::BuildRepo;
+use sisyphus_persistence::execution::builds::BuildStatus;
 use sisyphus_proto::agent::{
     ChannelMessage, Handshake, JobAck, JobPhase, JobStatus as ProtoJobStatus, Version,
     agent_channel_client::AgentChannelClient, channel_message::Kind,
 };
 use sisyphus_server::api::AppState;
-use sisyphus_server::store::builds::{BuildRepo, BuildStatus};
 use sisyphus_server::{grpc, sched};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
@@ -50,13 +51,15 @@ async fn harness() -> Harness {
     let pool = common::sqlite::migrated_pool(dir.path())
         .await
         .expect("bootstrap");
-    let master_key = sisyphus_server::secrets::ensure_master_key(
+    let master_key = sisyphus_server::security::ensure_master_key(
         &dir.path()
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = AppState::from_bundle(
-        sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool.clone()),
+    let state = AppState::from_persistence(
+        sisyphus_persistence::SqlitePersistence::from_database(
+            sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
+        ),
         dir.path().to_path_buf(),
         false,
         master_key,
@@ -71,7 +74,7 @@ async fn harness() -> Harness {
 
     let sessions = Arc::new(grpc::SessionRegistry::new());
     let dispatcher = Arc::new(grpc::GrpcDispatcher::new(sessions.clone()));
-    let scheduler = sched::Scheduler::new(state.engine.clone(), &state.stores, dispatcher, 10);
+    let scheduler = sched::Scheduler::new(state.engine.clone(), &state.persistence, dispatcher, 10);
     let scheduler_handle = scheduler.handle();
     let bus = state.bus.clone();
     let sched_task = tokio::spawn(async move {

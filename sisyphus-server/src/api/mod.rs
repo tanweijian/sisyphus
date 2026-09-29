@@ -62,7 +62,6 @@ use axum::http::Uri;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
-use sisyphus_persistence::bundle::StoreBundle;
 use sisyphus_persistence::{
     SqlitePersistence,
     execution::{BuildRepo, JobRepo},
@@ -78,25 +77,26 @@ use crate::config::LogArchiveBackend;
 use crate::engine::Engine;
 use crate::events::EventBus;
 use crate::grpc::SessionRegistry;
-use crate::secrets::MasterKey;
+use crate::security::MasterKey;
 use crate::setup_access::SetupAccess;
-use crate::storage::S3Client;
-use crate::store::BuildLogStore;
-use crate::store::LocalLogArchiveStore;
-use crate::store::agents::AgentRepo;
-use crate::store::artifacts::{ArtifactMetadataRepo, LocalDiskArtifactStore};
-use crate::store::audit::AuditRepo;
-use crate::store::favorites::FavoriteRepo;
-use crate::store::members::MemberRepo;
-use crate::store::pipelines::PipelineRepo;
-use crate::store::projects::ProjectRepo;
-use crate::store::scm_credentials::ScmCredentialRepo;
-use crate::store::secrets::SecretRepo;
-use crate::store::sessions::SessionRepo;
-use crate::store::smtp_config::SmtpConfigRepo;
-use crate::store::tokens::PatRepo;
-use crate::store::users::UserRepo;
+use sisyphus_persistence::agents::sqlite::AgentRepo;
 use sisyphus_persistence::agents::upgrade_packages::UpgradePackageStore;
+use sisyphus_persistence::artifacts::repository::ArtifactMetadataRepo;
+use sisyphus_persistence::artifacts::repository::LocalDiskArtifactStore;
+use sisyphus_persistence::logs::BuildLogStore;
+use sisyphus_persistence::logs::LocalLogArchiveStore;
+use sisyphus_persistence::object_store::S3Client;
+use sisyphus_persistence::projects::favorites::FavoriteRepo;
+use sisyphus_persistence::projects::members::MemberRepo;
+use sisyphus_persistence::projects::pipelines::PipelineRepo;
+use sisyphus_persistence::projects::repository::ProjectRepo;
+use sisyphus_persistence::projects::scm_credentials::ScmCredentialRepo;
+use sisyphus_persistence::projects::secrets::SecretRepo;
+use sisyphus_persistence::security::audit::AuditRepo;
+use sisyphus_persistence::security::sessions::SessionRepo;
+use sisyphus_persistence::security::tokens::PatRepo;
+use sisyphus_persistence::security::users::UserRepo;
+use sisyphus_persistence::smtp_config::SmtpConfigRepo;
 use sisyphus_storage::object_store::LocalObjectStore;
 
 /// REST 层共享状态：从同一存储组合根注入业务能力。
@@ -106,7 +106,6 @@ pub struct AppState {
     /// obtained from here so API/Engine/Scheduler share one contract.
     pub persistence: SqlitePersistence,
     /// 同一后端的业务存储能力。
-    pub stores: StoreBundle,
     /// Build repository owned by the persistence layer.
     pub builds: BuildRepo,
     /// Job repository owned by the persistence layer.
@@ -175,7 +174,7 @@ pub struct AppState {
     /// 产物元数据仓储（票 #74，ADR-0004）：上传完成记行、列表/下载查询。
     pub artifact_meta: ArtifactMetadataRepo,
     /// 产物/项目异步删除任务：持久化 deleting 标记、失败与重试状态。
-    pub deletions: crate::store::deletions::DeletionRepo,
+    pub deletions: sisyphus_persistence::artifacts::deletions::DeletionRepo,
     /// Persistence-owned upgrade metadata and generic object body workflow.
     /// Local bodies retain data/upgrade-packages/<package_name> (ADR-0017).
     pub upgrade_packages: UpgradePackageStore,
@@ -189,7 +188,7 @@ pub struct AppState {
     /// 进程内事件总线（热通知，可丢，DB 重放兜底；sched 循环消费）。
     pub bus: EventBus,
     /// 主密钥（票 B2b-T6，ADR-0015）：首启由启动路径经
-    /// [`crate::secrets::ensure_master_key`] 生成/读回后注入，机密写入路径
+    /// [`crate::security::ensure_master_key`] 生成/读回后注入，机密写入路径
     /// 加密用。
     pub master_key: MasterKey,
     /// 登录限流器（进程内状态：per-IP / per-username 双键，重启即清，
@@ -223,17 +222,16 @@ pub struct AppState {
 
 impl AppState {
     /// 由存储组合根装配；API 与 Engine 共享同一组仓储。
-    pub async fn from_bundle(
-        stores: StoreBundle,
+    pub async fn from_persistence(
+        persistence: SqlitePersistence,
         data_dir: PathBuf,
         registration_enabled: bool,
         master_key: MasterKey,
         poll_interval_minutes: i64,
         retention_days: i64,
         metrics_auth: bool,
-    ) -> Result<Self, crate::store::StoreError> {
+    ) -> Result<Self, sisyphus_persistence::database::StoreError> {
         let bus = EventBus::new();
-        let persistence = SqlitePersistence::from_legacy_bundle(stores.clone());
         let users = persistence.users();
         let setup = Arc::new(users.clone());
         let setup_access = if setup.setup_needed().await? {
@@ -245,10 +243,9 @@ impl AppState {
         // recorder（进程内只装一次）。装配后事件埋点与快照灌入即被记录，
         // `/metrics` 端点渲染同一 recorder。
         crate::metrics::install();
-        let (logs, log_archives) = stores.open_log_stores(&data_dir).await?;
+        let (logs, log_archives) = persistence.open_log_stores(&data_dir).await?;
         Ok(Self {
             persistence: persistence.clone(),
-            stores: stores.clone(),
             builds: persistence.builds(),
             jobs: persistence.jobs(),
             setup,
@@ -267,17 +264,17 @@ impl AppState {
                 &crate::config::FileConfig::default(),
             )
             .expect("default startup configuration"),
-            projects: ProjectRepo::new(stores.sqlite_pool_compat().clone()),
-            pipelines: PipelineRepo::new(stores.sqlite_pool_compat().clone()),
+            projects: persistence.projects(),
+            pipelines: persistence.pipelines(),
             users,
             sessions: persistence.sessions(),
             pats: persistence.pats(),
-            favorites: FavoriteRepo::new(stores.sqlite_pool_compat().clone()),
-            members: MemberRepo::new(stores.sqlite_pool_compat().clone()),
-            secrets: SecretRepo::new(stores.sqlite_pool_compat().clone()),
-            scm_credentials: ScmCredentialRepo::new(stores.sqlite_pool_compat().clone()),
-            smtp_config: SmtpConfigRepo::new(stores.sqlite_pool_compat().clone()),
-            agents: AgentRepo::from_bundle(&stores),
+            favorites: persistence.favorites(),
+            members: persistence.members(),
+            secrets: persistence.secrets(),
+            scm_credentials: persistence.scm_credentials(),
+            smtp_config: persistence.smtp_config(),
+            agents: persistence.agents(),
             triggers: persistence.triggers(),
             audit: persistence.audit(),
             logs,

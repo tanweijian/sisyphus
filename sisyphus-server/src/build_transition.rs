@@ -1,7 +1,7 @@
 //! Server 侧构建终态操作：落库成功后记录一次指标。
 
 use crate::metrics::record_build_terminal;
-use crate::store::StoreError;
+use sisyphus_persistence::database::StoreError;
 use sisyphus_persistence::execution::{BuildRepo, BuildStatus};
 
 /// 条件状态更新；只有本次进入终态才记录指标。

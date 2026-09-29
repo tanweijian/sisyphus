@@ -1,7 +1,7 @@
 //! SQLite project metadata repository.
 
 use super::{StoreError, is_unique_violation, now_ms};
-pub use sisyphus_storage::projects::repository::{NewProject, Project, ScmType, UpdateProject};
+pub use crate::models::projects::repository::*;
 use sqlx::SqlitePool;
 
 /// SQLite project metadata repository.

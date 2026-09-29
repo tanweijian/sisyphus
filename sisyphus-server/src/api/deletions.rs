@@ -13,7 +13,7 @@ use super::{
     error::ApiError,
     policy::{RequireAdmin, RequireGlobalAdmin},
 };
-use crate::store::deletions::DeletionJob;
+use sisyphus_persistence::artifacts::deletions::DeletionJob;
 
 #[derive(Debug, Serialize, ToSchema)]
 /// 删除任务列表响应。
@@ -39,7 +39,7 @@ pub async fn list(
 ) -> Result<Json<DeletionJobsResponse>, ApiError> {
     Ok(Json(DeletionJobsResponse {
         items: state
-            .stores
+            .persistence
             .deletions
             .list_by_project(access.project.id)
             .await?,
@@ -63,7 +63,7 @@ pub async fn retry(
     Path((_project, id)): Path<(String, i64)>,
 ) -> Result<(StatusCode, Json<DeletionJob>), ApiError> {
     let job = state
-        .stores
+        .persistence
         .deletions
         .retry(access.project.id, id)
         .await?
@@ -86,7 +86,7 @@ pub async fn list_projects(
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
 ) -> Result<Json<DeletionJobsResponse>, ApiError> {
     Ok(Json(DeletionJobsResponse {
-        items: state.stores.deletions.list_project_deletions().await?,
+        items: state.persistence.deletions.list_project_deletions().await?,
     }))
 }
 
@@ -107,7 +107,7 @@ pub async fn retry_project(
     Path(id): Path<i64>,
 ) -> Result<(StatusCode, Json<DeletionJob>), ApiError> {
     let job = state
-        .stores
+        .persistence
         .deletions
         .retry_project(id)
         .await?

@@ -6,17 +6,16 @@ use sisyphus_persistence::artifacts::publication::{
 };
 use sisyphus_persistence::artifacts::{ArtifactBackend, ArtifactState, LocalDiskArtifactStore};
 use sisyphus_persistence::artifacts::{postgres as pg_models, repository as sqlite_models};
+use sisyphus_persistence::database::StoreError;
 use sisyphus_persistence::object_store::{S3BackendIdentity, S3Client, S3Config};
-use sisyphus_persistence::postgres_objects::PostgresObjects;
 use sisyphus_persistence::{
     POSTGRES_MIGRATIONS, PostgresPersistence, SQLITE_MIGRATIONS, SqlitePersistence,
 };
-use sisyphus_storage::database::StoreError;
-use sisyphus_storage::{
-    database::{PostgresDatabase, SqliteDatabase},
+use sisyphus_persistence::{
     object_store::{LocalObjectStore, ObjectStore},
     postgres::Connection,
 };
+use sisyphus_storage::database::{PostgresDatabase, SqliteDatabase};
 use sqlx::migrate::Migrator;
 
 trait ArtifactContract: PublicationRepository {
@@ -278,7 +277,7 @@ async fn sqlite_prior_artifact_schema_and_keys_survive_publication() {
         .unwrap();
     database.pool().close().await;
     let persistence = SqlitePersistence::open(dir.path()).await.unwrap();
-    let pool = persistence.sqlite_pool_compat();
+    let pool = persistence.pool();
     assert_artifact_contract(&persistence.artifact_metadata(30), dir.path(), |seed| async move {
         if seed {
             sqlx::query("UPDATE artifacts SET created_at=123, retention_until=456 WHERE build_id=7 AND name='new.bin'")
@@ -287,7 +286,7 @@ async fn sqlite_prior_artifact_schema_and_keys_survive_publication() {
         sqlx::query_as("SELECT created_at, retention_until FROM artifacts WHERE build_id=7 AND name='new.bin'")
             .fetch_one(pool).await.unwrap()
     }).await;
-    let identity = persistence.into_legacy_bundle().s3_identity;
+    let identity = persistence.s3_identity;
     identity
         .ensure_compatible(&S3BackendIdentity::from_config(&s3_config()))
         .await
@@ -338,8 +337,8 @@ async fn postgres_prior_artifact_schema_and_keys_survive_publication() {
         PostgresPersistence::open(&connection, &dir.path().join("installation.id"), false)
             .await
             .unwrap();
-    let store = persistence.into_legacy_store();
-    let pool = store.pool_for_maintenance();
+    let store = persistence;
+    let pool = store.pool();
     assert_artifact_contract(&store.artifacts(30), dir.path(), |seed| async move {
         if seed {
             sqlx::query("UPDATE artifacts SET created_at=123, retention_until=456 WHERE build_id=7 AND name='new.bin'")

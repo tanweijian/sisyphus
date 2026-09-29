@@ -17,7 +17,10 @@ use super::AppState;
 use super::auth::AuthContext;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::{RequireAdmin, RequireGlobalAdmin, RequireViewer};
-use crate::store::projects::{NewProject, Project, ScmType, UpdateProject};
+use sisyphus_persistence::projects::repository::NewProject;
+use sisyphus_persistence::projects::repository::Project;
+use sisyphus_persistence::projects::repository::ScmType;
+use sisyphus_persistence::projects::repository::UpdateProject;
 
 /// 仓库类型（API 形态；`git` / `svn` / `none`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -241,9 +244,9 @@ pub async fn create(
     state
         .audit
         .insert(
-            crate::store::now_ms(),
+            sisyphus_persistence::database::now_ms(),
             &auth.username,
-            crate::store::audit::AuditEvent::ProjectCreated,
+            sisyphus_persistence::security::audit::AuditEvent::ProjectCreated,
             Some(&project.name),
             None,
         )
@@ -251,7 +254,7 @@ pub async fn create(
     // SCM 凭据落库（加密，复用机密同套 ADR-0015）+ 审计 set（永不记值）。
     let scm_ciphertext = match scm_password.as_deref() {
         Some(p) => Some(
-            crate::secrets::encrypt(&state.master_key, p.as_bytes())
+            crate::security::encrypt(&state.master_key, p.as_bytes())
                 .map_err(|e| ApiError::internal("scm credential encrypt", &e))?,
         ),
         None => None,
@@ -264,15 +267,15 @@ pub async fn create(
                 scm_username.as_deref(),
                 scm_ciphertext.as_deref(),
                 &auth.username,
-                crate::store::now_ms(),
+                sisyphus_persistence::database::now_ms(),
             )
             .await?;
         state
             .audit
             .insert(
-                crate::store::now_ms(),
+                sisyphus_persistence::database::now_ms(),
                 &auth.username,
-                crate::store::audit::AuditEvent::ScmCredentialSet,
+                sisyphus_persistence::security::audit::AuditEvent::ScmCredentialSet,
                 Some(&project.name),
                 Some(&serde_json::json!({ "action": "set" }).to_string()),
             )
@@ -355,7 +358,7 @@ pub async fn update(
     path = "/api/v1/projects/{name}",
     tag = "projects",
     responses(
-        (status = 202, description = "项目已冻结并进入异步删除", body = crate::store::deletions::DeletionJob),
+        (status = 202, description = "项目已冻结并进入异步删除", body = sisyphus_persistence::artifacts::deletions::DeletionJob),
         (status = 403, description = "仅全局管理员可删除项目", body = ErrorBody),
         (status = 404, description = "项目不存在", body = ErrorBody),
         (status = 409, description = "仍有排队或运行中的构建", body = ErrorBody),
@@ -365,20 +368,28 @@ pub async fn remove(
     State(state): State<AppState>,
     RequireGlobalAdmin(auth): RequireGlobalAdmin,
     Path(name): Path<String>,
-) -> Result<(StatusCode, Json<crate::store::deletions::DeletionJob>), ApiError> {
+) -> Result<
+    (
+        StatusCode,
+        Json<sisyphus_persistence::artifacts::deletions::DeletionJob>,
+    ),
+    ApiError,
+> {
     let project = state
         .projects
         .get_by_name(&name)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("项目 {name} 不存在")))?;
     let job = state
-        .stores
+        .persistence
         .deletions
         .enqueue_project(project.id, &auth.username)
         .await
         .map_err(|error| match error {
-            crate::store::StoreError::Conflict(message) => ApiError::conflict(message),
-            crate::store::StoreError::NotFound(_) => {
+            sisyphus_persistence::database::StoreError::Conflict(message) => {
+                ApiError::conflict(message)
+            }
+            sisyphus_persistence::database::StoreError::NotFound(_) => {
                 ApiError::resource_not_found(format!("项目 {name} 不存在"))
             }
             other => ApiError::internal("项目删除入队", &other),
@@ -386,9 +397,9 @@ pub async fn remove(
     state
         .audit
         .insert(
-            crate::store::now_ms(),
+            sisyphus_persistence::database::now_ms(),
             &auth.username,
-            crate::store::audit::AuditEvent::ProjectDeletionRequested,
+            sisyphus_persistence::security::audit::AuditEvent::ProjectDeletionRequested,
             Some(&name),
             Some(&serde_json::json!({ "deletion_id": job.id }).to_string()),
         )

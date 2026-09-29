@@ -14,7 +14,7 @@ use sqlx::SqlitePool;
 
 use super::{StoreError, is_unique_violation, now_ms};
 
-pub use sisyphus_storage::projects::triggers::{TriggerInput, TriggerKind, TriggerRow};
+pub use crate::models::projects::triggers::*;
 
 /// 触发器 repo：建 / 启停与改配置 / 基线 / 探测历史 / 扫表。
 #[derive(Debug, Clone)]

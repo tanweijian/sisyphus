@@ -2,12 +2,12 @@ use super::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::execution::builds::{BuildRepo, StartBuild, TriggerSource};
+    use crate::execution::jobs::{JobRepo, NewJob};
+    use crate::projects::repository::{NewProject, ProjectRepo, ScmType};
     use sisyphus_model::pipeline::Revision;
     use sisyphus_model::pipeline::{Job, Pipeline, Shell, Stage, Step};
     use sisyphus_model::validate::BuildSnapshot;
-    use sisyphus_storage::execution::builds::{BuildRepo, StartBuild, TriggerSource};
-    use sisyphus_storage::execution::jobs::{JobRepo, NewJob};
-    use sisyphus_storage::projects::repository::{NewProject, ProjectRepo, ScmType};
 
     /// 独立临时目录 + 已迁移库 + 预置项目（store 缝测试形态）。
     async fn fixture() -> (tempfile::TempDir, SqlitePool) {
@@ -16,8 +16,7 @@ mod tests {
         let pool = crate::SqlitePersistence::open(dir.path())
             .await
             .expect("open")
-            .into_legacy_bundle()
-            .sqlite_pool_compat()
+            .pool()
             .clone();
         (dir, pool)
     }
@@ -369,7 +368,7 @@ mod tests {
         // queued 不占槽；一个 running 占满单槽。
         jobs.transition(
             j1.id,
-            sisyphus_storage::execution::jobs::JobStatus::Running,
+            crate::execution::jobs::JobStatus::Running,
             None,
             None,
             1_000,
@@ -381,7 +380,7 @@ mod tests {
         // 终态释放槽位。
         jobs.transition(
             j1.id,
-            sisyphus_storage::execution::jobs::JobStatus::Succeeded,
+            crate::execution::jobs::JobStatus::Succeeded,
             Some(0),
             None,
             2_000,
@@ -664,7 +663,7 @@ mod tests {
         JobRepo::new(pool.clone())
             .transition(
                 j1.id,
-                sisyphus_storage::execution::jobs::JobStatus::Running,
+                crate::execution::jobs::JobStatus::Running,
                 None,
                 None,
                 4_000,
@@ -680,7 +679,7 @@ mod tests {
         JobRepo::new(pool.clone())
             .transition(
                 j1.id,
-                sisyphus_storage::execution::jobs::JobStatus::Succeeded,
+                crate::execution::jobs::JobStatus::Succeeded,
                 Some(0),
                 None,
                 5_000,

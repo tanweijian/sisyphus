@@ -15,7 +15,7 @@ use super::AppState;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::RequireAdmin;
 use crate::auth::Role;
-use crate::store::members::MemberRow;
+use sisyphus_persistence::projects::members::MemberRow;
 
 /// 角色的 API 形态（`viewer` / `runner` / `admin`；域类型 [`Role`] 落库文本
 /// 同形，转换零成本）。
@@ -184,9 +184,9 @@ pub async fn replace(
     state
         .audit
         .insert(
-            crate::store::now_ms(),
+            sisyphus_persistence::database::now_ms(),
             &access.operator,
-            crate::store::audit::AuditEvent::MemberRolesChanged,
+            sisyphus_persistence::security::audit::AuditEvent::MemberRolesChanged,
             Some(&access.project.name),
             Some(&detail),
         )

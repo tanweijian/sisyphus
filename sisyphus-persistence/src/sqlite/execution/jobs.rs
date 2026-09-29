@@ -12,7 +12,7 @@ use sqlx::SqlitePool;
 
 use super::StoreError;
 
-pub use sisyphus_storage::execution::jobs::{DependencyState, JobRow, JobStatus, NewJob};
+pub use crate::models::execution::jobs::*;
 
 /// 任务 repo：新建 / 全集合状态迁移 / attempt 重跑 / 槽位与待跑查询。
 #[derive(Debug, Clone)]

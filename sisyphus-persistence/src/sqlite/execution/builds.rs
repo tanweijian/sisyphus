@@ -22,9 +22,7 @@ use super::{StoreError, is_busy, is_unique_violation, now_ms};
 /// 抬到 64 给 N 级并发留 ~N× 余量。重试仅在竞争时发生，零稳态成本。
 const MAX_START_ATTEMPTS: usize = 64;
 
-pub use sisyphus_storage::execution::builds::{
-    BuildRow, BuildStatus, BuildTransition, StartBuild, TriggerSource,
-};
+pub use crate::models::execution::builds::*;
 
 /// 构建 repo：开始（编号并发单调）/ 状态迁移 / FIFO 查询 / 重跑 / fail-fast 级联。
 #[derive(Debug, Clone)]

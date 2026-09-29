@@ -2,7 +2,7 @@
 //!
 //! - **通道认证**：握手（版本窗口，B1 语义保留）后校验 Agent token——
 //!   `Authorization: Bearer sisa_…`，SHA-256 查 agents 表 + 未停用
-//!   （[`crate::store::agents::AgentRepo::find_active_by_hash`]），失败拒连
+//!   （[`sisyphus_persistence::agents::sqlite::AgentRepo::find_active_by_hash`]），失败拒连
 //!   （`unauthenticated`）。token 与系统标签走 gRPC metadata：proto 演进
 //!   只加字段、本批不动契约，而 token 是连接级凭据、os/arch/container 是
 //!   连接级事实（探测一次、随连接呈送），都天然属于请求元数据面。
@@ -47,10 +47,11 @@ use crate::auth::token_hash;
 use crate::engine::{ResolvedJobSpec, ResolvedStep, Vcs};
 use crate::events::Event;
 use crate::sched::{JobDispatcher, SchedError, SchedulerHandle};
-use crate::store::LogStore;
-use crate::store::agents::{AgentDiskUsage, AgentVersion, VolumeUsage};
-use crate::store::now_ms;
+use sisyphus_persistence::agents::sqlite::AgentDiskUsage;
+use sisyphus_persistence::agents::sqlite::VolumeUsage;
+use sisyphus_persistence::database::now_ms;
 use sisyphus_persistence::execution::JobRow;
+use sisyphus_persistence::logs::LogStore;
 
 /// 心跳间隔语义（ADR-0007）：Agent 15s 一报。
 pub const HEARTBEAT_INTERVAL_MS: i64 = 15_000;
@@ -695,7 +696,7 @@ impl AgentChannel for AgentChannelService {
         // RESTARTING 报告可能在旧进程退出前丢失）则清升级态与待补发指令——
         // 升级已终结，回到「可派发」。首连（prev 版本为空）不清：待补发指令
         // 留给 on_job_reported 补发。
-        let new_version = AgentVersion::from_proto(&agent_version);
+        let new_version = crate::agent_protocol::agent_version(&agent_version);
         let prev_version = agent.agent_version().unwrap_or(None);
         self.state
             .agents
@@ -811,7 +812,7 @@ async fn session_loop(
                     break;
                 }
                 if let Some(usage) = heartbeat.log_buffer {
-                    let report = crate::store::agent_log_buffers::LogBufferReport {
+                    let report = sisyphus_persistence::logs::agent_log_buffers::LogBufferReport {
                         bytes: usage.bytes.min(i64::MAX as u64) as i64,
                         capacity_bytes: usage.capacity_bytes.min(i64::MAX as u64) as i64,
                         pending_archives: usage.pending_archives.min(i64::MAX as u64) as i64,
@@ -822,7 +823,7 @@ async fn session_loop(
                         reported_at: now_ms(),
                     };
                     if let Err(error) = state
-                        .stores
+                        .persistence
                         .report_agent_log_buffer(agent_id, &report)
                         .await
                     {
@@ -960,7 +961,7 @@ async fn session_loop(
 
 /// proto `UpgradePhase` → 升级阶段字符串（落库 `agents.upgrade_phase`）。
 /// `None` = UNSPECIFIED/未知（复位：清升级态）。fallback 不在「升级中」集合
-/// （[`crate::store::agents::AgentRow::mid_upgrade`]）→ 落 fallback 后 Agent
+/// （[`sisyphus_persistence::agents::sqlite::AgentRow::mid_upgrade`]）→ 落 fallback 后 Agent
 /// 仍可派发（退回旧版本继续跑），UI 显示「退回」+ error。
 pub(crate) fn map_upgrade_phase(phase: i32) -> Option<&'static str> {
     use sisyphus_proto::agent::UpgradePhase as P;
@@ -1086,7 +1087,7 @@ async fn handle_log_batch(
     state: &AppState,
     agent_id: i64,
     batch: sisyphus_proto::agent::LogBatch,
-) -> Result<(), crate::store::StoreError> {
+) -> Result<(), sisyphus_persistence::database::StoreError> {
     let Ok(job_id) = batch.job_id.parse::<i64>() else {
         // 契约外 job_id（非数字）：丢弃记日志，不断会话（日志面非致命）。
         tracing::warn!(agent_id, job = %batch.job_id, "LogBatch job_id 非数字，丢弃");
@@ -1112,8 +1113,8 @@ async fn handle_log_batch(
     } else {
         // N-1 兼容：旧 Agent 未声明按需能力，保持既有 SQLite 正文写入，
         // 让旧构建与旧客户端继续可回放；新 Agent 完全不走此分支。
-        let loc = crate::logs::location(job.build_id, job_id, batch.attempt);
-        let chunk = crate::logs::encode_chunk(&events);
+        let loc = sisyphus_persistence::logs::location(job.build_id, job_id, batch.attempt);
+        let chunk = sisyphus_persistence::logs::encode_chunk(&events);
         state.logs.append(loc, vec![chunk]).await?;
         state.bus.publish(Event::LogAppended {
             build_id: job.build_id,
@@ -1134,7 +1135,7 @@ async fn handle_log_batch(
 /// - 契约未知 kind（None）跳过——演进只加字段，旧事件形态不炸。
 pub(crate) fn log_events_from_proto(
     batch: &sisyphus_proto::agent::LogBatch,
-) -> Vec<crate::logs::LogStreamEvent> {
+) -> Vec<sisyphus_persistence::logs::LogStreamEvent> {
     use sisyphus_proto::agent::Stream;
     use sisyphus_proto::agent::log_event::Kind as EventKind;
 
@@ -1142,35 +1143,37 @@ pub(crate) fn log_events_from_proto(
         .events
         .iter()
         .filter_map(|e| match e.kind.as_ref()? {
-            EventKind::Output(o) => Some(crate::logs::LogStreamEvent::Output {
+            EventKind::Output(o) => Some(sisyphus_persistence::logs::LogStreamEvent::Output {
                 seq: e.seq,
                 stream: if o.stream == Stream::Stderr as i32 {
-                    crate::logs::LogStream::Stderr
+                    sisyphus_persistence::logs::LogStream::Stderr
                 } else {
-                    crate::logs::LogStream::Stdout
+                    sisyphus_persistence::logs::LogStream::Stdout
                 },
                 text: String::from_utf8_lossy(&o.data).into_owned(),
             }),
             EventKind::Step(s) => match s.exit_code {
-                None => Some(crate::logs::LogStreamEvent::StepStart {
+                None => Some(sisyphus_persistence::logs::LogStreamEvent::StepStart {
                     seq: e.seq,
                     step: s.seq,
                     name: String::new(),
                     command: s.command.clone(),
                     started_at: s.step_started_at_ms,
                 }),
-                Some(exit_code) => Some(crate::logs::LogStreamEvent::StepEnd {
+                Some(exit_code) => Some(sisyphus_persistence::logs::LogStreamEvent::StepEnd {
                     seq: e.seq,
                     step: s.seq,
                     exit_code: Some(exit_code),
                     duration_ms: s.step_ended_at_ms - s.step_started_at_ms,
                 }),
             },
-            EventKind::Truncated(t) => Some(crate::logs::LogStreamEvent::Truncated {
-                seq: e.seq,
-                limit_bytes: crate::logs::DEFAULT_LOG_LIMIT_BYTES,
-                dropped_bytes: t.dropped_bytes,
-            }),
+            EventKind::Truncated(t) => {
+                Some(sisyphus_persistence::logs::LogStreamEvent::Truncated {
+                    seq: e.seq,
+                    limit_bytes: sisyphus_persistence::logs::DEFAULT_LOG_LIMIT_BYTES,
+                    dropped_bytes: t.dropped_bytes,
+                })
+            }
         })
         .collect()
 }
@@ -1371,32 +1374,32 @@ mod tests {
         assert_eq!(
             log_events_from_proto(&batch),
             vec![
-                crate::logs::LogStreamEvent::Output {
+                sisyphus_persistence::logs::LogStreamEvent::Output {
                     seq: 0,
-                    stream: crate::logs::LogStream::Stdout,
+                    stream: sisyphus_persistence::logs::LogStream::Stdout,
                     text: "hello \x1b[32mworld\x1b[0m\n".into(),
                 },
-                crate::logs::LogStreamEvent::Output {
+                sisyphus_persistence::logs::LogStreamEvent::Output {
                     seq: 1,
-                    stream: crate::logs::LogStream::Stderr,
+                    stream: sisyphus_persistence::logs::LogStream::Stderr,
                     text: "boom".into(),
                 },
-                crate::logs::LogStreamEvent::StepStart {
+                sisyphus_persistence::logs::LogStreamEvent::StepStart {
                     seq: 2,
                     step: 3,
                     name: String::new(),
                     command: "cargo build".into(),
                     started_at: 1000,
                 },
-                crate::logs::LogStreamEvent::StepEnd {
+                sisyphus_persistence::logs::LogStreamEvent::StepEnd {
                     seq: 3,
                     step: 3,
                     exit_code: Some(0),
                     duration_ms: 250,
                 },
-                crate::logs::LogStreamEvent::Truncated {
+                sisyphus_persistence::logs::LogStreamEvent::Truncated {
                     seq: 4,
-                    limit_bytes: crate::logs::DEFAULT_LOG_LIMIT_BYTES,
+                    limit_bytes: sisyphus_persistence::logs::DEFAULT_LOG_LIMIT_BYTES,
                     dropped_bytes: 4096,
                 },
             ]

@@ -10,7 +10,8 @@ use utoipa::{IntoParams, ToSchema};
 use super::AppState;
 use super::auth::AuthContext;
 use super::error::ApiError;
-use crate::store::artifacts::{ArtifactRepositoryFilter, ArtifactRepositoryItemRow};
+use sisyphus_persistence::artifacts::repository::ArtifactRepositoryFilter;
+use sisyphus_persistence::artifacts::repository::ArtifactRepositoryItemRow;
 
 /// 一级制品库入口状态。
 #[derive(Debug, Serialize, ToSchema)]

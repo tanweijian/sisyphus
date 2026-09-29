@@ -36,7 +36,7 @@ use super::AppState;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::{RequireAdmin, RequireRunner, RequireViewer};
 use crate::engine::{ParameterOverride, StartBuildInput, TriggerDetail};
-use crate::store::now_ms;
+use sisyphus_persistence::database::now_ms;
 use sisyphus_persistence::execution::JobStatus;
 use sisyphus_persistence::execution::{BuildRow, BuildStatus, TriggerSource};
 
@@ -490,7 +490,7 @@ pub async fn rerun(
                 })?;
             state.engine.drive(rerun.id).await?;
             let row = state
-                .stores
+                .persistence
                 .builds
                 .get(rerun.id)
                 .await?
@@ -656,7 +656,7 @@ pub async fn detail(
     ),
     responses(
         (status = 204, description = "已删除该构建的日志与本地产物（其它后端和构建记录保留）"),
-        (status = 202, description = "本地数据已清理，S3 产物已进入异步删除", body = crate::store::deletions::DeletionJob),
+        (status = 202, description = "本地数据已清理，S3 产物已进入异步删除", body = sisyphus_persistence::artifacts::deletions::DeletionJob),
         (status = 401, description = "未认证", body = ErrorBody),
         (status = 403, description = "viewer/runner 档不足（删构建需项目 admin 档）", body = ErrorBody),
         (status = 404, description = "项目不存在/不可见，或构建号不存在", body = ErrorBody),
@@ -686,7 +686,7 @@ pub async fn remove(
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
     let job = state
-        .stores
+        .persistence
         .deletions
         .enqueue_build(access.project.id, build.id, &access.operator)
         .await?;
@@ -715,7 +715,7 @@ pub(crate) async fn load_build(
     number: i64,
 ) -> Result<BuildRow, ApiError> {
     state
-        .stores
+        .persistence
         .builds
         .get_by_number(*project_id, pipeline, number)
         .await?

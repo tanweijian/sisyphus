@@ -34,18 +34,19 @@ use sisyphus_model::pipeline::{Job, Pipeline, Revision, Stage};
 pub use sisyphus_model::trigger::{ParameterOverride, TriggerDetail, trigger_by};
 use sisyphus_model::validate::BuildSnapshot;
 use sisyphus_persistence::SqlitePersistence;
-use sisyphus_persistence::bundle::StoreBundle;
 
 use crate::events::{Event, EventBus};
-use crate::secrets::MasterKey;
-use crate::store::pipelines::PipelineRepo;
-use crate::store::projects::{Project, ProjectRepo};
-use crate::store::secrets::SecretRepo;
-use crate::store::{StoreError, now_ms};
+use crate::security::MasterKey;
+use sisyphus_persistence::database::StoreError;
+use sisyphus_persistence::database::now_ms;
 use sisyphus_persistence::execution::{
     BuildRepo, BuildRow, BuildStatus, StartBuild, TriggerSource,
 };
 use sisyphus_persistence::execution::{JobRepo, JobRow, JobStatus, NewJob};
+use sisyphus_persistence::projects::pipelines::PipelineRepo;
+use sisyphus_persistence::projects::repository::Project;
+use sisyphus_persistence::projects::repository::ProjectRepo;
+use sisyphus_persistence::projects::secrets::SecretRepo;
 
 /// `start_build` 统一入口的输入。
 #[derive(Debug, Clone)]
@@ -60,7 +61,7 @@ pub struct StartBuildInput {
     pub detail: TriggerDetail,
 }
 
-/// 构建编排状态机（组合根装配：StoreBundle → repo → engine，API/sched/grpc 共享）。
+/// 构建编排状态机（组合根装配：SqlitePersistence → repo → engine，API/sched/grpc 共享）。
 #[derive(Debug, Clone)]
 pub struct Engine {
     builds: BuildRepo,
@@ -74,29 +75,21 @@ pub struct Engine {
 
 impl Engine {
     /// Assemble the execution state machine from the business persistence
-    /// composition root.  The remaining project/pipeline repositories still
-    /// use the same SQLite pool during the staged migration.
+    /// composition root shared with API and Scheduler.
     pub fn from_persistence(
         persistence: &SqlitePersistence,
         master_key: MasterKey,
         bus: EventBus,
     ) -> Self {
-        let pool = persistence.sqlite_pool_compat().clone();
         Self {
             builds: persistence.builds(),
             jobs: persistence.jobs(),
-            pipelines: PipelineRepo::new(pool.clone()),
-            projects: ProjectRepo::new(pool.clone()),
-            secrets: SecretRepo::new(pool),
+            pipelines: persistence.pipelines(),
+            projects: persistence.projects(),
+            secrets: persistence.secrets(),
             master_key,
             bus,
         }
-    }
-
-    /// 从 Server 组合根注入同一组存储能力。
-    pub fn from_bundle(stores: &StoreBundle, master_key: MasterKey, bus: EventBus) -> Self {
-        let persistence = SqlitePersistence::from_legacy_bundle(stores.clone());
-        Self::from_persistence(&persistence, master_key, bus)
     }
 
     /// 事件总线引用（sched/grpc 订阅热通知）。
@@ -739,10 +732,11 @@ fn latest_per_job(jobs: &[JobRow]) -> Vec<&JobRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::projects::{NewProject, ScmType};
     use sisyphus_model::pipeline::{
         EnvVar, ExecutionEnv, Parameter, ParameterType, ParameterValue, Shell, Step,
     };
+    use sisyphus_persistence::projects::repository::NewProject;
+    use sisyphus_persistence::projects::repository::ScmType;
     use sqlx::SqlitePool;
 
     /// 独立临时目录 + 已迁移库 + 项目 demo（engine 缝测试形态）。
@@ -766,8 +760,10 @@ mod tests {
             })
             .await
             .expect("建项目");
-        let engine = Engine::from_bundle(
-            &StoreBundle::from_sqlite_pool(pool.clone()),
+        let engine = Engine::from_persistence(
+            &sisyphus_persistence::SqlitePersistence::from_database(
+                sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
+            ),
             MasterKey::generate(),
             EventBus::new(),
         );
@@ -1322,13 +1318,15 @@ mod tests {
     async fn existing_secret_is_decrypted_into_env() {
         let (_dir, pool, _engine) = fixture().await;
         let key_path = _dir.path().join("master.key");
-        let key = crate::secrets::ensure_master_key(&key_path).expect("密钥");
-        let engine_with_key = Engine::from_bundle(
-            &StoreBundle::from_sqlite_pool(pool.clone()),
+        let key = crate::security::ensure_master_key(&key_path).expect("密钥");
+        let engine_with_key = Engine::from_persistence(
+            &sisyphus_persistence::SqlitePersistence::from_database(
+                sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
+            ),
             key,
             EventBus::new(),
         );
-        let blob = crate::secrets::encrypt(&key, b"deploy-value").expect("加密");
+        let blob = crate::security::encrypt(&key, b"deploy-value").expect("加密");
         engine_with_key
             .secrets
             .upsert(1, "DEPLOY_KEY", &blob, "alice", 0)

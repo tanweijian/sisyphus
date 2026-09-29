@@ -2,7 +2,7 @@
 
 pub use crate::sqlite::projects::triggers::{TriggerInput, TriggerKind, TriggerRepo, TriggerRow};
 
-use sisyphus_storage::database::{StoreError, now_ms};
+use crate::database::{StoreError, now_ms};
 use sqlx::{PgPool, Row};
 
 /// PostgreSQL trigger repository with the same operation names as SQLite.

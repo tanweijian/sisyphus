@@ -3,34 +3,28 @@
 use std::{path::Path, sync::Arc};
 
 use sqlx::SqlitePool;
-use sqlx::migrate::Migrator;
 
-use crate::{
-    artifacts::ArtifactMetadataRepo,
-    database::StoreError,
-    legacy_projects::repository::Project,
-    logs::{
-        BuildLogStore, LocalLogArchiveStore,
-        agent_log_buffers::{self, LogBufferReport},
-    },
-    maintenance::{cleanup, consistency},
-    object_store::S3Client,
-    snapshot::{self, RecentBuild, Snapshot},
-};
+use crate::artifacts::ArtifactMetadataRepo;
+use crate::database::StoreError;
+use crate::logs::BuildLogStore;
+use crate::logs::LocalLogArchiveStore;
+use crate::logs::agent_log_buffers;
+use crate::logs::agent_log_buffers::LogBufferReport;
+use crate::maintenance::cleanup;
+use crate::maintenance::consistency;
+use crate::object_store::S3Client;
+use crate::projects::repository::Project;
+use crate::snapshot;
+use crate::snapshot::RecentBuild;
+use crate::snapshot::Snapshot;
 
-/// 单个 SQLite 后端持有的池。业务调用方只通过 `StoreBundle` 使用这些能力。
+/// 单个 SQLite 后端持有的池。业务调用方只通过 `SqlitePersistence` 使用这些能力。
 #[derive(Debug, Clone)]
 pub(crate) struct SqliteAdapter {
     pool: SqlitePool,
 }
 
 impl SqliteAdapter {
-    pub(crate) async fn open(data_dir: &Path, migrations: &Migrator) -> Result<Self, StoreError> {
-        Ok(Self::from_pool(
-            sisyphus_storage::sqlite::bootstrap_with_migrations(data_dir, migrations).await?,
-        ))
-    }
-
     pub(crate) fn from_pool(pool: SqlitePool) -> Self {
         Self { pool }
     }

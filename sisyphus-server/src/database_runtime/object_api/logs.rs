@@ -13,21 +13,18 @@ use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::json;
 use sisyphus_model::role::Permission;
-use sisyphus_persistence::PostgresPersistence;
 use sisyphus_persistence::logs::{self, LogStore, postgres::log_archives::ArchiveIndex};
 use tokio::io::AsyncWriteExt;
 
 use super::{
-    Runtime, agent_job, authenticated, build_access, job_by_name, json_response, persistence, store,
+    Runtime, agent_job, authenticated, build_access, job_by_name, json_response, persistence,
 };
-use crate::{
-    api::{
-        error::ApiError,
-        log_archives::{BacklogQuery, LostRequest},
-        logs::{ArchiveUploadQuery, LogStreamQuery},
-    },
-    config::LogArchiveBackend,
-};
+use crate::api::error::ApiError;
+use crate::api::log_archives::BacklogQuery;
+use crate::api::log_archives::LostRequest;
+use crate::api::logs::ArchiveUploadQuery;
+use crate::api::logs::LogStreamQuery;
+use crate::config::LogArchiveBackend;
 
 #[derive(Deserialize)]
 struct GrantRequest {
@@ -51,7 +48,7 @@ async fn own_archive(
     headers: &HeaderMap,
     job_id: i64,
     attempt: i32,
-) -> Result<sisyphus_storage::postgres::PgStore, ApiError> {
+) -> Result<sisyphus_persistence::PostgresPersistence, ApiError> {
     let (store, job) = agent_job(runtime, headers, job_id).await?;
     if job.attempt != attempt {
         return Err(ApiError::resource_not_found("任务不存在"));
@@ -66,9 +63,9 @@ async fn grant_archive(
     Json(request): Json<GrantRequest>,
 ) -> Result<Response, ApiError> {
     let store = own_archive(&runtime, &headers, job_id, attempt).await?;
-    let archives =
-        PostgresPersistence::log_archives_from_legacy_store(&store, &runtime.config.data_dir)
-            .with_s3(runtime.s3.clone());
+    let archives = store
+        .log_archives(&runtime.config.data_dir)
+        .with_s3(runtime.s3.clone());
     if archives
         .status(job_id, attempt)
         .await?
@@ -108,7 +105,8 @@ async fn complete_archive(
 ) -> Result<Response, ApiError> {
     let store = own_archive(&runtime, &headers, job_id, attempt).await?;
     let limits = runtime.config.artifact_transfer_limits;
-    PostgresPersistence::log_archives_from_legacy_store(&store, &runtime.config.data_dir)
+    store
+        .log_archives(&runtime.config.data_dir)
         .with_s3(runtime.s3.clone())
         .publish_s3(
             job_id,
@@ -132,8 +130,7 @@ async fn upload_archive(
         return Err(ApiError::conflict("当前日志归档后端为 S3"));
     }
     let store = own_archive(&runtime, request.headers(), job_id, attempt).await?;
-    let archives =
-        PostgresPersistence::log_archives_from_legacy_store(&store, &runtime.config.data_dir);
+    let archives = store.log_archives(&runtime.config.data_dir);
     let index_raw = request
         .headers()
         .get("x-sisyphus-archive-index")
@@ -186,9 +183,10 @@ async fn backlog(
     if !user.is_admin {
         return Err(ApiError::forbidden("仅全局管理员可执行此操作"));
     }
-    let store = store(&runtime).await?;
+    let store = persistence(&runtime).await?;
     Ok(Json(
-        PostgresPersistence::log_archives_from_legacy_store(&store, &runtime.config.data_dir)
+        store
+            .log_archives(&runtime.config.data_dir)
             .backlog(query.agent.as_deref(), query.offset.unwrap_or(0))
             .await?,
     )
@@ -212,17 +210,11 @@ async fn mark_lost(
     if reason.is_empty() || reason.len() > 2000 {
         return Err(ApiError::validation("必须填写丢失原因", vec![]));
     }
-    let store = store(&runtime).await?;
-    let archives =
-        PostgresPersistence::log_archives_from_legacy_store(&store, &runtime.config.data_dir);
-    sisyphus_persistence::PostgresPersistence::mark_log_archive_lost(
-        &store,
-        job_id,
-        attempt,
-        reason,
-        &user.username,
-    )
-    .await?;
+    let store = persistence(&runtime).await?;
+    let archives = store.log_archives(&runtime.config.data_dir);
+    store
+        .mark_log_archive_lost(job_id, attempt, reason, &user.username)
+        .await?;
     if let Err(error) = persistence(&runtime)
         .await?
         .cleanup_lost_archives(runtime.s3.as_deref())
@@ -243,8 +235,8 @@ async fn user_job(
     attempt: i32,
 ) -> Result<
     (
-        sisyphus_storage::postgres::PgStore,
-        sisyphus_storage::execution::jobs::JobRow,
+        sisyphus_persistence::PostgresPersistence,
+        sisyphus_persistence::execution::jobs::JobRow,
     ),
     ApiError,
 > {
@@ -271,7 +263,8 @@ async fn status(
     )
     .await?;
     Ok(Json(
-        PostgresPersistence::log_archives_from_legacy_store(&store, &runtime.config.data_dir)
+        store
+            .log_archives(&runtime.config.data_dir)
             .status(job.id, attempt)
             .await?,
     )
@@ -287,9 +280,9 @@ async fn download(
         &runtime, &headers, &project, &pipeline, number, &name, attempt,
     )
     .await?;
-    let archives =
-        PostgresPersistence::log_archives_from_legacy_store(&store, &runtime.config.data_dir)
-            .with_s3(runtime.s3.clone());
+    let archives = store
+        .log_archives(&runtime.config.data_dir)
+        .with_s3(runtime.s3.clone());
     if let Some(status) = archives.status(job.id, attempt).await?
         && status.state == "lost"
     {
@@ -311,10 +304,7 @@ async fn download(
     }
     let loc = logs::location(job.build_id, job.id, attempt);
     let mut events = Vec::new();
-    for chunk in PostgresPersistence::log_chunks_from_legacy_store(&store)
-        .read_from(loc, 0)
-        .await?
-    {
+    for chunk in store.log_chunks().read_from(loc, 0).await? {
         if let Ok(mut decoded) = logs::decode_chunk(&chunk) {
             events.append(&mut decoded);
         }
@@ -343,7 +333,7 @@ impl Drop for LogSubscription {
 }
 
 struct Tail {
-    store: sisyphus_storage::postgres::PgStore,
+    store: sisyphus_persistence::PostgresPersistence,
     data_dir: std::path::PathBuf,
     s3: Option<std::sync::Arc<sisyphus_storage::object_store::S3Client>>,
     loc: logs::LogLocation,
@@ -377,8 +367,7 @@ async fn stream(
             .parse::<u64>()
             .map_err(|_| ApiError::validation("from 非法", vec![]))?,
     };
-    let archive =
-        PostgresPersistence::log_archives_from_legacy_store(&store, &runtime.config.data_dir);
+    let archive = store.log_archives(&runtime.config.data_dir);
     if let Some(status) = archive.status(job.id, attempt).await?
         && status.state == "lost"
     {
@@ -428,9 +417,10 @@ async fn stream(
             if tail.finished {
                 return None;
             }
-            let archives =
-                PostgresPersistence::log_archives_from_legacy_store(&tail.store, &tail.data_dir)
-                    .with_s3(tail.s3.clone());
+            let archives = tail
+                .store
+                .log_archives(&tail.data_dir)
+                .with_s3(tail.s3.clone());
             if let Ok(Some(status)) = archives.status(tail.loc.job_id, tail.loc.attempt).await
                 && status.state == "lost"
             {
@@ -439,7 +429,9 @@ async fn stream(
                     .json_data(json!({"type":"log_unavailable","reason":status.lost_reason.unwrap_or_else(|| "permanently_lost".into())})).unwrap();
                 return Some((Ok(event), tail));
             }
-            let chunks = PostgresPersistence::log_chunks_from_legacy_store(&tail.store)
+            let chunks = tail
+                .store
+                .log_chunks()
                 .with_archive(archives)
                 .read_from(tail.loc, tail.cursor)
                 .await;
@@ -481,8 +473,11 @@ async fn stream(
                 && job.status.is_terminal()
             {
                 tail.finished = true;
-                let end =
-                    crate::logs::JobEndEvent::new(tail.cursor, job.status.as_str(), job.exit_code);
+                let end = crate::log_events::JobEndEvent::new(
+                    tail.cursor,
+                    job.status.as_str(),
+                    job.exit_code,
+                );
                 return Some((
                     Ok(Event::default()
                         .event("job_end")

@@ -17,10 +17,11 @@ use std::future::Future;
 use crate::api::AppState;
 use crate::engine;
 use crate::events::{Event, EventBus};
-use crate::secrets::{MasterKey, decrypt};
-use crate::store::smtp_config::SmtpConfigRow;
-use crate::store::smtp_config::SmtpTls;
+use crate::security::MasterKey;
+use crate::security::decrypt;
 use sisyphus_persistence::execution::BuildStatus;
+use sisyphus_persistence::smtp_config::SmtpConfigRow;
+use sisyphus_persistence::smtp_config::SmtpTls;
 
 use lettre::message::Mailbox;
 use lettre::transport::smtp::AsyncSmtpTransport;

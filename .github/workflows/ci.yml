@@ -8,11 +8,24 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  storage-boundaries:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify ADR-0032 and Agent dependency boundaries
+        run: |
+          node --test tools/rust-production-source.test.mjs
+          node tools/check-storage-boundaries.mjs
+
   # server 静态面测试（static_web/web_handshake）在 debug 下运行时读盘
   # sisyphus-web/dist（rust-embed；ADR-0005）——dist 不入 git，须注入 frontend
   # job 构建的真实产物（与 cross-compile-matrix / release 的注入同道）。
   build-and-test:
-    needs: frontend
+    needs: [frontend, storage-boundaries]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,8 +48,17 @@ jobs:
       - name: Build workspace
         run: cargo build --workspace
 
-      - name: Run tests
-        run: cargo test --workspace
+      - name: Storage infrastructure contracts
+        run: cargo test -p sisyphus-storage
+
+      - name: Persistence business contracts (SQLite)
+        run: cargo test -p sisyphus-persistence
+
+      - name: Server API and Engine integration tests
+        run: cargo test -p sisyphus-server
+
+      - name: Remaining workspace tests
+        run: cargo test --workspace --exclude sisyphus-storage --exclude sisyphus-persistence --exclude sisyphus-server
 
       - name: Clippy
         run: cargo clippy --workspace -- -D warnings
@@ -52,7 +74,7 @@ jobs:
   # same setup contract and end-to-end Server contracts run against both real
   # services; mocks do not establish SQL dialect or transaction behaviour.
   postgres-contract-matrix:
-    needs: frontend
+    needs: [frontend, storage-boundaries]
     strategy:
       fail-fast: false
       matrix:
@@ -96,7 +118,7 @@ jobs:
             -c "CREATE ROLE sisyphus_app LOGIN PASSWORD 'test-app' NOSUPERUSER;"
           psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
             -c "CREATE ROLE sisyphus_readonly LOGIN PASSWORD 'test-readonly' NOSUPERUSER;"
-          for suffix in infra contract persistence management setup exec retry upgrade lock artifact packages; do
+          for suffix in infra contract persistence management agents setup exec retry upgrade lock artifact packages; do
             psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
               -c "CREATE DATABASE sisyphus_${suffix}_${PG_VERSION} OWNER sisyphus_app;"
           done
@@ -146,6 +168,16 @@ jobs:
           SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
           SISYPHUS_TEST_POSTGRES_TLS: disable
         run: cargo test -p sisyphus-persistence --lib postgres_project_management_contract -- --ignored
+
+      - name: Agent persistence contract (PostgreSQL)
+        env:
+          SISYPHUS_TEST_POSTGRES_HOST: 127.0.0.1
+          SISYPHUS_TEST_POSTGRES_PORT: 5432
+          SISYPHUS_TEST_POSTGRES_DATABASE: sisyphus_agents_${{ matrix.postgres }}
+          SISYPHUS_TEST_POSTGRES_USERNAME: sisyphus_app
+          SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
+          SISYPHUS_TEST_POSTGRES_TLS: disable
+        run: cargo test -p sisyphus-persistence --test agent_contract postgres_registration_and_pending_upgrade_follow_same_contract -- --ignored
 
       - name: Prior PostgreSQL schema upgrade
         env:
@@ -317,7 +349,7 @@ jobs:
   # 加目标时两处同改——release.yml 为发布产物权威，此处为 CI 验证镜像。
   cross-compile-matrix:
     if: github.event_name == 'pull_request'
-    needs: frontend
+    needs: [frontend, storage-boundaries]
     strategy:
       fail-fast: false
       matrix:

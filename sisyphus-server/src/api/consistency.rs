@@ -8,7 +8,7 @@ use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
 
 use super::{AppState, error::ApiError, policy::RequireGlobalAdmin};
-use crate::store::ConsistencyReport;
+use sisyphus_persistence::maintenance::ConsistencyReport;
 
 #[allow(missing_docs)]
 #[derive(Debug, Default, Deserialize, IntoParams, ToSchema)]

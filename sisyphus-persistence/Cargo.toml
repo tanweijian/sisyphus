@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 sisyphus-storage = { path = "../sisyphus-storage" }
 sisyphus-model = { path = "../sisyphus-model" }
+chrono.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 futures.workspace = true

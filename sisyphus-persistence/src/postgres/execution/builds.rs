@@ -1,8 +1,8 @@
 use sqlx::{Row, postgres::PgRow};
 
 use super::ExecutionStore;
+use crate::database::{StoreError, now_ms};
 use crate::execution::{BuildRow, BuildStatus, BuildTransition, StartBuild, TriggerSource};
-use sisyphus_storage::database::{StoreError, now_ms};
 
 const COLUMNS: &str = "id, project_id, pipeline_name, number, status, trigger, trigger_detail, attempt, snapshot, started_at, finished_at, cancelled_at, updated_at";
 

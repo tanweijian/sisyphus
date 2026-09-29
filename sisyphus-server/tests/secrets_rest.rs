@@ -359,11 +359,11 @@ async fn ciphertext_is_stored_in_blob_form_not_plaintext() {
             .expect("直查密文");
     assert_eq!(
         stored[0],
-        sisyphus_server::secrets::CIPHERTEXT_VERSION,
+        sisyphus_server::security::CIPHERTEXT_VERSION,
         "首字节为版本字节"
     );
     assert!(
-        stored.len() > sisyphus_server::secrets::NONCE_LEN,
+        stored.len() > sisyphus_server::security::NONCE_LEN,
         "版本字节 + nonce + 密文"
     );
     let stored_text = String::from_utf8_lossy(&stored);

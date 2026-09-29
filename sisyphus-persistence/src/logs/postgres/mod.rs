@@ -6,8 +6,11 @@ use std::sync::Arc;
 #[path = "log_archives.rs"]
 pub mod log_archives;
 
-use crate::logs::{self, LogChunk, LogLocation, LogStore};
-use sisyphus_storage::database::{StoreError, now_ms};
+use crate::database::{StoreError, now_ms};
+use crate::logs;
+use crate::logs::LogChunk;
+use crate::logs::LogLocation;
+use crate::logs::LogStore;
 
 /// PostgreSQL log chunks, optionally reading published archives.
 #[derive(Debug, Clone)]
@@ -37,7 +40,7 @@ impl LogStore for ChunkRepository {
         if chunks.is_empty() {
             return Ok(());
         }
-        let _guard = sisyphus_storage::postgres::lock_object_scope(loc.build_id).await;
+        let _guard = crate::object_lock::lock_object_scope(loc.build_id).await;
         let mut tx = self.pool.begin().await?;
         sqlx::query("SELECT id FROM builds WHERE id=$1 FOR NO KEY UPDATE")
             .bind(loc.build_id)

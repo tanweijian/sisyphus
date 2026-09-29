@@ -281,7 +281,7 @@ async fn tracer_bullet_full_b2b_chain() {
     .expect("直查密文");
     assert_eq!(
         ciphertext[0],
-        sisyphus_server::secrets::CIPHERTEXT_VERSION,
+        sisyphus_server::security::CIPHERTEXT_VERSION,
         "密文首字节为版本字节"
     );
     assert!(

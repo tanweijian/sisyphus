@@ -371,7 +371,7 @@ async fn purge_build(
 ) -> Result<CleanupReport, StoreError> {
     let mut report = CleanupReport::default();
     // Serialise with local uploads on this build before deciding which files may be removed.
-    let _guard = sisyphus_storage::postgres::lock_object_scope(build_id).await;
+    let _guard = crate::object_lock::lock_object_scope(build_id).await;
 
     // Commit the terminal-build decision and lost tombstones before touching external
     // bytes. Partial object/file deletion is represented by retained metadata and can

@@ -5,7 +5,6 @@
 //! SQLite database merely to present Setup.
 
 use sisyphus_persistence::object_store::S3BackendIdentity;
-use sisyphus_persistence::postgres_objects::PostgresObjects;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum::{
@@ -21,27 +20,42 @@ use sisyphus_persistence::{
     PostgresPersistence, SqlitePersistence,
     security::{postgres_auth::PostgresAuth, postgres_identity::PostgresIdentity},
 };
-use sisyphus_storage::{
+use sisyphus_persistence::{
     object_store::S3Client,
-    postgres::{Connection, InstanceLock, PgError, PgStore},
+    postgres::{Connection, InstanceLock, PgError},
 };
 
-use crate::{
-    api::{
-        auth::{CredentialsRequest, MeResponse, SetupCompleteRequest, SetupVerifyRequest},
-        csrf,
-        error::{ApiError, parse_body},
-        web,
-    },
-    auth::{
-        LoginRateLimiter, REMEMBER_ME_MAX_AGE_SECS, SESSION_COOKIE_NAME, generate_session_id,
-        hash_password, session_id_hash, session_ttl_ms, verify_password,
-    },
-    config::{CONFIG_FILE_NAME, Config, ConfigSource, S3File, WEB_DIR},
-    database_config::{DatabaseConfig, DatabaseFile, PostgresFile, PostgresSettings, PostgresTls},
-    setup_access::{COOKIE_NAME as SETUP_COOKIE_NAME, SetupAccess, TTL_SECS, VerifyResult},
-    store::now_ms,
-};
+use crate::api::auth::CredentialsRequest;
+use crate::api::auth::MeResponse;
+use crate::api::auth::SetupCompleteRequest;
+use crate::api::auth::SetupVerifyRequest;
+use crate::api::csrf;
+use crate::api::error::ApiError;
+use crate::api::error::parse_body;
+use crate::api::web;
+use crate::auth::LoginRateLimiter;
+use crate::auth::REMEMBER_ME_MAX_AGE_SECS;
+use crate::auth::SESSION_COOKIE_NAME;
+use crate::auth::generate_session_id;
+use crate::auth::hash_password;
+use crate::auth::session_id_hash;
+use crate::auth::session_ttl_ms;
+use crate::auth::verify_password;
+use crate::config::CONFIG_FILE_NAME;
+use crate::config::Config;
+use crate::config::ConfigSource;
+use crate::config::S3File;
+use crate::config::WEB_DIR;
+use crate::database_config::DatabaseConfig;
+use crate::database_config::DatabaseFile;
+use crate::database_config::PostgresFile;
+use crate::database_config::PostgresSettings;
+use crate::database_config::PostgresTls;
+use crate::setup_access::COOKIE_NAME as SETUP_COOKIE_NAME;
+use crate::setup_access::SetupAccess;
+use crate::setup_access::TTL_SECS;
+use crate::setup_access::VerifyResult;
+use sisyphus_persistence::database::now_ms;
 
 mod execution_api;
 mod execution_grpc;
@@ -53,10 +67,18 @@ mod postgres_trigger;
 const INSTALLATION_ID_FILE: &str = "installation.id";
 const INSTALLATION_COMPLETE_FILE: &str = "installation.complete";
 
+async fn open_persistence(
+    connection: &Connection,
+    identity: &std::path::Path,
+    completed: bool,
+) -> Result<PostgresPersistence, PgError> {
+    let database = sisyphus_storage::database::PostgresDatabase::connect(connection).await?;
+    PostgresPersistence::from_database(database, identity, completed).await
+}
+
 #[derive(Clone)]
 struct Runtime {
     config: Arc<Config>,
-    postgres: Arc<tokio::sync::RwLock<Option<PgStore>>>,
     persistence: Arc<tokio::sync::RwLock<Option<PostgresPersistence>>>,
     database_lock: Arc<tokio::sync::Mutex<Option<InstanceLock>>>,
     setup_access: Option<SetupAccess>,
@@ -66,12 +88,12 @@ struct Runtime {
     s3: Option<Arc<S3Client>>,
 }
 
-pub(super) fn auth_store(store: &PgStore) -> PostgresAuth {
-    PostgresPersistence::auth_from_legacy_store(store)
+pub(super) fn auth_store(store: &PostgresPersistence) -> PostgresAuth {
+    store.auth()
 }
 
-fn identity_store(store: &PgStore) -> PostgresIdentity {
-    PostgresPersistence::identity_from_legacy_store(store)
+fn identity_store(store: &PostgresPersistence) -> PostgresIdentity {
+    store.identity()
 }
 
 impl Runtime {
@@ -82,8 +104,8 @@ impl Runtime {
         event_type: &str,
         project_name: Option<&str>,
         detail: Option<&str>,
-    ) -> Result<(), sisyphus_storage::database::StoreError> {
-        let guard = self.postgres.read().await;
+    ) -> Result<(), sisyphus_persistence::database::StoreError> {
+        let guard = self.persistence.read().await;
         let store = guard.as_ref().expect("ready");
         identity_store(store)
             .audit(ts, actor, event_type, project_name, detail)
@@ -95,12 +117,8 @@ impl Runtime {
         let complete_path = config.data_dir.join(INSTALLATION_COMPLETE_FILE);
         let persistence = match &config.database {
             DatabaseConfig::Postgres(settings) => {
-                match PostgresPersistence::open(
-                    &settings.into(),
-                    &identity_path,
-                    complete_path.is_file(),
-                )
-                .await
+                match open_persistence(&settings.into(), &identity_path, complete_path.is_file())
+                    .await
                 {
                     Ok(persistence) => Some(persistence),
                     Err(
@@ -126,16 +144,14 @@ impl Runtime {
         // requests that would later fail while reading or writing secrets.
         if persistence.is_some() && !setup_needed {
             ensure_master_key(&config).map_err(|error| match error {
-                crate::secrets::SecretsError::Io(error) => PgError::Io(error),
+                crate::security::SecretsError::Io(error) => PgError::Io(error),
                 error => PgError::Query(format!("主密钥初始化失败：{error}")),
             })?;
         }
         if persistence.is_some() && !setup_needed && !complete_path.is_file() {
             write_identity(&complete_path, "complete").map_err(PgError::Io)?;
         }
-        let postgres = persistence
-            .as_ref()
-            .map(|value| value.clone().into_legacy_store());
+        let postgres = persistence.clone();
         let s3 = if let (Some(store), Some(configured)) = (&postgres, &config.s3) {
             let client = S3Client::new(configured).map_err(|e| PgError::Query(e.to_string()))?;
             client
@@ -153,7 +169,6 @@ impl Runtime {
         };
         Ok(Self {
             config: Arc::new(config),
-            postgres: Arc::new(tokio::sync::RwLock::new(postgres)),
             persistence: Arc::new(tokio::sync::RwLock::new(persistence)),
             database_lock: Arc::new(tokio::sync::Mutex::new(None)),
             setup_access: setup_needed.then(SetupAccess::new),
@@ -165,7 +180,7 @@ impl Runtime {
     }
 
     async fn setup_needed(&self) -> Result<bool, ApiError> {
-        match self.postgres.read().await.as_ref() {
+        match self.persistence.read().await.as_ref() {
             Some(store) => auth_store(store).setup_needed().await.map_err(pg_api_error),
             None => Ok(true),
         }
@@ -186,8 +201,8 @@ impl Runtime {
     }
 }
 
-fn ensure_master_key(config: &Config) -> Result<(), crate::secrets::SecretsError> {
-    crate::secrets::ensure_master_key(&config.master_key_path).map(|_| ())
+fn ensure_master_key(config: &Config) -> Result<(), crate::security::SecretsError> {
+    crate::security::ensure_master_key(&config.master_key_path).map(|_| ())
 }
 
 impl From<&PostgresSettings> for Connection {
@@ -228,7 +243,7 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
     let addr: SocketAddr = config.rest_addr.parse()?;
     let web_dir = config.data_dir.join(WEB_DIR);
     let runtime = Runtime::new(config).await?;
-    let database_lock = if let Some(store) = runtime.postgres.read().await.as_ref() {
+    let database_lock = if let Some(store) = runtime.persistence.read().await.as_ref() {
         if !auth_store(store).setup_needed().await? {
             Some(store.acquire_instance_lock().await?)
         } else {
@@ -607,7 +622,7 @@ async fn setup_complete(
                 .into_response())
         }
         DatabaseConfig::Postgres(settings) => {
-            PgStore::probe(&settings.into())
+            PostgresPersistence::probe(&settings.into())
                 .await
                 .map_err(pg_api_error)?;
             ensure_master_key(&runtime.config)
@@ -620,13 +635,10 @@ async fn setup_complete(
                 &runtime.config.setup_env.database,
             )
             .map_err(|e| ApiError::internal("persist database settings", &e))?;
-            let persistence = PostgresPersistence::open(
-                &settings.into(),
-                &identity_path,
-                complete_path.is_file(),
-            )
-            .await
-            .map_err(pg_api_error)?;
+            let persistence =
+                open_persistence(&settings.into(), &identity_path, complete_path.is_file())
+                    .await
+                    .map_err(pg_api_error)?;
             let installation_id = if identity_path.is_file() {
                 std::fs::read_to_string(&identity_path)
                     .map_err(|e| ApiError::internal("read installation id", &e))?
@@ -650,7 +662,6 @@ async fn setup_complete(
                 return Err(ApiError::not_found());
             }
             *runtime.database_lock.lock().await = Some(lock);
-            *runtime.postgres.write().await = Some(persistence.clone().into_legacy_store());
             *runtime.persistence.write().await = Some(persistence);
             if let Some(access) = &runtime.setup_access {
                 access.invalidate();
@@ -761,7 +772,7 @@ async fn validate_storage(
     )
     .map_err(|e| ApiError::validation(format!("存储配置校验失败：{e}"), vec![]))?;
     if let Some(s3) = merged.s3.as_ref() {
-        let client = crate::storage::S3Client::new(s3)
+        let client = sisyphus_persistence::object_store::S3Client::new(s3)
             .map_err(|_| ApiError::validation("S3 配置或 CA 文件不可用", vec![]))?;
         client
             .head_bucket()
@@ -821,7 +832,7 @@ async fn login(
     let now = now_ms();
     let ip = peer.ip().to_string();
     let store = runtime
-        .postgres
+        .persistence
         .read()
         .await
         .clone()
@@ -904,7 +915,7 @@ async fn register(
         return Err(ApiError::forbidden("注册开关未开启：账号由全局管理员创建"));
     }
     let store = runtime
-        .postgres
+        .persistence
         .read()
         .await
         .clone()
@@ -957,9 +968,9 @@ async fn register(
 async fn authenticated(
     runtime: &Runtime,
     headers: &HeaderMap,
-) -> Result<(String, sisyphus_storage::security::users::User), ApiError> {
+) -> Result<(String, sisyphus_persistence::security::users::User), ApiError> {
     let store = runtime
-        .postgres
+        .persistence
         .read()
         .await
         .clone()
@@ -1002,7 +1013,7 @@ async fn logout(State(runtime): State<Runtime>, headers: HeaderMap) -> Result<Re
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
     let store = runtime
-        .postgres
+        .persistence
         .read()
         .await
         .clone()
@@ -1027,7 +1038,6 @@ async fn logout(State(runtime): State<Runtime>, headers: HeaderMap) -> Result<Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sisyphus_persistence::postgres::BusinessManagement;
 
     fn sample_pipeline() -> sisyphus_model::pipeline::Pipeline {
         use sisyphus_model::pipeline::{Job, Pipeline, Shell, Stage, Step};
@@ -1702,7 +1712,7 @@ mod tests {
             "sample"
         );
         drop(second_reopen);
-        let store = restarted.postgres.read().await.clone().unwrap();
+        let store = restarted.persistence.read().await.clone().unwrap();
         let lock = store.acquire_instance_lock().await.unwrap();
         assert!(store.acquire_instance_lock().await.is_err());
         drop(lock);
@@ -1744,12 +1754,12 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields"]
     async fn postgres_agent_api_scheduler_and_grpc_complete_build() {
+        use sisyphus_persistence::execution::{
+            builds::BuildStatus, jobs::JobStatus as StoredJobStatus,
+        };
         use sisyphus_proto::agent::{
             ChannelMessage, Handshake, JobPhase, JobStatus,
             agent_channel_client::AgentChannelClient, channel_message::Kind,
-        };
-        use sisyphus_storage::execution::{
-            builds::BuildStatus, jobs::JobStatus as StoredJobStatus,
         };
         use std::time::Duration;
         use tower::ServiceExt;
@@ -1881,9 +1891,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(replay.status(), StatusCode::CONFLICT);
-        let agents = sisyphus_persistence::agents::postgres::AgentRepo::from_store(
-            runtime.postgres.read().await.as_ref().unwrap(),
-        );
+        let agents = runtime.persistence.read().await.as_ref().unwrap().agents();
         assert!(
             agents
                 .agent_by_token(&crate::auth::token_hash(token))
@@ -1950,12 +1958,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(started.status(), StatusCode::ACCEPTED);
-        let store = runtime.postgres.read().await.as_ref().unwrap().clone();
-        let execution =
-            sisyphus_persistence::PostgresPersistence::execution_from_legacy_store(&store);
+        let store = runtime.persistence.read().await.as_ref().unwrap().clone();
+        let execution = store.execution();
         let engine =
             postgres_engine::PgEngine::new(store.clone(), runtime.config.master_key_path.clone());
-        let agents = sisyphus_persistence::agents::postgres::AgentRepo::from_store(&store);
+        let agents = store.agents();
         execution_grpc::scheduler_pass(&execution, &agents, &engine, &sessions, 60_000)
             .await
             .unwrap();
@@ -2114,16 +2121,13 @@ mod tests {
             text: "postgres log\n".into(),
         }];
         let chunk = sisyphus_persistence::logs::encode_chunk(&events);
-        PostgresPersistence::log_chunks_from_legacy_store(&store)
+        store
+            .log_chunks()
             .append(loc, vec![chunk.clone(), chunk])
             .await
             .unwrap();
         assert_eq!(
-            PostgresPersistence::log_chunks_from_legacy_store(&store)
-                .read_from(loc, 0)
-                .await
-                .unwrap()
-                .len(),
+            store.log_chunks().read_from(loc, 0).await.unwrap().len(),
             1,
             "replay is idempotent"
         );
@@ -2179,8 +2183,7 @@ mod tests {
                 .status(),
             StatusCode::OK
         );
-        let archives =
-            PostgresPersistence::log_archives_from_legacy_store(&store, &runtime.config.data_dir);
+        let archives = store.log_archives(&runtime.config.data_dir);
         assert_eq!(archives.load_index(job_id, 1).await.unwrap(), Some(index));
         assert_eq!(
             archives.status(job_id, 1).await.unwrap().unwrap().state,
@@ -2215,7 +2218,8 @@ mod tests {
         assert_eq!(cleanup.artifact_meta_deleted, 1);
         assert_eq!(cleanup.logs_deleted, 1);
         assert_eq!(
-            PostgresPersistence::log_archives_from_legacy_store(&store, &runtime.config.data_dir)
+            store
+                .log_archives(&runtime.config.data_dir)
                 .status(job_id, 1)
                 .await
                 .unwrap()
@@ -2234,15 +2238,14 @@ mod tests {
 
         let meta = sisyphus_persistence::agents::UpgradePackageMeta {
             package_name: "sisyphus-agent-test-linux-x86_64".into(),
-            version: sisyphus_persistence::agents::postgres::AgentRepo::from_store(&store)
-                .server_version(),
+            version: store.agents().server_version(),
             target_os: sisyphus_persistence::agents::upgrade_packages::TargetOs::Linux,
             target_arch: sisyphus_persistence::agents::upgrade_packages::TargetArch::X86_64,
             size: 12,
             sha256: "a".repeat(64),
             created_at: now_ms(),
         };
-        let agents = sisyphus_persistence::agents::postgres::AgentRepo::from_store(&store);
+        let agents = store.agents();
         agents.record_upgrade_package(&meta).await.unwrap();
         assert_eq!(
             agents.upgrade_package(&meta.package_name).await.unwrap(),
@@ -2266,13 +2269,13 @@ mod tests {
             engine.start(
                 "sample",
                 "build",
-                sisyphus_storage::execution::builds::TriggerSource::Manual,
+                sisyphus_persistence::execution::builds::TriggerSource::Manual,
                 detail.clone()
             ),
             engine.start(
                 "sample",
                 "build",
-                sisyphus_storage::execution::builds::TriggerSource::Manual,
+                sisyphus_persistence::execution::builds::TriggerSource::Manual,
                 detail
             ),
         );
@@ -2312,10 +2315,10 @@ mod tests {
 
         let management = store.business_management();
         let cron = management
-            .create_trigger(sisyphus_storage::projects::triggers::TriggerInput {
+            .create_trigger(sisyphus_persistence::projects::triggers::TriggerInput {
                 project_id: project.id,
                 pipeline_name: "build".into(),
-                kind: sisyphus_storage::projects::triggers::TriggerKind::Cron,
+                kind: sisyphus_persistence::projects::triggers::TriggerKind::Cron,
                 spec: crate::trigger::CronSpec {
                     expr: "* * * * *".into(),
                 }
@@ -2329,7 +2332,7 @@ mod tests {
             store.clone(),
             runtime.config.master_key_path.clone(),
             probe.clone(),
-            sisyphus_persistence::PostgresPersistence::triggers_from_legacy_store(&store),
+            store.triggers(),
         );
         let clock = now_ms();
         triggers.tick(clock + 60_000).await.unwrap();
@@ -2348,7 +2351,8 @@ mod tests {
                 .await
                 .unwrap()
                 .iter()
-                .any(|row| row.trigger == sisyphus_storage::execution::builds::TriggerSource::Cron)
+                .any(|row| row.trigger
+                    == sisyphus_persistence::execution::builds::TriggerSource::Cron)
         );
 
         assert_eq!(management_request(&runtime, &headers, axum::http::Method::POST,
@@ -2371,10 +2375,10 @@ mod tests {
             .unwrap()
             .unwrap();
         let poll = management
-            .create_trigger(sisyphus_storage::projects::triggers::TriggerInput {
+            .create_trigger(sisyphus_persistence::projects::triggers::TriggerInput {
                 project_id: polled.id,
                 pipeline_name: "build".into(),
-                kind: sisyphus_storage::projects::triggers::TriggerKind::Poll,
+                kind: sisyphus_persistence::projects::triggers::TriggerKind::Poll,
                 spec: crate::trigger::PollSpec {
                     interval_minutes: 1,
                 }
@@ -2413,7 +2417,8 @@ mod tests {
                 .await
                 .unwrap()
                 .iter()
-                .any(|row| row.trigger == sisyphus_storage::execution::builds::TriggerSource::Poll)
+                .any(|row| row.trigger
+                    == sisyphus_persistence::execution::builds::TriggerSource::Poll)
         );
         assert_eq!(probe.pending(), 0);
         server.abort();

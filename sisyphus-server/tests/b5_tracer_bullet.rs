@@ -25,6 +25,9 @@ use std::time::Duration;
 use futures::StreamExt;
 use http_body_util::BodyExt;
 use sisyphus_model::pipeline::{EnvVar, Job, Pipeline, Stage, Step};
+use sisyphus_persistence::execution::builds::BuildRepo;
+use sisyphus_persistence::execution::builds::BuildStatus;
+use sisyphus_persistence::execution::builds::TriggerSource;
 use sisyphus_proto::agent::{
     ChannelMessage, Handshake, JobAck, JobPhase, JobStatus as ProtoJobStatus, LogBatch, LogEvent,
     OutputChunk, StepEvent, Stream, UpgradePhase, UpgradeStatus, Version,
@@ -34,7 +37,6 @@ use sisyphus_server::notify::{
     MailMessage, MailSendError, MailSender, SmtpConnection, spawn_notifier,
 };
 use sisyphus_server::scm::{FakeProbe, ScmProbe};
-use sisyphus_server::store::builds::{BuildRepo, BuildStatus, TriggerSource};
 use sisyphus_server::trigger::TriggerEngine;
 use sisyphus_server::{grpc, sched};
 use tokio::sync::mpsc;
@@ -249,13 +251,15 @@ async fn harness() -> Harness {
     let pool = common::sqlite::migrated_pool(dir.path())
         .await
         .expect("bootstrap");
-    let master_key = sisyphus_server::secrets::ensure_master_key(
+    let master_key = sisyphus_server::security::ensure_master_key(
         &dir.path()
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = sisyphus_server::api::AppState::from_bundle(
-        sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool.clone()),
+    let state = sisyphus_server::api::AppState::from_persistence(
+        sisyphus_persistence::SqlitePersistence::from_database(
+            sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
+        ),
         dir.path().to_path_buf(),
         false,
         master_key,
@@ -274,7 +278,7 @@ async fn harness() -> Harness {
     // 仅因其不测 REST 通道面；本票串升级往返，须同源。
     let sessions = state.agent_sessions.clone();
     let dispatcher = Arc::new(grpc::GrpcDispatcher::new(sessions.clone()));
-    let scheduler = sched::Scheduler::new(state.engine.clone(), &state.stores, dispatcher, 10);
+    let scheduler = sched::Scheduler::new(state.engine.clone(), &state.persistence, dispatcher, 10);
     let scheduler_handle = scheduler.handle();
     let bus = state.bus.clone();
     let sched_task = tokio::spawn(async move {
@@ -300,9 +304,9 @@ async fn harness() -> Harness {
 
     // 触发引擎：FakeProbe 注入，测试侧直接调 tick(now) 推进 poll。
     let probe = Arc::new(FakeProbe::new());
-    let trigger = Arc::new(TriggerEngine::from_bundle(
+    let trigger = Arc::new(TriggerEngine::from_persistence(
         state.engine.clone(),
-        &state.stores,
+        &state.persistence,
         probe.clone() as Arc<dyn ScmProbe>,
     ));
 

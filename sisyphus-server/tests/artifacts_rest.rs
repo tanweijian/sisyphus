@@ -15,12 +15,18 @@ use http_body_util::BodyExt;
 use sha2::{Digest, Sha256};
 use sisyphus_model::pipeline::{ArtifactDownload, Job, Pipeline, Revision, Stage};
 use sisyphus_model::validate::BuildSnapshot;
+use sisyphus_persistence::agents::sqlite::NewAgent;
+use sisyphus_persistence::execution::builds::BuildRepo;
+use sisyphus_persistence::execution::builds::BuildRow;
+use sisyphus_persistence::execution::builds::StartBuild;
+use sisyphus_persistence::execution::builds::TriggerSource;
+use sisyphus_persistence::execution::jobs::JobRepo;
+use sisyphus_persistence::execution::jobs::NewJob;
+use sisyphus_persistence::projects::repository::NewProject;
+use sisyphus_persistence::projects::repository::ProjectRepo;
+use sisyphus_persistence::projects::repository::ScmType;
 use sisyphus_server::api;
 use sisyphus_server::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
-use sisyphus_server::store::agents::NewAgent;
-use sisyphus_server::store::builds::{BuildRepo, BuildRow, StartBuild, TriggerSource};
-use sisyphus_server::store::jobs::{JobRepo, NewJob};
-use sisyphus_server::store::projects::{NewProject, ProjectRepo, ScmType};
 
 struct Harness {
     _dir: tempfile::TempDir,
@@ -41,13 +47,15 @@ async fn harness() -> Harness {
     let pool = common::sqlite::migrated_pool(dir.path())
         .await
         .expect("bootstrap");
-    let master_key = sisyphus_server::secrets::ensure_master_key(
+    let master_key = sisyphus_server::security::ensure_master_key(
         &dir.path()
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = api::AppState::from_bundle(
-        sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool.clone()),
+    let state = api::AppState::from_persistence(
+        sisyphus_persistence::SqlitePersistence::from_database(
+            sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
+        ),
         dir.path().to_path_buf(),
         false,
         master_key,
@@ -388,7 +396,7 @@ async fn legacy_local_artifact_remains_downloadable() {
     .bind(bytes.len() as i64)
     .bind(sha256_hex(bytes))
     .bind(30_i64 * 24 * 60 * 60 * 1000)
-    .execute(h.app.state.stores.sqlite_pool_compat())
+    .execute(h.app.state.persistence.pool())
     .await
     .expect("插旧产物行");
     let dir = h._dir.path().join("artifacts").join(h.build.id.to_string());
@@ -614,7 +622,7 @@ async fn s3_artifact_is_unavailable_when_backend_unconfigured() {
          VALUES (?, 'remote.bin', 'objects/remote.bin', 3, 'abc', 0, 1, 's3', 'ready')",
     )
     .bind(h.build.id)
-    .execute(h.app.state.stores.sqlite_pool_compat())
+    .execute(h.app.state.persistence.pool())
     .await
     .expect("插 S3 产物行");
 

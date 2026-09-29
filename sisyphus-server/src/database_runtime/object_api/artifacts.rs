@@ -17,7 +17,6 @@ use sisyphus_persistence::{
     },
     execution::jobs::JobRow,
     object_store::ObjectStore,
-    postgres::PgStore,
 };
 
 use super::{Runtime, agent_job, build_access, json_response};
@@ -384,7 +383,7 @@ fn declared_uploads(job: &JobRow) -> Vec<String> {
 }
 
 async fn declared_upload(
-    store: &PgStore,
+    store: &PostgresPersistence,
     repo: &ArtifactMetadataRepo,
     job: &JobRow,
     name: &str,
@@ -432,7 +431,7 @@ async fn declared_upload(
 }
 
 async fn declared_download(
-    store: &PgStore,
+    store: &PostgresPersistence,
     job: &JobRow,
     source: &str,
     name: &str,
@@ -485,7 +484,7 @@ async fn own(
     headers: &HeaderMap,
     job_id: i64,
     name: &str,
-) -> Result<(PgStore, JobRow, ArtifactMetadataRepo), ApiError> {
+) -> Result<(PostgresPersistence, JobRow, ArtifactMetadataRepo), ApiError> {
     validate_artifact_name(name).map_err(|e| ApiError::validation(e.to_string(), vec![]))?;
     let (store, job) = agent_job(runtime, headers, job_id).await?;
     let persistence = super::persistence(runtime).await?;

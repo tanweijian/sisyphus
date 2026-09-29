@@ -162,8 +162,13 @@ async fn main() {
     }
 
     // 存储底座（B2a-T2）：开池+PRAGMA，有待应用迁移时先备份再前向迁移。
-    let stores = match SqlitePersistence::open(&config.data_dir).await {
-        Ok(persistence) => persistence.into_legacy_bundle(),
+    let stores = match sisyphus_storage::database::SqliteDatabase::open(
+        &config.data_dir,
+        &sisyphus_persistence::SQLITE_MIGRATIONS,
+    )
+    .await
+    {
+        Ok(database) => SqlitePersistence::from_database(database),
         Err(e) => {
             tracing::error!("存储初始化失败：{e}");
             std::process::exit(2);
@@ -172,7 +177,7 @@ async fn main() {
     // 主密钥文件（票 B2b-T6，ADR-0015）：首启自动生成、已有文件不重生成；
     // 路径经 config 可改到独立卷。机密加密链的唯一锚点，启动失败即退出
     // （不带病运行——静默换钥 = 全部机密不可解）。
-    let master_key = match sisyphus_server::secrets::ensure_master_key(&config.master_key_path) {
+    let master_key = match sisyphus_server::security::ensure_master_key(&config.master_key_path) {
         Ok(key) => key,
         Err(e) => {
             tracing::error!(
@@ -185,7 +190,7 @@ async fn main() {
     // REST 组合根（B2a-T4）：池注入 repo，端点面见 api::router；注册开关
     // 随配置注入（票 B2b-T4）、主密钥随配置注入（票 B2b-T6）。日志存储
     // 随组合根装配（票 #73：读路径独立连接，ADR-0004）。
-    let state = match api::AppState::from_bundle(
+    let state = match api::AppState::from_persistence(
         stores,
         config.data_dir.clone(),
         config.registration_enabled,
@@ -204,7 +209,7 @@ async fn main() {
             std::process::exit(2);
         }
     };
-    let state = match state.stores.prepare_s3(config.s3.as_ref()).await {
+    let state = match state.persistence.prepare_s3(config.s3.as_ref()).await {
         Ok(s3) => {
             if let Some(client) = s3.as_ref() {
                 let view = client.public_view();
@@ -247,10 +252,9 @@ async fn main() {
     // 调度循环与 gRPC 服务同生命周期（server 进程即调度进程，单实例纪律）。
     let sessions = state.agent_sessions.clone();
     let dispatcher = Arc::new(grpc::GrpcDispatcher::new(sessions.clone()));
-    let scheduler = sched::Scheduler::new_from_persistence(
+    let scheduler = sched::Scheduler::new(
         state.engine.clone(),
         &state.persistence,
-        &state.stores,
         dispatcher,
         config.orphan_grace_minutes,
     );

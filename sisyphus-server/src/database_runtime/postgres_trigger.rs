@@ -1,12 +1,12 @@
 //! PostgreSQL cron and SCM poll trigger progression.
 
-use sisyphus_persistence::postgres::{BusinessManagement, TriggerStore};
+use sisyphus_persistence::postgres::TriggerStore;
 use std::{path::PathBuf, sync::Arc};
 
-use sisyphus_storage::{
+use sisyphus_persistence::{
+    PostgresPersistence,
     database::{StoreError, now_ms},
     execution::builds::TriggerSource,
-    postgres::PgStore,
     projects::{
         repository::{Project, ScmType},
         triggers::{TriggerKind, TriggerRow},
@@ -14,15 +14,19 @@ use sisyphus_storage::{
 };
 
 use super::{Runtime, postgres_engine::PgEngine};
-use crate::{
-    engine::TriggerDetail,
-    scm::{self, ScmBins, ScmProbe},
-    secrets::load_master_key,
-    trigger::{CronSpec, PollSpec, TRIGGER_LOOP_INTERVAL, latest_cron_fire, parse_cron_schedule},
-};
+use crate::engine::TriggerDetail;
+use crate::scm;
+use crate::scm::ScmBins;
+use crate::scm::ScmProbe;
+use crate::security::load_master_key;
+use crate::trigger::CronSpec;
+use crate::trigger::PollSpec;
+use crate::trigger::TRIGGER_LOOP_INTERVAL;
+use crate::trigger::latest_cron_fire;
+use crate::trigger::parse_cron_schedule;
 
 pub(super) struct PgTriggerEngine {
-    store: PgStore,
+    store: PostgresPersistence,
     engine: PgEngine,
     triggers: TriggerStore,
     probe: Arc<dyn ScmProbe>,
@@ -30,7 +34,7 @@ pub(super) struct PgTriggerEngine {
 
 impl PgTriggerEngine {
     pub(super) fn new(
-        store: PgStore,
+        store: PostgresPersistence,
         master_key_path: PathBuf,
         probe: Arc<dyn ScmProbe>,
         triggers: TriggerStore,
@@ -165,7 +169,7 @@ impl PgTriggerEngine {
 }
 
 struct PgScmProbe {
-    store: PgStore,
+    store: PostgresPersistence,
     master_key_path: PathBuf,
     bins: ScmBins,
 }
@@ -199,7 +203,7 @@ pub(super) async fn run(runtime: Runtime) {
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         ticker.tick().await;
-        let Some(store) = runtime.postgres.read().await.clone() else {
+        let Some(store) = runtime.persistence.read().await.clone() else {
             continue;
         };
         if crate::database_runtime::auth_store(&store)

@@ -22,3 +22,7 @@ Setup 将 PostgreSQL 配置拆成主机、端口、数据库、账号、密码�
 ## 版本范围
 
 每个发布版本验证 PostgreSQL 支持范围内的最低和最新稳定主版本。当前 CI 矩阵为 PostgreSQL 14 和 18；发布说明会记录后续版本变化。过期主版本可能继续工作，但不属于兼容性验收范围。
+
+## 原地升级与 package 边界
+
+升级仍是替换 Server 二进制后重启。storage 执行类型化连接、迁移和 SQLite 备份；persistence 提供业务迁移集合，并在 PostgreSQL 迁移前检查安装身份。旧迁移的版本、内容和校验和不变，无需转库或搬迁对象。升级前按上述步骤备份；重启后验证既有用户、Pipeline、Build、Artifact、Log Archive 和升级包引用可读，再恢复调度。package 拆分不增加部署服务或发行文件，Server 仍为单二进制，Agent 不引入数据库依赖。详见 [存储架构](storage-architecture.md)。

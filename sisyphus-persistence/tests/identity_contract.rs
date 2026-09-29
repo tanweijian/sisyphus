@@ -67,10 +67,7 @@ async fn sqlite_historical_identity_rows_survive_reopen_and_disable() {
             .await
             .unwrap()
     );
-    let pool = persistence
-        .into_legacy_bundle()
-        .sqlite_pool_compat()
-        .clone();
+    let pool = persistence.pool().clone();
     let id: i64 = sqlx::query_scalar("INSERT INTO users (username, password_hash, is_admin, disabled, created_at, updated_at) VALUES ('legacy', 'stored-phc', 0, 0, 1, 1) RETURNING id")
         .fetch_one(&pool).await.unwrap();
     sqlx::query("INSERT INTO sessions (id_hash, user_id, created_at, expires_at, remember_me) VALUES ('old-session', ?, 1, 9000, 1)")
@@ -88,8 +85,7 @@ async fn sqlite_historical_identity_rows_survive_reopen_and_disable() {
     let pool = SqlitePersistence::open(dir.path())
         .await
         .unwrap()
-        .into_legacy_bundle()
-        .sqlite_pool_compat()
+        .pool()
         .clone();
     let users = UserRepo::new(pool.clone());
     let sessions = SessionRepo::new(pool.clone());
@@ -204,10 +200,7 @@ async fn postgres_historical_identity_rows_survive_reopen_and_disable() {
             .unwrap();
     assert_eq!(audits, 1);
     seed_pool.close().await;
-    let pool = persistence
-        .into_legacy_store()
-        .pool_for_maintenance()
-        .clone();
+    let pool = persistence.pool().clone();
     let id: i64 = sqlx::query_scalar("INSERT INTO users (username, password_hash, is_admin, disabled, created_at, updated_at) VALUES ('legacy', 'stored-phc', FALSE, FALSE, 1, 1) RETURNING id")
         .fetch_one(&pool).await.unwrap();
     sqlx::query("INSERT INTO sessions (id_hash, user_id, created_at, expires_at, remember_me) VALUES ('old-session', $1, 1, 9000000000000, TRUE)")
@@ -225,8 +218,7 @@ async fn postgres_historical_identity_rows_survive_reopen_and_disable() {
     let pool = PostgresPersistence::open(&connection, &identity, true)
         .await
         .unwrap()
-        .into_legacy_store()
-        .pool_for_maintenance()
+        .pool()
         .clone();
     let auth = PostgresAuth::new(pool.clone());
     let business = PostgresIdentity::new(pool);
@@ -328,10 +320,7 @@ async fn postgres_prior_schema_upgrades_without_losing_users() {
         PostgresPersistence::open(&connection, &dir.path().join("installation.id"), false)
             .await
             .expect("forward migration");
-    let pool = persistence
-        .into_legacy_store()
-        .pool_for_maintenance()
-        .clone();
+    let pool = persistence.pool().clone();
     let user = PostgresAuth::new(pool.clone())
         .user_by_name("legacy-owner")
         .await

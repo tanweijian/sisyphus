@@ -28,6 +28,19 @@ permissions:
   packages: write    # ghcr 镜像推送
 
 jobs:
+  storage-boundaries:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify release and Agent dependency boundaries
+        run: |
+          node --test tools/rust-production-source.test.mjs
+          node tools/check-storage-boundaries.mjs
+
   # 前端产物构建：dist 不提交 git（sisyphus-web/.gitignore），发布前先
   # npm build 生成，upload artifact 供 server 各构建 job 下载注入
   # （rust-embed 编译期内嵌目录）。仅 server 需要；agent 不消费。
@@ -64,7 +77,7 @@ jobs:
   # 注：本 matrix.target 与 ci.yml 的 cross-compile-matrix 同源（6 目标原生
   # runner，此处多 ext 字段供打包）；加目标时两处同改——本文件为发布产物权威。
   build-matrix:
-    needs: frontend
+    needs: [frontend, storage-boundaries]
     strategy:
       fail-fast: false
       matrix:

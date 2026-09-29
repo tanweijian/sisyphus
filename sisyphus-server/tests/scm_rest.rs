@@ -325,7 +325,7 @@ async fn put_scm_credential_encrypts_and_audits_and_blocks_viewer() {
     .expect("查凭据");
     assert_eq!(username.as_deref(), Some("alice"));
     let blob = ciphertext.expect("有密文");
-    assert_eq!(blob[0], sisyphus_server::secrets::CIPHERTEXT_VERSION);
+    assert_eq!(blob[0], sisyphus_server::security::CIPHERTEXT_VERSION);
     assert!(
         !String::from_utf8_lossy(&blob).contains("hunter2-secret-pw"),
         "密文不含明文密码"

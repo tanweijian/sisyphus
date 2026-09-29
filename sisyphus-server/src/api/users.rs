@@ -27,7 +27,7 @@ use super::auth::{validate_new_account, validate_new_password};
 use super::error::{ApiError, ErrorBody, parse_body};
 use super::policy::RequireGlobalAdmin;
 use crate::auth::hash_password;
-use crate::store::users::User;
+use sisyphus_persistence::security::users::User;
 
 /// 用户管理视图（密码哈希永不出现；含 disabled——禁用行仍可见可管理）。
 #[derive(Debug, Serialize, ToSchema)]
@@ -137,9 +137,9 @@ pub async fn create(
     state
         .audit
         .insert(
-            crate::store::now_ms(),
+            sisyphus_persistence::database::now_ms(),
             &auth.username,
-            crate::store::audit::AuditEvent::UserCreated,
+            sisyphus_persistence::security::audit::AuditEvent::UserCreated,
             None,
             Some(&serde_json::json!({ "username": user.username }).to_string()),
         )
@@ -187,12 +187,12 @@ pub async fn patch(
     state
         .audit
         .insert(
-            crate::store::now_ms(),
+            sisyphus_persistence::database::now_ms(),
             &auth.username,
             if req.disabled {
-                crate::store::audit::AuditEvent::UserDisabled
+                sisyphus_persistence::security::audit::AuditEvent::UserDisabled
             } else {
-                crate::store::audit::AuditEvent::UserEnabled
+                sisyphus_persistence::security::audit::AuditEvent::UserEnabled
             },
             None,
             Some(&serde_json::json!({ "username": user.username }).to_string()),
@@ -237,9 +237,9 @@ pub async fn reset_password(
     state
         .audit
         .insert(
-            crate::store::now_ms(),
+            sisyphus_persistence::database::now_ms(),
             &auth.username,
-            crate::store::audit::AuditEvent::PasswordReset,
+            sisyphus_persistence::security::audit::AuditEvent::PasswordReset,
             None,
             Some(&serde_json::json!({ "username": user.username }).to_string()),
         )

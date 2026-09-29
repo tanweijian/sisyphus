@@ -1,9 +1,9 @@
 //! SQLite Agent registration, heartbeat, dispatch eligibility, and upgrade instructions.
 
-pub use sisyphus_storage::agents::registry::{
+pub use crate::agents::models::{
     AgentDiskUsage, AgentRow, AgentVersion, NewAgent, PendingUpgrade, VolumeUsage,
 };
-use sisyphus_storage::database::{StoreError, now_ms};
+use crate::database::{StoreError, now_ms};
 use sqlx::SqlitePool;
 
 fn is_unique_violation(error: &sqlx::Error) -> bool {
@@ -15,7 +15,7 @@ fn is_unique_violation(error: &sqlx::Error) -> bool {
 #[derive(Debug, Clone)]
 pub struct AgentRepo {
     pool: SqlitePool,
-    /// Server 版本（N-1 窗口判定基准；默认即 `sisyphus_proto::version::VERSION`，
+    /// Server 版本（N-1 窗口判定基准；默认取成对发行版本，
     /// 全程不变——同版本成对发布，ADR-0010）。持有在 repo 以免
     /// [`Self::match_candidates`] 等过滤面反复传参。
     server_version: AgentVersion,
@@ -23,11 +23,9 @@ pub struct AgentRepo {
 
 impl AgentRepo {
     /// Agent status and capacity values consumed by overview and metrics snapshots.
-    pub async fn snapshot_stats(
-        &self,
-    ) -> Result<sisyphus_storage::snapshot::AgentStats, StoreError> {
+    pub async fn snapshot_stats(&self) -> Result<crate::snapshot::AgentStats, StoreError> {
         let rows = self.list().await?;
-        let mut stats = sisyphus_storage::snapshot::AgentStats {
+        let mut stats = crate::snapshot::AgentStats {
             online: 0,
             total: rows.len() as u64,
             has_offline: false,
@@ -50,12 +48,7 @@ impl AgentRepo {
         Ok(stats)
     }
 
-    /// Assemble from the transitional SQLite bundle without exposing a driver pool to Server.
-    pub fn from_bundle(bundle: &crate::bundle::StoreBundle) -> Self {
-        Self::new(bundle.sqlite_pool_compat().clone())
-    }
-
-    /// 以连接池构造（Server 版本取当前发行 `sisyphus_proto::version::VERSION`；
+    /// 以连接池构造（Server 版本取当前成对发行版本；
     /// 版本是编译期常量、运行期不变，故默认即正确，无需调用侧传参）。
     pub fn new(pool: SqlitePool) -> Self {
         Self {
@@ -351,7 +344,7 @@ impl AgentRepo {
         {
             return Ok(false);
         }
-        let active = sisyphus_storage::execution::jobs::JobRepo::new(self.pool.clone())
+        let active = crate::execution::jobs::JobRepo::new(self.pool.clone())
             .active_by_agent(id)
             .await?;
         Ok(active < agent.max_concurrency as i64)

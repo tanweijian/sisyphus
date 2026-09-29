@@ -155,7 +155,7 @@ pub async fn list(
     Path((_project, pipeline)): Path<(String, String)>,
 ) -> Result<Json<Vec<TriggerResponse>>, ApiError> {
     let rows = state
-        .stores
+        .persistence
         .triggers
         .list_by_pipeline(access.project.id, &pipeline)
         .await?;
@@ -193,7 +193,7 @@ pub async fn create(
 ) -> Result<(StatusCode, Json<TriggerResponse>), ApiError> {
     let req: CreateTriggerRequest = parse_body(&body)?;
     if req.kind == TriggerKindDto::Poll
-        && access.project.scm_type == crate::store::projects::ScmType::None
+        && access.project.scm_type == sisyphus_persistence::projects::repository::ScmType::None
     {
         return Err(ApiError::validation(
             "触发器输入校验失败",
@@ -217,7 +217,7 @@ pub async fn create(
     let (kind, spec) = build_spec_for_create(&state, &req)?;
     let enabled = req.enabled.unwrap_or(true);
     let row = state
-        .stores
+        .persistence
         .triggers
         .create(TriggerInput {
             project_id: access.project.id,
@@ -294,7 +294,7 @@ pub async fn patch(
     };
     let row = load_one(&state, &access.project.id, &pipeline, kind).await?;
     if kind == TriggerKindDto::Poll
-        && access.project.scm_type == crate::store::projects::ScmType::None
+        && access.project.scm_type == sisyphus_persistence::projects::repository::ScmType::None
     {
         return Err(ApiError::validation(
             "触发器输入校验失败",
@@ -311,7 +311,7 @@ pub async fn patch(
     let new_enabled = req.enabled.unwrap_or(old_enabled);
     // update 返回是否命中行；行刚由 load_one 确认存在，此处只看错误。
     state
-        .stores
+        .persistence
         .triggers
         .update(row.id, new_spec.as_deref(), req.enabled)
         .await?;
@@ -321,7 +321,7 @@ pub async fn patch(
         state.triggers.reset_baseline(row.id).await?;
     }
     let fresh = state
-        .stores
+        .persistence
         .triggers
         .get(row.id)
         .await?
@@ -341,7 +341,7 @@ async fn load_one(
     kind: TriggerKindDto,
 ) -> Result<TriggerRow, ApiError> {
     state
-        .stores
+        .persistence
         .triggers
         .get_by_key(*project_id, pipeline, kind.to_store())
         .await?
@@ -499,7 +499,7 @@ fn to_response(row: TriggerRow) -> TriggerResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::secrets::MasterKey;
+    use crate::security::MasterKey;
 
     async fn state_with_poll_default(default: i64) -> AppState {
         let dir = tempfile::tempdir().expect("临时目录");
@@ -512,7 +512,7 @@ mod tests {
         let stores = crate::sqlite_fixture::migrated_bundle(dir.path())
             .await
             .expect("bootstrap");
-        let state = AppState::from_bundle(
+        let state = AppState::from_persistence(
             stores,
             dir.path().to_path_buf(),
             false,

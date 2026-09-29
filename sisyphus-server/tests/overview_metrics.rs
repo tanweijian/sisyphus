@@ -17,15 +17,18 @@ use std::time::Duration;
 
 use axum::http::{StatusCode, header};
 use sisyphus_model::pipeline::{Pipeline, Stage, Step};
+use sisyphus_persistence::agents::sqlite::NewAgent;
+use sisyphus_persistence::execution::builds::BuildStatus;
+use sisyphus_persistence::execution::builds::TriggerSource;
+use sisyphus_persistence::projects::repository::NewProject;
+use sisyphus_persistence::projects::repository::ProjectRepo;
+use sisyphus_persistence::projects::repository::ScmType;
 use sisyphus_proto::agent::{
     ChannelMessage, Handshake, JobAck, JobStatus as ProtoJobStatus, Version,
     agent_channel_client::AgentChannelClient, channel_message::Kind,
 };
 use sisyphus_server::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
 use sisyphus_server::engine::{StartBuildInput, TriggerDetail};
-use sisyphus_server::store::agents::NewAgent;
-use sisyphus_server::store::builds::{BuildStatus, TriggerSource};
-use sisyphus_server::store::projects::{NewProject, ProjectRepo, ScmType};
 use sisyphus_server::{api, grpc, sched};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -60,13 +63,15 @@ async fn harness() -> Harness {
     let pool = common::sqlite::migrated_pool(dir.path())
         .await
         .expect("bootstrap");
-    let master_key = sisyphus_server::secrets::ensure_master_key(
+    let master_key = sisyphus_server::security::ensure_master_key(
         &dir.path()
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = api::AppState::from_bundle(
-        sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool.clone()),
+    let state = api::AppState::from_persistence(
+        sisyphus_persistence::SqlitePersistence::from_database(
+            sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
+        ),
         dir.path().to_path_buf(),
         false,
         master_key,
@@ -80,7 +85,7 @@ async fn harness() -> Harness {
 
     let sessions = Arc::new(grpc::SessionRegistry::new());
     let dispatcher = Arc::new(grpc::GrpcDispatcher::new(sessions.clone()));
-    let scheduler = sched::Scheduler::new(state.engine.clone(), &state.stores, dispatcher, 10);
+    let scheduler = sched::Scheduler::new(state.engine.clone(), &state.persistence, dispatcher, 10);
     let scheduler_handle = scheduler.handle();
     let bus = state.bus.clone();
     let sched_task = tokio::spawn(async move {
@@ -129,7 +134,7 @@ where
 
 /// 建项目 + 存 pipeline 定义 + 建 Agent（不连接）。返回 (token 明文, agent 行 id)。
 async fn seed_project_pipeline_agent(h: &Harness) -> (String, i64) {
-    let _project = ProjectRepo::new(h.app.state.stores.sqlite_pool_compat().clone())
+    let _project = ProjectRepo::new(h.app.state.persistence.pool().clone())
         .create(NewProject {
             name: "demo".into(),
             scm_type: ScmType::Git,
@@ -447,8 +452,8 @@ async fn overview_and_metrics_report_true_state() {
     }
 
     // 构建终态 succeeded；概览终态计数 / 警示态 / 最近构建更新。
-    let builds = sisyphus_server::store::builds::BuildRepo::new(
-        h.app.state.stores.sqlite_pool_compat().clone(),
+    let builds = sisyphus_persistence::execution::builds::BuildRepo::new(
+        h.app.state.persistence.pool().clone(),
     );
     wait_until(|| async {
         builds
@@ -517,13 +522,15 @@ async fn metrics_public_when_auth_disabled() {
     let pool = common::sqlite::migrated_pool(dir.path())
         .await
         .expect("bootstrap");
-    let master_key = sisyphus_server::secrets::ensure_master_key(
+    let master_key = sisyphus_server::security::ensure_master_key(
         &dir.path()
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = api::AppState::from_bundle(
-        sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool.clone()),
+    let state = api::AppState::from_persistence(
+        sisyphus_persistence::SqlitePersistence::from_database(
+            sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
+        ),
         dir.path().to_path_buf(),
         false,
         master_key,

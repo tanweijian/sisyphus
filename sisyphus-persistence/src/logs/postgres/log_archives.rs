@@ -15,7 +15,7 @@ use crate::object_store::{
     MultipartObjectStore, ObjectClass, ObjectPhase, ObjectStore, S3Client, object_key,
 };
 
-use sisyphus_storage::database::StoreError;
+use crate::database::StoreError;
 
 /// 日志状态与最后可用信息，不暴露正文路径或签名 URL。
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema, sqlx::FromRow)]

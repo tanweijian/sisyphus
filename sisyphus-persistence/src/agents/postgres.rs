@@ -2,10 +2,9 @@
 
 use super::upgrade_packages::UpgradePackageMeta;
 use crate::logs::agent_log_buffers::LogBufferReport;
-use sisyphus_storage::{
-    agents::registry::{AgentRow, AgentVersion, NewAgent, PendingUpgrade},
+use crate::{
+    agents::models::{AgentRow, AgentVersion, NewAgent, PendingUpgrade},
     database::{StoreError, now_ms},
-    postgres::PgStore,
 };
 use sqlx::{PgPool, Row, postgres::PgRow};
 
@@ -48,14 +47,9 @@ fn unique(error: &sqlx::Error) -> bool {
 
 #[allow(missing_docs)]
 impl AgentRepo {
-    /// Assemble from the transitional PostgreSQL store without exposing the pool to Server.
-    pub fn from_store(store: &PgStore) -> Self {
-        Self::new(store.pool_for_maintenance().clone())
-    }
-
     /// Count active jobs assigned to this Agent while job SQL remains in the execution store.
     pub async fn active_jobs_by_agent(&self, id: i64) -> Result<i64, StoreError> {
-        sisyphus_storage::postgres::execution::ExecutionStore::new(self.pool.clone())
+        crate::execution::PostgresExecutionStore::new(self.pool.clone())
             .active_jobs_by_agent(id)
             .await
     }

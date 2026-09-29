@@ -11,24 +11,24 @@ use sisyphus_persistence::agents::{
     PendingUpgrade, UpgradePackageMeta,
     upgrade_packages::{NewUpgradePackage, UpgradePackageStore, validate_package_name},
 };
+use sisyphus_persistence::{object_store::LocalObjectStore, security::audit::AuditEvent};
 use sisyphus_proto::agent::{ChannelMessage, channel_message::Kind};
-use sisyphus_storage::{object_store::LocalObjectStore, security::audit::AuditEvent};
 
 use super::{Runtime, admin, context, response, write_allowed};
-use crate::{
-    api::{
-        agents::{
-            AgentResponse, UpgradeCommandRequest, UpgradeIssuedSummary, validate_upgrade_request,
-        },
-        error::{ApiError, parse_body},
-        upgrade_packages::{
-            UpgradePackageResponse, agent_download_path, filename_from_headers, name_invalid,
-            parse_package_filename, to_response,
-        },
-    },
-    auth::token_hash,
-    store::now_ms,
-};
+use crate::api::agents::AgentResponse;
+use crate::api::agents::UpgradeCommandRequest;
+use crate::api::agents::UpgradeIssuedSummary;
+use crate::api::agents::validate_upgrade_request;
+use crate::api::error::ApiError;
+use crate::api::error::parse_body;
+use crate::api::upgrade_packages::UpgradePackageResponse;
+use crate::api::upgrade_packages::agent_download_path;
+use crate::api::upgrade_packages::filename_from_headers;
+use crate::api::upgrade_packages::name_invalid;
+use crate::api::upgrade_packages::parse_package_filename;
+use crate::api::upgrade_packages::to_response;
+use crate::auth::token_hash;
+use sisyphus_persistence::database::now_ms;
 
 pub(super) fn router() -> Router<Runtime> {
     Router::new()
@@ -158,12 +158,12 @@ async fn download(
         .filter(|value| value.starts_with("sisa_"))
         .ok_or_else(ApiError::unauthorized)?;
     let store = runtime
-        .postgres
+        .persistence
         .read()
         .await
         .clone()
         .ok_or_else(ApiError::unauthorized)?;
-    let execution = sisyphus_persistence::agents::postgres::AgentRepo::from_store(&store);
+    let execution = store.agents();
     execution
         .agent_by_token(&token_hash(bearer))
         .await?
@@ -227,7 +227,9 @@ async fn upgrade_all(
             .send(
                 agent.id,
                 ChannelMessage {
-                    kind: Some(Kind::Upgrade(pending.to_upgrade_command())),
+                    kind: Some(Kind::Upgrade(crate::agent_protocol::upgrade_command(
+                        &pending,
+                    ))),
                 },
             )
             .await;
@@ -284,7 +286,9 @@ async fn upgrade_one(
         .send(
             agent.id,
             ChannelMessage {
-                kind: Some(Kind::Upgrade(pending.to_upgrade_command())),
+                kind: Some(Kind::Upgrade(crate::agent_protocol::upgrade_command(
+                    &pending,
+                ))),
             },
         )
         .await;

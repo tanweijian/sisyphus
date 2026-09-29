@@ -20,16 +20,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sisyphus_model::pipeline::{EnvVar, ExecutionEnv, Job, Pipeline, Shell, Stage, Step};
+use sisyphus_persistence::agents::sqlite::NewAgent;
+use sisyphus_persistence::execution::builds::BuildStatus;
+use sisyphus_persistence::execution::builds::TriggerSource;
+use sisyphus_persistence::execution::jobs::JobRepo;
+use sisyphus_persistence::projects::repository::NewProject;
+use sisyphus_persistence::projects::repository::ProjectRepo;
+use sisyphus_persistence::projects::repository::ScmType;
 use sisyphus_proto::agent::{
     ChannelMessage, Handshake, JobAck, JobStatus as ProtoJobStatus, Version,
     agent_channel_client::AgentChannelClient, channel_message::Kind,
 };
 use sisyphus_server::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
 use sisyphus_server::engine::{StartBuildInput, TriggerDetail};
-use sisyphus_server::store::agents::NewAgent;
-use sisyphus_server::store::builds::{BuildStatus, TriggerSource};
-use sisyphus_server::store::jobs::JobRepo;
-use sisyphus_server::store::projects::{NewProject, ProjectRepo, ScmType};
 use sisyphus_server::{api, grpc, sched};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -59,13 +62,15 @@ async fn harness() -> Harness {
     let pool = sqlite_fixture::migrated_pool(dir.path())
         .await
         .expect("bootstrap");
-    let master_key = sisyphus_server::secrets::ensure_master_key(
+    let master_key = sisyphus_server::security::ensure_master_key(
         &dir.path()
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = api::AppState::from_bundle(
-        sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool.clone()),
+    let state = api::AppState::from_persistence(
+        sisyphus_persistence::SqlitePersistence::from_database(
+            sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
+        ),
         dir.path().to_path_buf(),
         false,
         master_key,
@@ -78,7 +83,7 @@ async fn harness() -> Harness {
 
     let sessions = Arc::new(grpc::SessionRegistry::new());
     let dispatcher = Arc::new(grpc::GrpcDispatcher::new(sessions.clone()));
-    let scheduler = sched::Scheduler::new(state.engine.clone(), &state.stores, dispatcher, 10);
+    let scheduler = sched::Scheduler::new(state.engine.clone(), &state.persistence, dispatcher, 10);
     let scheduler_handle = scheduler.handle();
     let bus = state.bus.clone();
     let sched_task = tokio::spawn(async move {
@@ -325,7 +330,7 @@ async fn full_duplex_dispatch_and_terminal() {
 
     // 构建推进到 succeeded。
     let builds =
-        sisyphus_server::store::builds::BuildRepo::new(h.state.stores.sqlite_pool_compat().clone());
+        sisyphus_persistence::execution::builds::BuildRepo::new(h.state.persistence.pool().clone());
     wait_until(|| async {
         let row = builds.get(build.id).await.expect("查").expect("应存在");
         row.status == BuildStatus::Succeeded
@@ -340,7 +345,7 @@ async fn full_duplex_dispatch_and_terminal() {
     assert!(row.finished_at.is_some());
 
     // 槽位释放：两个任务终态后 Agent 无在途任务。
-    let jobs = JobRepo::new(h.state.stores.sqlite_pool_compat().clone());
+    let jobs = JobRepo::new(h.state.persistence.pool().clone());
     assert_eq!(
         jobs.active_by_agent(_agent_id).await.expect("在途"),
         0,
@@ -353,7 +358,7 @@ async fn full_duplex_dispatch_and_terminal() {
 /// seed 的带 token 版本：建条目时返回明文 token（仅此一次）。同时建一份
 /// 机密（DEPLOY_KEY）供任务引用——闭环测试验证机密解密注入随规格下发。
 async fn seed_with_token(h: &Harness) -> (String, i64) {
-    let project = ProjectRepo::new(h.state.stores.sqlite_pool_compat().clone())
+    let project = ProjectRepo::new(h.state.persistence.pool().clone())
         .create(NewProject {
             name: "demo".into(),
             scm_type: ScmType::Git,
@@ -363,7 +368,7 @@ async fn seed_with_token(h: &Harness) -> (String, i64) {
         .await
         .expect("建项目");
     // 机密：XChaCha20 加密落库（与生产写入同路径），供任务引用注入 env。
-    let blob = sisyphus_server::secrets::encrypt(&h.state.master_key, b"deploy-secret-value")
+    let blob = sisyphus_server::security::encrypt(&h.state.master_key, b"deploy-secret-value")
         .expect("加密机密");
     h.state
         .secrets

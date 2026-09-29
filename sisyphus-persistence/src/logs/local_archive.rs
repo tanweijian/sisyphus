@@ -3,11 +3,11 @@
 
 use std::{io, path::Path};
 
-use futures::{StreamExt, stream};
-use sisyphus_storage::{
+use crate::{
     database::StoreError,
     object_store::{LocalObjectStore, ObjectStore},
 };
+use futures::{StreamExt, stream};
 use tokio::io::AsyncReadExt;
 
 fn object_key<'a>(root: &Path, path: &'a Path) -> Option<&'a str> {

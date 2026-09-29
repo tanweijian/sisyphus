@@ -1,6 +1,6 @@
 //! PostgreSQL Setup, login and session repositories.
 
-use sisyphus_storage::{database::now_ms, postgres::PgError, security::users::User};
+use crate::{database::now_ms, postgres::PgError, security::users::User};
 use sqlx::{PgPool, Row};
 
 /// PostgreSQL Setup and login persistence over an infrastructure pool.

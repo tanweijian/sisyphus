@@ -24,7 +24,7 @@ use utoipa::ToSchema;
 use super::AppState;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::RequireAdmin;
-use crate::store::now_ms;
+use sisyphus_persistence::database::now_ms;
 
 /// 机密名请求体：值只写不读——value 出现在请求里，此后任何响应不再出现。
 #[derive(Debug, Deserialize, ToSchema)]
@@ -81,7 +81,7 @@ pub async fn put_secret(
     let now = now_ms();
 
     // 加密只在写入路径调用一次：明文经此即不留存于任何模块。
-    let blob = crate::secrets::encrypt(&state.master_key, req.value.as_bytes())
+    let blob = crate::security::encrypt(&state.master_key, req.value.as_bytes())
         .map_err(|e| ApiError::internal("secret encrypt", &e))?;
     state
         .secrets
@@ -95,9 +95,9 @@ pub async fn put_secret(
             now,
             &access.operator,
             if existed {
-                crate::store::audit::AuditEvent::SecretOverwritten
+                sisyphus_persistence::security::audit::AuditEvent::SecretOverwritten
             } else {
-                crate::store::audit::AuditEvent::SecretCreated
+                sisyphus_persistence::security::audit::AuditEvent::SecretCreated
             },
             Some(&access.project.name),
             Some(&serde_json::json!({ "secret": secret }).to_string()),
@@ -166,7 +166,7 @@ pub async fn delete_secret(
         .insert(
             now_ms(),
             &access.operator,
-            crate::store::audit::AuditEvent::SecretDeleted,
+            sisyphus_persistence::security::audit::AuditEvent::SecretDeleted,
             Some(&access.project.name),
             Some(&serde_json::json!({ "secret": secret }).to_string()),
         )

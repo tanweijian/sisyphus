@@ -1,34 +1,33 @@
 //! PostgreSQL build progression. A single scheduler loop calls `drive` and
 //! observes Agent status changes; persisted rows are the recovery source.
 
-use sisyphus_persistence::postgres::{BusinessManagement, ExecutionStore};
+use sisyphus_persistence::postgres::ExecutionStore;
 use std::collections::HashMap;
 
 use sisyphus_model::{
     pipeline::{Job, Pipeline, Revision, Stage},
     validate::BuildSnapshot,
 };
-use sisyphus_storage::{
+use sisyphus_persistence::{
+    PostgresPersistence,
     database::{StoreError, now_ms},
     execution::{
         builds::{BuildRow, BuildStatus, StartBuild, TriggerSource},
         jobs::{JobRow, JobStatus, NewJob},
     },
-    postgres::PgStore,
     projects::repository::Project,
 };
 
-use crate::{
-    engine::{
-        TriggerDetail,
-        spec::{self, AssembleInput, ResolvedJobSpec},
-    },
-    secrets::{MasterKey, load_master_key},
-};
+use crate::engine::TriggerDetail;
+use crate::engine::spec;
+use crate::engine::spec::AssembleInput;
+use crate::engine::spec::ResolvedJobSpec;
+use crate::security::MasterKey;
+use crate::security::load_master_key;
 
 #[derive(Clone)]
 pub(super) struct PgEngine {
-    store: PgStore,
+    store: PostgresPersistence,
     master_key_path: std::path::PathBuf,
 }
 
@@ -43,7 +42,7 @@ struct DriveContext<'a> {
 }
 
 impl PgEngine {
-    pub(super) fn new(store: PgStore, master_key_path: std::path::PathBuf) -> Self {
+    pub(super) fn new(store: PostgresPersistence, master_key_path: std::path::PathBuf) -> Self {
         Self {
             store,
             master_key_path,
@@ -51,7 +50,7 @@ impl PgEngine {
     }
 
     fn execution(&self) -> sisyphus_persistence::postgres::ExecutionStore {
-        sisyphus_persistence::PostgresPersistence::execution_from_legacy_store(&self.store)
+        self.store.execution()
     }
 
     fn master_key(&self) -> Result<MasterKey, StoreError> {

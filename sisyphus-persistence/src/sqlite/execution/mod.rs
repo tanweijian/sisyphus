@@ -1,6 +1,6 @@
 //! SQLite build and job repositories with business SQL and row mappings.
 
-use sisyphus_storage::database::{StoreError, now_ms};
+use crate::database::{StoreError, now_ms};
 
 fn is_unique_violation(error: &sqlx::Error) -> bool {
     error.as_database_error().is_some_and(|db| {

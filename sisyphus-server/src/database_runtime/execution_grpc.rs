@@ -10,6 +10,10 @@ use sisyphus_persistence::{
     },
     postgres::ExecutionStore,
 };
+use sisyphus_persistence::{
+    database::now_ms,
+    execution::jobs::{DependencyState, JobStatus},
+};
 use sisyphus_proto::{
     agent::{
         CancelBuild, ChannelMessage, Handshake, LogSubscribe, LogUnsubscribe,
@@ -17,11 +21,6 @@ use sisyphus_proto::{
         channel_message::Kind,
     },
     version,
-};
-use sisyphus_storage::{
-    agents::registry::AgentVersion,
-    database::now_ms,
-    execution::jobs::{DependencyState, JobStatus},
 };
 use tokio::sync::{RwLock, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
@@ -207,7 +206,7 @@ impl AgentChannel for PgAgentChannel {
         }
         let store = self
             .runtime
-            .postgres
+            .persistence
             .read()
             .await
             .clone()
@@ -219,9 +218,8 @@ impl AgentChannel for PgAgentChannel {
         {
             return Err(Status::unavailable("PostgreSQL Setup 尚未完成"));
         }
-        let execution =
-            sisyphus_persistence::PostgresPersistence::execution_from_legacy_store(&store);
-        let agents = AgentRepo::from_store(&store);
+        let execution = store.execution();
+        let agents = store.agents();
         let agent = agents
             .agent_by_token(&hash)
             .await
@@ -231,7 +229,7 @@ impl AgentChannel for PgAgentChannel {
             .mark_agent_online(agent.id, &labels, None, now_ms())
             .await
             .map_err(|error| Status::internal(error.to_string()))?;
-        let current = AgentVersion::from_proto(&version);
+        let current = crate::agent_protocol::agent_version(&version);
         agents
             .set_agent_version(agent.id, &current)
             .await
@@ -269,7 +267,9 @@ impl AgentChannel for PgAgentChannel {
                 .send(
                     agent.id,
                     ChannelMessage {
-                        kind: Some(Kind::Upgrade(command.to_upgrade_command())),
+                        kind: Some(Kind::Upgrade(crate::agent_protocol::upgrade_command(
+                            &command,
+                        ))),
                     },
                 )
                 .await;
@@ -282,11 +282,8 @@ impl AgentChannel for PgAgentChannel {
             let _ = self.sessions.send(agent.id, cancel_message(&job)).await;
         }
         let sessions = self.sessions.clone();
-        let logs = sisyphus_persistence::PostgresPersistence::log_chunks_from_legacy_store(&store);
-        let archives = sisyphus_persistence::PostgresPersistence::log_archives_from_legacy_store(
-            &store,
-            &self.runtime.config.data_dir,
-        );
+        let logs = store.log_chunks();
+        let archives = store.log_archives(&self.runtime.config.data_dir);
         let engine = PgEngine::new(store, self.runtime.config.master_key_path.clone());
         tokio::spawn(async move {
             session_loop(
@@ -310,7 +307,7 @@ impl AgentChannel for PgAgentChannel {
     }
 }
 
-fn cancel_message(job: &sisyphus_storage::execution::jobs::JobRow) -> ChannelMessage {
+fn cancel_message(job: &sisyphus_persistence::execution::jobs::JobRow) -> ChannelMessage {
     ChannelMessage {
         kind: Some(Kind::Cancel(CancelBuild {
             build_id: job.build_id.to_string(),
@@ -509,7 +506,7 @@ pub(super) async fn scheduler_loop(runtime: Runtime, sessions: PgSessions) {
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         ticker.tick().await;
-        let Some(store) = runtime.postgres.read().await.clone() else {
+        let Some(store) = runtime.persistence.read().await.clone() else {
             continue;
         };
         if crate::database_runtime::auth_store(&store)
@@ -519,9 +516,8 @@ pub(super) async fn scheduler_loop(runtime: Runtime, sessions: PgSessions) {
         {
             continue;
         }
-        let execution =
-            sisyphus_persistence::PostgresPersistence::execution_from_legacy_store(&store);
-        let agents = AgentRepo::from_store(&store);
+        let execution = store.execution();
+        let agents = store.agents();
         let engine = PgEngine::new(store, runtime.config.master_key_path.clone());
         let orphan_grace_ms = runtime.config.orphan_grace_minutes.saturating_mul(60_000);
         if let Err(error) =
@@ -538,7 +534,7 @@ pub(super) async fn scheduler_pass(
     engine: &PgEngine,
     sessions: &PgSessions,
     orphan_grace_ms: i64,
-) -> Result<(), sisyphus_storage::database::StoreError> {
+) -> Result<(), sisyphus_persistence::database::StoreError> {
     let at = now_ms();
     for agent in agents.online_agents().await? {
         if at - agent.last_seen_at.unwrap_or(0) >= HEARTBEAT_TIMEOUT_MS {
@@ -570,7 +566,7 @@ pub(super) async fn scheduler_pass(
             }
         }
         let required: Vec<String> = serde_json::from_str(&job.labels)
-            .map_err(sisyphus_storage::database::StoreError::DefinitionJson)?;
+            .map_err(sisyphus_persistence::database::StoreError::DefinitionJson)?;
         let candidates = agents.match_agents(job.agent_id, &required).await?;
         if candidates.is_empty() {
             execution
@@ -584,7 +580,7 @@ pub(super) async fn scheduler_pass(
             let fresh = execution.job(job.id).await?.expect("dispatched job exists");
             let spec: ResolvedJobSpec =
                 serde_json::from_str(fresh.spec_json.as_deref().expect("pending spec"))
-                    .map_err(sisyphus_storage::database::StoreError::DefinitionJson)?;
+                    .map_err(sisyphus_persistence::database::StoreError::DefinitionJson)?;
             let message = ChannelMessage {
                 kind: Some(Kind::JobSpec(Box::new(job_spec_message(&fresh, &spec)))),
             };

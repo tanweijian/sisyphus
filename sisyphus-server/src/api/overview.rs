@@ -123,11 +123,11 @@ pub async fn get(
         .list_visible(auth.is_admin, auth.user_id)
         .await?;
     let snap = state
-        .stores
+        .persistence
         .snapshot(state.agents.snapshot_stats().await?)
         .await?;
     let recent = state
-        .stores
+        .persistence
         .recent_builds(&visible, snapshot::RECENT_BUILDS_LIMIT)
         .await?;
 

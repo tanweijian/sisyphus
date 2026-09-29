@@ -1,16 +1,13 @@
-//! PostgreSQL project, Pipeline and settings business persistence.
+use crate::artifacts::deletions::{DeletionJob, DeletionScope, DeletionState};
+use crate::projects::triggers::{TriggerInput, TriggerKind, TriggerRow};
+// PostgreSQL project, Pipeline and settings business persistence.
 
 /// PostgreSQL execution repositories (builds and jobs).
 pub use crate::execution::PostgresExecutionStore as ExecutionStore;
-use crate::legacy_management::ManagementStore as LegacyManagementStore;
+pub use crate::postgres_error::PgError;
 /// PostgreSQL trigger repository backed by the same business management pool.
 pub use crate::triggers::PostgresTriggerRepo as TriggerStore;
-use sisyphus_model::{
-    pipeline::{Pipeline, Revision},
-    role::Role,
-};
-pub use sisyphus_storage::postgres::PgStore;
-use sisyphus_storage::{
+use crate::{
     database::{StoreError, now_ms},
     execution::builds::BuildStatus,
     projects::{
@@ -23,8 +20,11 @@ use sisyphus_storage::{
     },
     smtp_config::{SmtpConfigRow, SmtpTls},
 };
+use sisyphus_model::{
+    pipeline::{Pipeline, Revision},
+    role::Role,
+};
 use sqlx::{PgPool, Row};
-use std::ops::Deref;
 
 fn unique(error: &sqlx::Error) -> bool {
     error
@@ -57,22 +57,17 @@ type FavoriteWithLatest = (
     Option<i64>,
 );
 
-/// PostgreSQL business repositories, with old unrelated management methods
-/// available during the staged migration.
+/// PostgreSQL project, settings and administrative business repositories.
 #[derive(Debug, Clone)]
 pub struct ManagementStore {
     pool: PgPool,
-    legacy: LegacyManagementStore,
 }
 
 #[allow(missing_docs)]
 impl ManagementStore {
     /// Construct repositories from the infrastructure pool.
     pub fn new(pool: PgPool) -> Self {
-        Self {
-            legacy: LegacyManagementStore::new(pool.clone()),
-            pool,
-        }
+        Self { pool }
     }
 
     pub async fn list_projects(
@@ -544,24 +539,188 @@ impl ManagementStore {
     }
 }
 
-impl Deref for ManagementStore {
-    type Target = LegacyManagementStore;
-
-    fn deref(&self) -> &Self::Target {
-        &self.legacy
+#[allow(missing_docs)]
+impl ManagementStore {
+    pub async fn enqueue_project_deletion(
+        &self,
+        project: &Project,
+        _requested_by: &str,
+    ) -> Result<DeletionJob, StoreError> {
+        let now = now_ms();
+        let mut tx = self.pool.begin().await?;
+        let changed = sqlx::query("UPDATE projects SET lifecycle = 'deleting', updated_at = GREATEST(updated_at + 1, $1) WHERE id = $2 AND lifecycle = 'active'")
+            .bind(now).bind(project.id).execute(&mut *tx).await?.rows_affected();
+        if changed == 0 {
+            return Err(StoreError::Conflict(format!(
+                "项目 {} 正在删除",
+                project.name
+            )));
+        }
+        let row = sqlx::query("INSERT INTO project_deletions (project_id, project_name, state, attempts, created_at, updated_at) VALUES ($1, $2, 'queued', 0, $3, $3) RETURNING id")
+            .bind(project.id).bind(&project.name).bind(now).fetch_one(&mut *tx).await?;
+        let id: i64 = row.try_get("id")?;
+        tx.commit().await?;
+        Ok(DeletionJob {
+            id,
+            project_id: project.id,
+            project_name: project.name.clone(),
+            scope: DeletionScope::Project,
+            state: DeletionState::Queued,
+            pipeline_name: None,
+            build_number: None,
+            set_id: None,
+            attempts: 0,
+            last_error: None,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+    pub async fn list_project_deletions(&self) -> Result<Vec<DeletionJob>, StoreError> {
+        let rows = sqlx::query("SELECT id, project_id, project_name, state, attempts, last_error, created_at, updated_at FROM project_deletions ORDER BY created_at DESC, id DESC").fetch_all(&self.pool).await?;
+        rows.into_iter().map(deletion_job).collect()
+    }
+    pub async fn retry_project_deletion(&self, id: i64) -> Result<Option<DeletionJob>, StoreError> {
+        let now = now_ms();
+        sqlx::query("UPDATE project_deletions SET state = 'queued', last_error = NULL, updated_at = $1 WHERE id = $2 AND state = 'failed'").bind(now).bind(id).execute(&self.pool).await?;
+        let row = sqlx::query("SELECT id, project_id, project_name, state, attempts, last_error, created_at, updated_at FROM project_deletions WHERE id = $1").bind(id).fetch_optional(&self.pool).await?;
+        row.map(deletion_job).transpose()
+    }
+    pub async fn create_trigger(&self, input: TriggerInput) -> Result<TriggerRow, StoreError> {
+        let now = now_ms();
+        let row = sqlx::query("INSERT INTO triggers (project_id, pipeline_name, kind, spec, enabled, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $6) RETURNING id")
+            .bind(input.project_id).bind(&input.pipeline_name).bind(input.kind.as_str()).bind(&input.spec).bind(input.enabled).bind(now)
+            .fetch_one(&self.pool).await;
+        let row = match row {
+            Ok(row) => row,
+            Err(error) if unique(&error) => {
+                return Err(StoreError::Unique(format!(
+                    "触发器已存在：{}:{}",
+                    input.pipeline_name,
+                    input.kind.as_str()
+                )));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        self.get_trigger(row.try_get("id")?)
+            .await?
+            .ok_or_else(|| StoreError::NotFound("刚创建的触发器不存在".into()))
+    }
+    pub async fn update_trigger(
+        &self,
+        id: i64,
+        spec: Option<&str>,
+        enabled: Option<bool>,
+    ) -> Result<bool, StoreError> {
+        Ok(sqlx::query("UPDATE triggers SET spec = COALESCE($1, spec), enabled = COALESCE($2, enabled), updated_at = $3 WHERE id = $4")
+            .bind(spec).bind(enabled).bind(now_ms()).bind(id).execute(&self.pool).await?.rows_affected() > 0)
+    }
+    pub async fn record_trigger_baseline(
+        &self,
+        id: i64,
+        commit: &str,
+        probed_at: i64,
+    ) -> Result<bool, StoreError> {
+        Ok(sqlx::query("UPDATE triggers SET baseline_commit = $1, last_probe_at = $2, last_probe_error = NULL, updated_at = $3 WHERE id = $4")
+            .bind(commit).bind(probed_at).bind(now_ms()).bind(id).execute(&self.pool).await?.rows_affected() > 0)
+    }
+    pub async fn record_trigger_probe(
+        &self,
+        id: i64,
+        probed_at: i64,
+        error: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        Ok(sqlx::query("UPDATE triggers SET last_probe_at = $1, last_probe_error = $2, updated_at = $3 WHERE id = $4")
+            .bind(probed_at).bind(error).bind(now_ms()).bind(id).execute(&self.pool).await?.rows_affected() > 0)
+    }
+    pub async fn reset_trigger_baseline(&self, id: i64) -> Result<bool, StoreError> {
+        Ok(sqlx::query("UPDATE triggers SET baseline_commit = NULL, last_probe_at = NULL, last_probe_error = NULL, updated_at = $1 WHERE id = $2")
+            .bind(now_ms()).bind(id).execute(&self.pool).await?.rows_affected() > 0)
+    }
+    pub async fn list_pipeline_triggers(
+        &self,
+        project_id: i64,
+        pipeline_name: &str,
+    ) -> Result<Vec<TriggerRow>, StoreError> {
+        sqlx::query("SELECT id, project_id, pipeline_name, kind, spec, enabled, baseline_commit, last_probe_at, last_probe_error, created_at, updated_at FROM triggers WHERE project_id = $1 AND pipeline_name = $2 ORDER BY kind")
+            .bind(project_id).bind(pipeline_name).fetch_all(&self.pool).await?.into_iter().map(trigger).collect()
+    }
+    pub async fn list_enabled_triggers(&self) -> Result<Vec<TriggerRow>, StoreError> {
+        sqlx::query("SELECT id, project_id, pipeline_name, kind, spec, enabled, baseline_commit, last_probe_at, last_probe_error, created_at, updated_at FROM triggers WHERE enabled = TRUE ORDER BY id")
+            .fetch_all(&self.pool).await?.into_iter().map(trigger).collect()
+    }
+    pub async fn get_trigger(&self, id: i64) -> Result<Option<TriggerRow>, StoreError> {
+        sqlx::query("SELECT id, project_id, pipeline_name, kind, spec, enabled, baseline_commit, last_probe_at, last_probe_error, created_at, updated_at FROM triggers WHERE id = $1")
+            .bind(id).fetch_optional(&self.pool).await?.map(trigger).transpose()
+    }
+    pub async fn get_trigger_by_key(
+        &self,
+        project_id: i64,
+        pipeline_name: &str,
+        kind: TriggerKind,
+    ) -> Result<Option<TriggerRow>, StoreError> {
+        sqlx::query("SELECT id, project_id, pipeline_name, kind, spec, enabled, baseline_commit, last_probe_at, last_probe_error, created_at, updated_at FROM triggers WHERE project_id = $1 AND pipeline_name = $2 AND kind = $3")
+            .bind(project_id).bind(pipeline_name).bind(kind.as_str()).fetch_optional(&self.pool).await?.map(trigger).transpose()
     }
 }
 
-/// Transitional construction API for Server's PostgreSQL runtime.
-pub trait BusinessManagement {
-    /// Open project and settings repositories on the runtime's pool.
-    fn business_management(&self) -> ManagementStore;
+impl crate::PostgresPersistence {
+    /// Project and global settings repositories for this installation.
+    pub fn business_management(&self) -> ManagementStore {
+        ManagementStore::new(self.pool().clone())
+    }
 }
 
-impl BusinessManagement for PgStore {
-    fn business_management(&self) -> ManagementStore {
-        ManagementStore::new(self.pool_for_maintenance().clone())
+fn trigger(row: sqlx::postgres::PgRow) -> Result<TriggerRow, StoreError> {
+    Ok(TriggerRow {
+        id: row.try_get("id")?,
+        project_id: row.try_get("project_id")?,
+        pipeline_name: row.try_get("pipeline_name")?,
+        kind: TriggerKind::parse(&row.try_get::<String, _>("kind")?)?,
+        spec: row.try_get("spec")?,
+        enabled: row.try_get("enabled")?,
+        baseline_commit: row.try_get("baseline_commit")?,
+        last_probe_at: row.try_get("last_probe_at")?,
+        last_probe_error: row.try_get("last_probe_error")?,
+        created_at: row.try_get("created_at")?,
+        updated_at: row.try_get("updated_at")?,
+    })
+}
+
+impl ManagementStore {
+    /// Identity operations sharing the same business database.
+    pub fn identity(&self) -> crate::security::postgres_identity::PostgresIdentity {
+        crate::security::postgres_identity::PostgresIdentity::new(self.pool.clone())
     }
+}
+
+pub use crate::PostgresPersistence;
+pub use sisyphus_storage::postgres::{Connection, InstanceLock};
+fn deletion_job(row: sqlx::postgres::PgRow) -> Result<DeletionJob, StoreError> {
+    let state = match row.try_get::<String, _>("state")?.as_str() {
+        "queued" => DeletionState::Queued,
+        "running" => DeletionState::Running,
+        "failed" => DeletionState::Failed,
+        "completed" => DeletionState::Completed,
+        value => {
+            return Err(StoreError::InvalidStoredValue(format!(
+                "deletion state: {value}"
+            )));
+        }
+    };
+    Ok(DeletionJob {
+        id: row.try_get("id")?,
+        project_id: row.try_get("project_id")?,
+        project_name: row.try_get("project_name")?,
+        scope: DeletionScope::Project,
+        state,
+        pipeline_name: None,
+        build_number: None,
+        set_id: None,
+        attempts: row.try_get("attempts")?,
+        last_error: row.try_get("last_error")?,
+        created_at: row.try_get("created_at")?,
+        updated_at: row.try_get("updated_at")?,
+    })
 }
 
 #[cfg(test)]
@@ -593,7 +752,7 @@ mod tests {
         let persistence = crate::PostgresPersistence::open(&connection, &identity, false)
             .await
             .expect("migrated postgres");
-        let store = persistence.into_legacy_store();
+        let store = persistence;
         let management = store.business_management();
 
         let input = NewProject {
@@ -646,7 +805,8 @@ mod tests {
                 .revision,
             2
         );
-        let user = crate::PostgresPersistence::identity_from_legacy_store(&store)
+        let user = store
+            .identity()
             .create_user("viewer", "opaque-hash", false)
             .await
             .expect("user");
@@ -725,7 +885,7 @@ mod tests {
              VALUES ($1, 'build', 1, 'failed', 'manual', '{}', '{}', 10, 11, 11)",
         )
         .bind(project.id)
-        .execute(store.pool_for_maintenance())
+        .execute(store.pool())
         .await
         .expect("prior build");
         let favorites = management

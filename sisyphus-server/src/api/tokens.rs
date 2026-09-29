@@ -17,9 +17,9 @@ use super::AppState;
 use super::auth::AuthContext;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use crate::auth::{TokenFamily, generate_token, token_hash};
-use crate::store::StoreError;
-use crate::store::now_ms;
-use crate::store::tokens::PatRow;
+use sisyphus_persistence::database::StoreError;
+use sisyphus_persistence::database::now_ms;
+use sisyphus_persistence::security::tokens::PatRow;
 
 /// token 哈希撞唯一约束的换 token 重试次数（32 字节随机碰撞，概率上不可达）。
 const TOKEN_ATTEMPTS: usize = 3;
@@ -117,7 +117,7 @@ pub async fn create(
                     .insert(
                         now,
                         &auth.username,
-                        crate::store::audit::AuditEvent::PatCreated,
+                        sisyphus_persistence::security::audit::AuditEvent::PatCreated,
                         None,
                         Some(&serde_json::json!({ "name": row.name }).to_string()),
                     )
@@ -195,9 +195,9 @@ pub async fn revoke(
     state
         .audit
         .insert(
-            crate::store::now_ms(),
+            sisyphus_persistence::database::now_ms(),
             &auth.username,
-            crate::store::audit::AuditEvent::PatRevoked,
+            sisyphus_persistence::security::audit::AuditEvent::PatRevoked,
             None,
             Some(&serde_json::json!({ "name": pat.name }).to_string()),
         )

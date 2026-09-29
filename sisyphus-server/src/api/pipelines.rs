@@ -21,9 +21,9 @@ use super::auth::AuthContext;
 use super::builds::{BuildStatusDto, TriggerSourceDto};
 use super::error::{ApiError, ErrorBody, parse_body};
 use super::policy::{RequireAdmin, RequireViewer};
-use crate::store::pipelines::PipelineListItem;
 use sisyphus_model::pipeline::Pipeline;
 use sisyphus_persistence::execution::{BuildRow, BuildStatus};
+use sisyphus_persistence::projects::pipelines::PipelineListItem;
 
 /// PUT 请求体：Pipeline 定义（sisyphus-model JSON 形态）。
 ///

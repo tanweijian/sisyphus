@@ -77,7 +77,10 @@ fn data_dir_is_locked(path: &Path) -> bool {
         .is_ok_and(|file| file.try_lock().is_err())
 }
 
-async fn wait_for_database_lock(server: &mut Server, store: &sisyphus_storage::postgres::PgStore) {
+async fn wait_for_database_lock(
+    server: &mut Server,
+    store: &sisyphus_persistence::PostgresPersistence,
+) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         assert!(
@@ -88,7 +91,7 @@ async fn wait_for_database_lock(server: &mut Server, store: &sisyphus_storage::p
                 .is_none(),
             "PostgreSQL Server exited before acquiring the database lock"
         );
-        let mut db = store.pool_for_maintenance().acquire().await.expect("pool");
+        let mut db = store.pool().acquire().await.expect("pool");
         let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(1936287078, 1)")
             .fetch_one(&mut *db)
             .await
@@ -202,7 +205,7 @@ async fn two_postgres_server_processes_cannot_share_an_installation() {
             .await
             .expect("first admin")
     );
-    let store = persistence.into_legacy_store();
+    let store = persistence;
 
     let mut first = Server::start_postgres(first_dir.path(), &connection);
     wait_for_database_lock(&mut first, &store).await;

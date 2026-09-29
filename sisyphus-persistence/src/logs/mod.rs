@@ -8,7 +8,7 @@ mod local_archive;
 pub mod log_archives;
 pub mod postgres;
 
-use sisyphus_storage::database::StoreError;
+use crate::database::StoreError;
 
 pub use chunks::BuildLogStore;
 /// SQLite-era name kept for callers outside the REST storage boundary.

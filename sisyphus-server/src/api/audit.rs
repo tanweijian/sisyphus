@@ -17,7 +17,8 @@ use utoipa::{IntoParams, ToSchema};
 use super::AppState;
 use super::error::{ApiError, ErrorBody, ValidationIssue};
 use super::policy::RequireGlobalAdmin;
-use crate::store::audit::{AuditEvent, AuditQuery};
+use sisyphus_persistence::security::audit::AuditEvent;
+use sisyphus_persistence::security::audit::AuditQuery;
 
 /// 分页上限：单页最大条数（防拖全表；页大小由调用侧在 limit 内自选）。
 pub const AUDIT_PAGE_MAX: i64 = 200;

@@ -1,7 +1,7 @@
 //! SQLite project secret repository; ciphertext is opaque.
 
 use super::StoreError;
-pub use sisyphus_storage::projects::secrets::SecretRow;
+pub use crate::models::projects::secrets::*;
 use sqlx::{Row, SqlitePool};
 
 /// SQLite project secret repository; ciphertext is opaque.

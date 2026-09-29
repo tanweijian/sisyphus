@@ -1,6 +1,6 @@
 //! Log archive loss confirmation and its audit event share one business transaction.
 
-use sisyphus_storage::database::{StoreError, now_ms};
+use crate::database::{StoreError, now_ms};
 use sqlx::{PgPool, SqlitePool};
 
 /// Mark a terminal SQLite job's pending archive lost and append its audit event atomically.

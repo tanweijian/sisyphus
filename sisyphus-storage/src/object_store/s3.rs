@@ -225,7 +225,7 @@ impl S3Client {
     }
 
     /// 短期预签名 UploadPart URL。upload id 与 part number 进入 SigV4 查询串，
-    /// Agent 只能写该临时 multipart 会话的指定分片。
+    /// 调用方只能写该临时 multipart 会话的指定分片。
     pub fn presign_upload_part(
         &self,
         key: &str,
@@ -252,7 +252,7 @@ impl S3Client {
         self.create_multipart(key).await
     }
 
-    /// 由 Agent 回传的 ETag 清单完成临时对象 multipart 上传。
+    /// 由调用方回传的 ETag 清单完成临时对象 multipart 上传。
     pub async fn complete_multipart_upload(
         &self,
         key: &str,

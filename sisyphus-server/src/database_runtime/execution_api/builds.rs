@@ -8,9 +8,9 @@ use axum::{
 };
 use sisyphus_model::role::Permission;
 use sisyphus_persistence::postgres::ExecutionStore;
-use sisyphus_storage::{
+use sisyphus_persistence::{
+    PostgresPersistence,
     execution::builds::{BuildRow, TriggerSource},
-    postgres::PgStore,
 };
 
 use super::super::{
@@ -18,18 +18,20 @@ use super::super::{
     management_api::{context, project_access},
     postgres_engine::PgEngine,
 };
-use crate::{
-    api::{
-        builds::{
-            self as dto, BuildAcceptedResponse, BuildDetailResponse, BuildListResponse,
-            ListBuildsQuery, ProjectBuildsQuery, RerunBuildRequest, RerunModeDto,
-            TriggerBuildRequest,
-        },
-        error::{ApiError, parse_body},
-    },
-    engine::{ParameterOverride, TriggerDetail},
-    store::now_ms,
-};
+use crate::api::builds as dto;
+use crate::api::builds::BuildAcceptedResponse;
+use crate::api::builds::BuildDetailResponse;
+use crate::api::builds::BuildListResponse;
+use crate::api::builds::ListBuildsQuery;
+use crate::api::builds::ProjectBuildsQuery;
+use crate::api::builds::RerunBuildRequest;
+use crate::api::builds::RerunModeDto;
+use crate::api::builds::TriggerBuildRequest;
+use crate::api::error::ApiError;
+use crate::api::error::parse_body;
+use crate::engine::ParameterOverride;
+use crate::engine::TriggerDetail;
+use sisyphus_persistence::database::now_ms;
 
 pub(super) fn router() -> Router<Runtime> {
     Router::new()
@@ -52,7 +54,7 @@ pub(super) fn router() -> Router<Runtime> {
         )
 }
 
-fn engine(runtime: &Runtime, store: PgStore) -> PgEngine {
+fn engine(runtime: &Runtime, store: PostgresPersistence) -> PgEngine {
     PgEngine::new(store, runtime.config.master_key_path.clone())
 }
 
@@ -63,8 +65,8 @@ async fn access(
     permission: Permission,
 ) -> Result<
     (
-        sisyphus_storage::projects::repository::Project,
-        PgStore,
+        sisyphus_persistence::projects::repository::Project,
+        PostgresPersistence,
         ExecutionStore,
     ),
     ApiError,
@@ -72,12 +74,12 @@ async fn access(
     let (user, management) = context(runtime, headers).await?;
     let project = project_access(&management, &user, name, permission).await?;
     let store = runtime
-        .postgres
+        .persistence
         .read()
         .await
         .clone()
         .ok_or_else(ApiError::unauthorized)?;
-    let execution = sisyphus_persistence::PostgresPersistence::execution_from_legacy_store(&store);
+    let execution = store.execution();
     Ok((project, store, execution))
 }
 

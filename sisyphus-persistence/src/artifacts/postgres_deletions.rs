@@ -156,7 +156,7 @@ impl DeletionRepo {
         build_id: i64,
         requested_by: &str,
     ) -> Result<DeletionJob, StoreError> {
-        let _guard = sisyphus_storage::postgres::lock_object_scope(build_id).await;
+        let _guard = crate::object_lock::lock_object_scope(build_id).await;
         let mut tx = self.pool.begin().await?;
         let terminal: Option<bool> = sqlx::query_scalar(
             "SELECT status IN ('succeeded', 'failed', 'cancelled', 'timeout')
@@ -220,7 +220,7 @@ impl DeletionRepo {
         set_id: i64,
         requested_by: &str,
     ) -> Result<DeletionJob, StoreError> {
-        let _guard = sisyphus_storage::postgres::lock_object_scope(build_id).await;
+        let _guard = crate::object_lock::lock_object_scope(build_id).await;
         let mut tx = self.pool.begin().await?;
         let terminal: Option<bool> = sqlx::query_scalar(
             "SELECT status IN ('succeeded', 'failed', 'cancelled', 'timeout')
@@ -293,7 +293,7 @@ impl DeletionRepo {
                 .await?;
         let mut guards = Vec::new();
         for build_id in build_ids {
-            guards.push(sisyphus_storage::postgres::lock_object_scope(build_id).await);
+            guards.push(crate::object_lock::lock_object_scope(build_id).await);
         }
         let mut tx = self.pool.begin().await?;
         // Match start_build's lock order, and stop new starts before checking terminal builds.

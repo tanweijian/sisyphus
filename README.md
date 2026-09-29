@@ -11,6 +11,8 @@
 
 技术栈：Rust（axum：REST + SSE；tonic：gRPC 通道；sqlx + SQLite / PostgreSQL；rust-embed 内嵌前端）+ Vue 3 + Naive UI；proto 为 Agent/Server 间唯一共享契约。
 
+存储 package 边界、业务组合根与测试门槛见 [存储架构](docs/storage-architecture.md)。
+
 ## Get Started
 
 前置：Rust toolchain（vendored protoc，无需系统 protoc）；前端开发需 Node.js ≥ 24。

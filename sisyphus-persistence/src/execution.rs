@@ -1,10 +1,7 @@
 //! Build and Job business persistence.
 //!
-//! The repository types are re-exported from the transitional storage module
-//! while callers migrate to `sisyphus-persistence`.  Keeping the public types
-//! identical makes the cut-over atomic for Server and preserves the existing
-//! SQLite state-machine contract (number allocation, FIFO promotion, slot
-//! accounting, retries, cancellation and fail-fast transactions).
+//! SQLite and PostgreSQL implementations retain dialect-specific SQL and locking
+//! behind the same persisted row and state contracts.
 
 pub use crate::sqlite::execution::builds;
 pub use crate::sqlite::execution::jobs;
@@ -12,8 +9,8 @@ pub use crate::sqlite::execution::jobs;
 pub use builds::{BuildRepo, BuildRow, BuildStatus, BuildTransition, StartBuild, TriggerSource};
 pub use jobs::{DependencyState, JobRepo, JobRow, JobStatus, NewJob};
 
+use crate::database::StoreError;
 use crate::postgres_execution;
-use sisyphus_storage::database::StoreError;
 use sqlx::PgPool;
 use std::ops::Deref;
 

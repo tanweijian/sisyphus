@@ -1,8 +1,8 @@
 //! SQLite Pipeline definition and revision repository.
 
 use super::{StoreError, is_busy, is_unique_violation, now_ms};
+pub use crate::models::projects::pipelines::*;
 use sisyphus_model::pipeline::{Pipeline, Revision};
-pub use sisyphus_storage::projects::pipelines::{PipelineListItem, StoredPipeline};
 use sqlx::SqlitePool;
 
 const MAX_SAVE_ATTEMPTS: usize = 64;

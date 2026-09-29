@@ -6,8 +6,9 @@
 use std::time::Duration;
 
 use crate::api::AppState;
-use crate::store::deletions::DeletionScope;
-use crate::store::{StoreError, now_ms};
+use sisyphus_persistence::artifacts::deletions::DeletionScope;
+use sisyphus_persistence::database::StoreError;
+use sisyphus_persistence::database::now_ms;
 
 /// 执行一个到期删除任务；无任务返回 `false`。S3 失败会持久化为 failed，
 /// 本次仍返回 `Ok(true)`，避免一个外部故障终止后台循环。
@@ -67,16 +68,16 @@ pub async fn run_once(state: &AppState) -> Result<bool, StoreError> {
                     .map_err(|error| error.to_string())?;
             }
             for artifact in pending {
-                let blob = crate::storage::artifact_blob_name(
+                let blob = sisyphus_persistence::object_store::artifact_blob_name(
                     artifact.build_id,
                     artifact.job_id,
                     artifact.attempt,
                     &artifact.name,
                 );
-                let key = crate::storage::object_key(
+                let key = sisyphus_persistence::object_store::object_key(
                     s3.prefix(),
-                    crate::storage::ObjectClass::Artifacts,
-                    crate::storage::ObjectPhase::Temporary,
+                    sisyphus_persistence::object_store::ObjectClass::Artifacts,
+                    sisyphus_persistence::object_store::ObjectPhase::Temporary,
                     &blob,
                 );
                 s3.delete_object(&key)

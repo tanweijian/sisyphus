@@ -1,8 +1,8 @@
 //! Upgrade package names, targets and metadata owned by persistence.
 
 use super::AgentVersion;
+use crate::database::StoreError;
 use serde::{Deserialize, Serialize};
-use sisyphus_storage::database::StoreError;
 
 /// 包名长度上限（`sisyphus-agent-<ver>-<os>-<arch>.tar.gz|.zip` 宽松界）。
 pub const PACKAGE_NAME_MAX: usize = 256;

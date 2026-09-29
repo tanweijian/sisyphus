@@ -4,7 +4,7 @@ use super::AgentVersion;
 pub use super::upgrade_package_models::{
     PACKAGE_NAME_MAX, TargetArch, TargetOs, UpgradePackageMeta, validate_package_name,
 };
-use sisyphus_storage::database::{StoreError, now_ms};
+use crate::database::{StoreError, now_ms};
 use sisyphus_storage::object_store::{LocalObjectStore, ObjectError, ObjectStore, ObjectStream};
 use sqlx::SqlitePool;
 
@@ -149,11 +149,6 @@ pub struct UpgradePackageRepo {
 }
 
 impl UpgradePackageRepo {
-    /// Assemble from the transitional SQLite bundle without exposing a driver pool to Server.
-    pub fn from_bundle(bundle: &crate::bundle::StoreBundle) -> Self {
-        Self::new(bundle.sqlite_pool_compat().clone())
-    }
-
     /// 从既有池装配（表已由迁移建好）。
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }

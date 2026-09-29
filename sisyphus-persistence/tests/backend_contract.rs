@@ -11,9 +11,9 @@ use sisyphus_model::{
 };
 use sisyphus_persistence::{PostgresPersistence, SqlitePersistence};
 
-use sisyphus_storage::{
+use sisyphus_persistence::{
     execution::builds::{BuildStatus, StartBuild, TriggerSource},
-    postgres::{Connection, PgStore},
+    postgres::Connection,
     projects::repository::{NewProject, ScmType},
 };
 
@@ -85,11 +85,11 @@ fn start_input(project_id: i64, snapshot: BuildSnapshot) -> StartBuild {
 }
 
 struct SqliteBackend {
-    stores: StoreBundle,
+    stores: SqlitePersistence,
 }
 
 impl BusinessBackend for SqliteBackend {
-    type Error = sisyphus_storage::database::StoreError;
+    type Error = sisyphus_persistence::database::StoreError;
 
     async fn create_project_and_pipeline(&self, pipeline: &Pipeline) -> Result<i64, Self::Error> {
         let project = self.stores.projects.create(project_input()).await?;
@@ -110,7 +110,7 @@ impl BusinessBackend for SqliteBackend {
 
     async fn foreign_key_rejects_orphan_pipeline(&self) -> bool {
         sqlx::query("INSERT INTO pipelines (project_id, name, definition, revision, operator, created_at, updated_at) VALUES (-1, 'orphan', '{}', 1, 'owner', 0, 0)")
-            .execute(self.stores.sqlite_pool_compat())
+            .execute(self.stores.pool())
             .await
             .is_err()
     }
@@ -151,7 +151,7 @@ impl BusinessBackend for SqliteBackend {
 }
 
 struct PostgresBackend {
-    store: PgStore,
+    store: PostgresPersistence,
 }
 
 impl BusinessBackend for PostgresBackend {
@@ -180,7 +180,7 @@ impl BusinessBackend for PostgresBackend {
 
     async fn foreign_key_rejects_orphan_pipeline(&self) -> bool {
         sqlx::query("INSERT INTO pipelines (project_id, name, definition, revision, operator, created_at, updated_at) VALUES (-1, 'orphan', '{}', 1, 'owner', 0, 0)")
-            .execute(self.store.pool_for_maintenance())
+            .execute(self.store.pool())
             .await
             .is_err()
     }
@@ -226,7 +226,7 @@ impl BusinessBackend for PostgresBackend {
 }
 
 fn pg_store_error(
-    error: sisyphus_storage::database::StoreError,
+    error: sisyphus_persistence::database::StoreError,
 ) -> sisyphus_storage::postgres::PgError {
     sisyphus_storage::postgres::PgError::Query(error.to_string())
 }
@@ -307,15 +307,11 @@ async fn run_business_contract<B: BusinessBackend>(backend: &B) -> i64 {
 #[tokio::test]
 async fn sqlite_backend_business_contract() {
     let dir = test_data_dir();
-    let stores = SqlitePersistence::open(dir.path())
-        .await
-        .expect("sqlite")
-        .into_legacy_bundle();
+    let stores = SqlitePersistence::open(dir.path()).await.expect("sqlite");
     let project_id = run_business_contract(&SqliteBackend { stores }).await;
     let reopened = SqlitePersistence::open(dir.path())
         .await
-        .expect("reopen sqlite")
-        .into_legacy_bundle();
+        .expect("reopen sqlite");
     assert_eq!(
         reopened
             .builds
@@ -342,13 +338,11 @@ async fn postgres_backend_business_contract() {
     std::fs::write(&identity, "contract-installation").expect("local identity");
     let store = PostgresPersistence::open(&connection, &identity, false)
         .await
-        .expect("postgres")
-        .into_legacy_store();
+        .expect("postgres");
     let project_id = run_business_contract(&PostgresBackend { store }).await;
     let reopened = PostgresPersistence::open(&connection, &identity, false)
         .await
-        .expect("reopen postgres")
-        .into_legacy_store();
+        .expect("reopen postgres");
     assert_eq!(
         reopened
             .execution()
@@ -360,5 +354,3 @@ async fn postgres_backend_business_contract() {
         2
     );
 }
-
-use sisyphus_persistence::{bundle::StoreBundle, postgres_objects::PostgresObjects};

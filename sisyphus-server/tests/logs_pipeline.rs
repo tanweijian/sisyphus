@@ -16,6 +16,19 @@ use common::{DEFAULT_PEER, custom_req};
 use futures::StreamExt;
 use sisyphus_model::pipeline::{Job, Pipeline, Revision, Stage};
 use sisyphus_model::validate::BuildSnapshot;
+use sisyphus_persistence::agents::sqlite::NewAgent;
+use sisyphus_persistence::execution::builds::BuildRepo;
+use sisyphus_persistence::execution::builds::BuildRow;
+use sisyphus_persistence::execution::builds::StartBuild;
+use sisyphus_persistence::execution::builds::TriggerSource;
+use sisyphus_persistence::execution::jobs::JobRepo;
+use sisyphus_persistence::execution::jobs::JobStatus;
+use sisyphus_persistence::execution::jobs::NewJob;
+use sisyphus_persistence::logs::LogLocation;
+use sisyphus_persistence::logs::LogStore;
+use sisyphus_persistence::projects::repository::NewProject;
+use sisyphus_persistence::projects::repository::ProjectRepo;
+use sisyphus_persistence::projects::repository::ScmType;
 use sisyphus_proto::agent::log_event::Kind as EventKind;
 use sisyphus_proto::agent::{
     ChannelMessage, Handshake, LogBatch, LogEvent, OutputChunk, StepEvent, Stream, Version,
@@ -23,11 +36,6 @@ use sisyphus_proto::agent::{
 };
 use sisyphus_server::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
 use sisyphus_server::events::Event;
-use sisyphus_server::store::agents::NewAgent;
-use sisyphus_server::store::builds::{BuildRepo, BuildRow, StartBuild, TriggerSource};
-use sisyphus_server::store::jobs::{JobRepo, JobStatus, NewJob};
-use sisyphus_server::store::projects::{NewProject, ProjectRepo, ScmType};
-use sisyphus_server::store::{LogLocation, LogStore};
 use sisyphus_server::{api, grpc, sched};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -60,13 +68,15 @@ async fn harness() -> Harness {
     let pool = common::sqlite::migrated_pool(dir.path())
         .await
         .expect("bootstrap");
-    let master_key = sisyphus_server::secrets::ensure_master_key(
+    let master_key = sisyphus_server::security::ensure_master_key(
         &dir.path()
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = api::AppState::from_bundle(
-        sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool.clone()),
+    let state = api::AppState::from_persistence(
+        sisyphus_persistence::SqlitePersistence::from_database(
+            sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
+        ),
         dir.path().to_path_buf(),
         false,
         master_key,
@@ -364,7 +374,11 @@ async fn stored_events(h: &Harness) -> usize {
         .await
         .expect("读日志")
         .iter()
-        .map(|c| sisyphus_server::logs::decode_chunk(c).expect("解码").len())
+        .map(|c| {
+            sisyphus_persistence::logs::decode_chunk(c)
+                .expect("解码")
+                .len()
+        })
         .sum()
 }
 
@@ -491,7 +505,7 @@ async fn log_pipeline_full_chain() {
     );
 
     // 终态关流：任务迁移 succeeded + 广播 JobStatus（sched 同形路径）。
-    JobRepo::new(h.state.stores.sqlite_pool_compat().clone())
+    JobRepo::new(h.state.persistence.pool().clone())
         .transition(
             h.job_id,
             JobStatus::Succeeded,

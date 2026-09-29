@@ -42,9 +42,14 @@ use super::builds::load_build;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::{RequireAdmin, RequireViewer};
 use crate::auth::{TokenFamily, token_family, token_hash};
-use crate::storage::ObjectStore;
-use crate::store::artifacts::{ArtifactSetEntry, ArtifactSetRow};
-use crate::store::{ArtifactBackend, ArtifactMeta, ArtifactMetaRepo, ArtifactState, ArtifactStore};
+use sisyphus_persistence::artifacts::ArtifactBackend;
+use sisyphus_persistence::artifacts::ArtifactMeta;
+use sisyphus_persistence::artifacts::ArtifactMetaRepo;
+use sisyphus_persistence::artifacts::ArtifactState;
+use sisyphus_persistence::artifacts::ArtifactStore;
+use sisyphus_persistence::artifacts::repository::ArtifactSetEntry;
+use sisyphus_persistence::artifacts::repository::ArtifactSetRow;
+use sisyphus_persistence::object_store::ObjectStore;
 
 /// Agent 面认证通过的上下文（中间件注入请求扩展）。
 #[derive(Debug, Clone)]
@@ -193,7 +198,7 @@ pub struct ArtifactSetInput {
     /// 目录相对路径。
     pub path: String,
     /// file 或 directory。
-    pub kind: crate::store::artifacts::ArtifactEntryKind,
+    pub kind: sisyphus_persistence::artifacts::repository::ArtifactEntryKind,
     /// 文件大小；目录为零。
     pub size: u64,
     /// 文件 SHA-256；目录为空。
@@ -288,7 +293,7 @@ fn validate_set_entries(
                 }],
             ));
         }
-        if entry.kind == crate::store::artifacts::ArtifactEntryKind::File {
+        if entry.kind == sisyphus_persistence::artifacts::repository::ArtifactEntryKind::File {
             files += 1;
             total = total.saturating_add(entry.size);
             if entry.size > state.artifact_transfer_limits.single_file_limit
@@ -304,7 +309,8 @@ fn validate_set_entries(
                     }],
                 ));
             }
-        } else if entry.kind != crate::store::artifacts::ArtifactEntryKind::Directory
+        } else if entry.kind
+            != sisyphus_persistence::artifacts::repository::ArtifactEntryKind::Directory
             || entry.size != 0
             || !entry.sha256.is_empty()
             || entry.executable
@@ -331,7 +337,7 @@ fn validate_set_entries(
         let mut parent = entry.path.as_str();
         while let Some((prefix, _)) = parent.rsplit_once('/') {
             if entries.iter().any(|other| {
-                other.kind == crate::store::artifacts::ArtifactEntryKind::File
+                other.kind == sisyphus_persistence::artifacts::repository::ArtifactEntryKind::File
                     && other.path.to_lowercase() == prefix.to_lowercase()
             }) {
                 return Err(ApiError::validation(
@@ -422,7 +428,7 @@ pub async fn agent_publish_set(
         .await?
         .filter(|s| s.job_id == job.id && s.attempt == job.attempt)
         .ok_or_else(|| ApiError::resource_not_found("产物集不存在"))?;
-    if set.state == crate::store::artifacts::ArtifactSetState::Ready {
+    if set.state == sisyphus_persistence::artifacts::repository::ArtifactSetState::Ready {
         return Ok(StatusCode::OK);
     }
     state
@@ -460,7 +466,7 @@ pub async fn list_sets(
     path = "/api/v1/projects/{name}/pipelines/{pipeline}/builds/{number}/artifact-sets/{set_id}",
     tag = "artifacts",
     responses(
-        (status = 202, description = "已进入异步删除", body = crate::store::deletions::DeletionJob),
+        (status = 202, description = "已进入异步删除", body = sisyphus_persistence::artifacts::deletions::DeletionJob),
         (status = 403, description = "需项目 admin 档", body = ErrorBody),
         (status = 404, description = "构建或产物集不存在", body = ErrorBody),
         (status = 409, description = "排队/运行中的构建不可清理", body = ErrorBody),
@@ -470,7 +476,13 @@ pub async fn delete_set(
     State(state): State<AppState>,
     RequireAdmin(access): RequireAdmin,
     Path((_project, pipeline, number, set_id)): Path<(String, String, i64, i64)>,
-) -> Result<(StatusCode, Json<crate::store::deletions::DeletionJob>), ApiError> {
+) -> Result<
+    (
+        StatusCode,
+        Json<sisyphus_persistence::artifacts::deletions::DeletionJob>,
+    ),
+    ApiError,
+> {
     let build = load_build(&state, &access.project.id, &pipeline, number).await?;
     if !build.status.is_terminal() {
         return Err(ApiError::conflict(format!(
@@ -478,12 +490,14 @@ pub async fn delete_set(
         )));
     }
     let job = state
-        .stores
+        .persistence
         .deletions
         .enqueue_set(access.project.id, build.id, set_id, &access.operator)
         .await
         .map_err(|error| match error {
-            crate::store::StoreError::NotFound(_) => ApiError::resource_not_found("产物集不存在"),
+            sisyphus_persistence::database::StoreError::NotFound(_) => {
+                ApiError::resource_not_found("产物集不存在")
+            }
             other => ApiError::internal("产物集删除入队", &other),
         })?;
     Ok((StatusCode::ACCEPTED, Json(job)))
@@ -516,7 +530,8 @@ pub async fn download_set_file(
         .set(set_id)
         .await?
         .filter(|s| {
-            s.build_id == build.id && s.state == crate::store::artifacts::ArtifactSetState::Ready
+            s.build_id == build.id
+                && s.state == sisyphus_persistence::artifacts::repository::ArtifactSetState::Ready
         })
         .ok_or_else(|| ApiError::resource_not_found("产物集不存在"))?;
     let entry = state
@@ -525,7 +540,8 @@ pub async fn download_set_file(
         .await?
         .into_iter()
         .find(|e| {
-            e.path == query.path && e.kind == crate::store::artifacts::ArtifactEntryKind::File
+            e.path == query.path
+                && e.kind == sisyphus_persistence::artifacts::repository::ArtifactEntryKind::File
         })
         .ok_or_else(|| ApiError::resource_not_found("产物文件不存在"))?;
     let name = entry
@@ -725,7 +741,7 @@ pub async fn agent_upload(
     validate_name(&name)?;
     let job = load_own_job(&state, &agent, job_id).await?;
     // Keep local upload bytes and SQLite cleanup's metadata snapshot serialized.
-    let _guard = sisyphus_storage::postgres::lock_object_scope(job.build_id).await;
+    let _guard = state.persistence.lock_artifact_upload(job.build_id).await;
 
     let expected = if name.starts_with(".set-") {
         ensure_declared_upload(&state, &job, &name).await?;
@@ -1158,13 +1174,13 @@ async fn load_own_job(
     job_id: i64,
 ) -> Result<sisyphus_persistence::execution::JobRow, ApiError> {
     let job = state
-        .stores
+        .persistence
         .jobs
         .get(job_id)
         .await?
         .filter(|j| j.agent_id == Some(agent.agent_id))
         .ok_or_else(|| ApiError::resource_not_found(format!("任务 {job_id} 不存在")))?;
-    let project_active = state.stores.build_project_active(job.build_id).await?;
+    let project_active = state.persistence.build_project_active(job.build_id).await?;
     if !project_active {
         return Err(ApiError::resource_not_found(format!(
             "任务 {job_id} 不存在"
@@ -1194,7 +1210,7 @@ async fn ensure_declared_upload(
         return Ok(());
     }
     let build = state
-        .stores
+        .persistence
         .builds
         .get(job.build_id)
         .await?
@@ -1268,7 +1284,7 @@ async fn ensure_declared_download(
         return Ok(());
     }
     let build = state
-        .stores
+        .persistence
         .builds
         .get(job.build_id)
         .await?
@@ -1337,10 +1353,12 @@ async fn set_response(
                     Some(s3) => match ObjectStore::head(s3.as_ref(), &meta.path).await {
                         Ok(info) if info.size == meta.size => ArtifactStateDto::Ready,
                         Ok(_) => ArtifactStateDto::Missing,
-                        Err(crate::storage::ObjectError::MissingBucket(_)) => {
+                        Err(sisyphus_persistence::object_store::ObjectError::MissingBucket(_)) => {
                             ArtifactStateDto::Missing
                         }
-                        Err(crate::storage::ObjectError::NotFound(_)) => ArtifactStateDto::Missing,
+                        Err(sisyphus_persistence::object_store::ObjectError::NotFound(_)) => {
+                            ArtifactStateDto::Missing
+                        }
                         Err(_) => ArtifactStateDto::Unavailable,
                     },
                 },
@@ -1391,11 +1409,11 @@ pub async fn agent_set_file(
         .await?
         .filter(|s| {
             s.build_id == job.build_id
-                && s.state == crate::store::artifacts::ArtifactSetState::Ready
+                && s.state == sisyphus_persistence::artifacts::repository::ArtifactSetState::Ready
         })
         .ok_or_else(|| ApiError::resource_not_found("产物集不存在"))?;
     let source = state
-        .stores
+        .persistence
         .jobs
         .get(set.job_id)
         .await?
@@ -1407,7 +1425,8 @@ pub async fn agent_set_file(
         .await?
         .into_iter()
         .find(|e| {
-            e.path == query.path && e.kind == crate::store::artifacts::ArtifactEntryKind::File
+            e.path == query.path
+                && e.kind == sisyphus_persistence::artifacts::repository::ArtifactEntryKind::File
         })
         .ok_or_else(|| ApiError::resource_not_found("清单文件不存在"))?;
     let meta = state
@@ -1527,7 +1546,7 @@ fn dto_state(state: &AppState, meta: &ArtifactMeta) -> ArtifactStateDto {
 
 /// 产物名校验（与 store 层同规则）：非法 422（不静默放宽）。
 fn validate_name(name: &str) -> Result<(), ApiError> {
-    crate::store::validate_artifact_name(name).map_err(|e| {
+    sisyphus_persistence::artifacts::validate_artifact_name(name).map_err(|e| {
         ApiError::validation(
             "产物名非法",
             vec![ValidationIssue {

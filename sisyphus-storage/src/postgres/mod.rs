@@ -1,4 +1,4 @@
-//! PostgreSQL adapter for installation, authentication and audit persistence.
+//! PostgreSQL connection, privilege probe and session lock infrastructure.
 
 use std::time::Duration;
 
@@ -8,29 +8,6 @@ use sqlx::{
 };
 
 use crate::database::now_ms;
-
-pub mod execution;
-
-/// Acquire object-operation locks before pool connections, so waiting uploads cannot
-/// exhaust the pool needed by an active publisher. The runtime supports one Server.
-pub async fn lock_object_scope(scope: i64) -> tokio::sync::OwnedMutexGuard<()> {
-    type Locks = std::collections::HashMap<i64, std::sync::Weak<tokio::sync::Mutex<()>>>;
-    static LOCKS: std::sync::LazyLock<std::sync::Mutex<Locks>> =
-        std::sync::LazyLock::new(|| std::sync::Mutex::new(Locks::new()));
-    let lock = {
-        let mut locks = LOCKS.lock().unwrap_or_else(|poison| poison.into_inner());
-        locks.retain(|_, value| value.strong_count() > 0);
-        match locks.get(&scope).and_then(std::sync::Weak::upgrade) {
-            Some(lock) => lock,
-            None => {
-                let lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
-                locks.insert(scope, std::sync::Arc::downgrade(&lock));
-                lock
-            }
-        }
-    };
-    lock.lock_owned().await
-}
 
 /// PostgreSQL connection fields. The adapter never renders credentials.
 #[derive(Clone)]
@@ -74,10 +51,6 @@ pub enum PgError {
     Privilege(String),
     /// Forward migration failed.
     Migration(String),
-    /// Local and database installation identities disagree.
-    Identity(String),
-    /// Local identity file could not be read or written.
-    Io(std::io::Error),
     /// An authentication query failed.
     Query(String),
 }
@@ -88,31 +61,12 @@ impl std::fmt::Display for PgError {
             Self::Connect(e) => write!(f, "PostgreSQL 连接失败：{e}"),
             Self::Privilege(e) => write!(f, "PostgreSQL schema 权限不足：{e}"),
             Self::Migration(e) => write!(f, "PostgreSQL 迁移失败：{e}"),
-            Self::Identity(e) => write!(f, "安装身份不匹配：{e}"),
-            Self::Io(e) => write!(f, "安装身份文件 IO 失败：{e}"),
             Self::Query(e) => write!(f, "PostgreSQL 查询失败：{e}"),
         }
     }
 }
 
 impl std::error::Error for PgError {}
-
-/// PostgreSQL authentication and Setup repository.
-#[derive(Clone, Debug)]
-pub struct PgStore {
-    pool: PgPool,
-}
-
-impl PgStore {
-    /// Internal maintenance queries share the installation's pool.
-    pub fn pool_for_maintenance(&self) -> &PgPool {
-        &self.pool
-    }
-    /// Agent registration, builds, jobs and upgrade metadata for this installation.
-    pub fn execution(&self) -> execution::ExecutionStore {
-        execution::ExecutionStore::new(self.pool.clone())
-    }
-}
 
 /// Holds the database advisory lock for the lifetime of one Server process.
 pub struct InstanceLock(PgConnection);
@@ -164,26 +118,30 @@ pub(crate) async fn ensure_application_account(pool: &PgPool) -> Result<(), PgEr
     Ok(())
 }
 
-impl PgStore {
+impl crate::database::PostgresDatabase {
     /// Refuse a second Server attached to the same PostgreSQL database.
-    pub async fn acquire_instance_lock(&self) -> Result<InstanceLock, PgError> {
+    pub async fn try_advisory_lock(
+        &self,
+        namespace: i32,
+        key: i32,
+    ) -> Result<Option<InstanceLock>, PgError> {
         let mut connection = self
-            .pool
+            .pool()
             .acquire()
             .await
             .map_err(|e| PgError::Connect(e.to_string()))?;
-        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(1936287078, 1)")
+        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1, $2)")
+            .bind(namespace)
+            .bind(key)
             .fetch_one(&mut *connection)
             .await
             .map_err(|e| PgError::Query(e.to_string()))?;
         if !acquired {
-            return Err(PgError::Identity(
-                "另一个 Server 已占用该 PostgreSQL 数据库".into(),
-            ));
+            return Ok(None);
         }
         // A pooled connection could be reused and inadvertently keep the lock alive.
         // Detach it from the pool so dropping InstanceLock closes the session.
-        Ok(InstanceLock(connection.detach()))
+        Ok(Some(InstanceLock(connection.detach())))
     }
     /// Verify connection, TLS and CREATE privilege without retaining probe data.
     pub async fn probe(connection: &Connection) -> Result<(), PgError> {
@@ -196,7 +154,7 @@ impl PgStore {
         // The identifier is generated only from process id and timestamp digits.
         // All DDL is rolled back, including the index.
         let table = format!(
-            "public.sisyphus_setup_probe_{}_{}",
+            "public.sisyphus_infrastructure_probe_{}_{}",
             std::process::id(),
             now_ms()
         );
@@ -215,10 +173,5 @@ impl PgStore {
             .map_err(|e| PgError::Privilege(e.to_string()))?;
         pool.close().await;
         Ok(())
-    }
-
-    /// Compose the infrastructure pool into legacy non-identity repositories.
-    pub fn from_pool(pool: PgPool) -> Self {
-        Self { pool }
     }
 }

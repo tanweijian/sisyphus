@@ -21,13 +21,14 @@ use chrono::{DateTime, Utc};
 use cron::Schedule;
 use serde::{Deserialize, Serialize};
 use sisyphus_persistence::SqlitePersistence;
-use sisyphus_persistence::bundle::StoreBundle;
 
 use crate::engine::{Engine, StartBuildInput, TriggerDetail};
 use crate::scm::ScmProbe;
-use crate::store::projects::{ProjectRepo, ScmType};
-use crate::store::{StoreError, now_ms};
+use sisyphus_persistence::database::StoreError;
+use sisyphus_persistence::database::now_ms;
 use sisyphus_persistence::execution::TriggerSource;
+use sisyphus_persistence::projects::repository::ProjectRepo;
+use sisyphus_persistence::projects::repository::ScmType;
 use sisyphus_persistence::triggers::{TriggerKind, TriggerRepo, TriggerRow};
 
 /// cron 命中点回看上限（`(last, now]` 区间最多迭代多少个命中点）。防
@@ -201,15 +202,9 @@ impl TriggerEngine {
         Self {
             engine,
             triggers: persistence.triggers(),
-            projects: ProjectRepo::new(persistence.sqlite_pool_compat().clone()),
+            projects: persistence.projects(),
             probe,
         }
-    }
-
-    /// 装配：engine（编排推进）+ 同后端仓储 + 探测端口。
-    pub fn from_bundle(engine: Engine, stores: &StoreBundle, probe: Arc<dyn ScmProbe>) -> Self {
-        let persistence = SqlitePersistence::from_legacy_bundle(stores.clone());
-        Self::from_persistence(engine, &persistence, probe)
     }
 
     /// 单次扫描：处理全部启用触发器。`now` 注入（测试假时钟；生产
@@ -393,11 +388,13 @@ mod tests {
     use super::*;
     use crate::events::EventBus;
     use crate::scm::FakeProbe;
-    use crate::secrets::MasterKey;
-    use crate::store::pipelines::PipelineRepo;
-    use crate::store::projects::{NewProject, ProjectRepo, ScmType};
+    use crate::security::MasterKey;
     use sisyphus_model::pipeline::Pipeline;
     use sisyphus_persistence::execution::{BuildRepo, TriggerSource};
+    use sisyphus_persistence::projects::pipelines::PipelineRepo;
+    use sisyphus_persistence::projects::repository::NewProject;
+    use sisyphus_persistence::projects::repository::ProjectRepo;
+    use sisyphus_persistence::projects::repository::ScmType;
     use sisyphus_persistence::triggers::{TriggerInput, TriggerKind};
     use sqlx::SqlitePool;
     use std::sync::Arc;
@@ -415,9 +412,11 @@ mod tests {
         let pool = crate::sqlite_fixture::migrated_pool(dir.path())
             .await
             .expect("bootstrap");
-        let stores = StoreBundle::from_sqlite_pool(pool.clone());
-        let engine = Engine::from_bundle(&stores, MasterKey::generate(), EventBus::new());
-        let trigger = TriggerEngine::from_bundle(
+        let stores = sisyphus_persistence::SqlitePersistence::from_database(
+            sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
+        );
+        let engine = Engine::from_persistence(&stores, MasterKey::generate(), EventBus::new());
+        let trigger = TriggerEngine::from_persistence(
             engine,
             &stores,
             Arc::new(FakeProbe::new()) as Arc<dyn ScmProbe>,
@@ -625,11 +624,13 @@ mod tests {
             .await
             .expect("bootstrap");
         save_project_and_pipeline(&pool, scm, branch).await;
-        let stores = StoreBundle::from_sqlite_pool(pool.clone());
-        let engine = Engine::from_bundle(&stores, MasterKey::generate(), EventBus::new());
+        let stores = sisyphus_persistence::SqlitePersistence::from_database(
+            sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
+        );
+        let engine = Engine::from_persistence(&stores, MasterKey::generate(), EventBus::new());
         let probe = Arc::new(FakeProbe::new());
         let trigger =
-            TriggerEngine::from_bundle(engine, &stores, probe.clone() as Arc<dyn ScmProbe>);
+            TriggerEngine::from_persistence(engine, &stores, probe.clone() as Arc<dyn ScmProbe>);
         let poll = TriggerRepo::new(pool.clone())
             .create(TriggerInput {
                 project_id: 1,
@@ -933,7 +934,7 @@ mod tests {
     // 不禁用（AC2）。git 不可用时跳过（CI 自带 git）。
 
     use crate::scm::{ScmBins, SystemScmProbe};
-    use crate::store::scm_credentials::ScmCredentialRepo;
+    use sisyphus_persistence::projects::scm_credentials::ScmCredentialRepo;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::Command as StdCommand;
@@ -1057,14 +1058,16 @@ mod tests {
             .await
             .expect("保存定义");
         let master_key = MasterKey::generate();
-        let stores = StoreBundle::from_sqlite_pool(pool.clone());
-        let engine = Engine::from_bundle(&stores, master_key, EventBus::new());
+        let stores = sisyphus_persistence::SqlitePersistence::from_database(
+            sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
+        );
+        let engine = Engine::from_persistence(&stores, master_key, EventBus::new());
         let probe = Arc::new(SystemScmProbe::new(
             ScmCredentialRepo::new(pool.clone()),
             master_key,
             ScmBins::default(),
         )) as Arc<dyn ScmProbe>;
-        let trigger = TriggerEngine::from_bundle(engine, &stores, probe);
+        let trigger = TriggerEngine::from_persistence(engine, &stores, probe);
         let poll = TriggerRepo::new(pool.clone())
             .create(TriggerInput {
                 project_id: 1,

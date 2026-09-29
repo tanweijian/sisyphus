@@ -44,10 +44,13 @@ use super::policy::RequireGlobalAdmin;
 use super::upgrade_packages::agent_download_path;
 use crate::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
 use crate::grpc::{AwaitError, AwaitKind};
-use crate::store::StoreError;
-use crate::store::agents::{AgentRow, NewAgent, PendingUpgrade, VolumeUsage};
-use crate::store::audit::AuditEvent;
-use crate::store::now_ms;
+use sisyphus_persistence::agents::sqlite::AgentRow;
+use sisyphus_persistence::agents::sqlite::NewAgent;
+use sisyphus_persistence::agents::sqlite::PendingUpgrade;
+use sisyphus_persistence::agents::sqlite::VolumeUsage;
+use sisyphus_persistence::database::StoreError;
+use sisyphus_persistence::database::now_ms;
+use sisyphus_persistence::security::audit::AuditEvent;
 
 /// token/注册码哈希撞唯一约束的换值重试次数（32 字节随机碰撞，概率上不可达）。
 const TOKEN_ATTEMPTS: usize = 3;
@@ -110,7 +113,7 @@ pub struct AgentResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disk_usage: Option<DiskUsageDto>,
     /// 日志归档积压与压力（离线后保留最后报告）。
-    pub log_buffer: Option<crate::store::agent_log_buffers::LogBufferReport>,
+    pub log_buffer: Option<sisyphus_persistence::logs::agent_log_buffers::LogBufferReport>,
     /// 握手上报的 Agent 版本（ADR-0017；从未握手为空）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_version: Option<VersionDto>,
@@ -143,8 +146,8 @@ pub struct VersionDto {
 }
 
 impl VersionDto {
-    /// 从 store [`AgentVersion`](crate::store::agents::AgentVersion) 转。
-    pub fn from_agent(v: crate::store::agents::AgentVersion) -> Self {
+    /// 从 store [`AgentVersion`](sisyphus_persistence::agents::sqlite::AgentVersion) 转。
+    pub fn from_agent(v: sisyphus_persistence::agents::sqlite::AgentVersion) -> Self {
         Self {
             major: v.major,
             minor: v.minor,
@@ -769,10 +772,10 @@ pub(crate) fn validate_upgrade_request(req: &UpgradeCommandRequest) -> Result<()
 }
 
 /// `PendingUpgrade` → 下行 `ChannelMessage`（UpgradeCommand）。三字段映射由
-/// [`PendingUpgrade::to_upgrade_command`] 单点构造（与 sched 补发共用，免两处漂移）。
+/// [`crate::agent_protocol::upgrade_command`] 单点构造（与 sched 补发共用，免两处漂移）。
 fn upgrade_message(cmd: &PendingUpgrade) -> sisyphus_proto::agent::ChannelMessage {
     sisyphus_proto::agent::ChannelMessage {
-        kind: Some(Kind::Upgrade(cmd.to_upgrade_command())),
+        kind: Some(Kind::Upgrade(crate::agent_protocol::upgrade_command(cmd))),
     }
 }
 
@@ -1014,7 +1017,7 @@ async fn to_response(state: &AppState, row: AgentRow) -> Result<AgentResponse, A
     let upgrade_phase = row.upgrade_phase.clone();
     let upgrade_error = row.upgrade_error.clone();
     Ok(AgentResponse {
-        log_buffer: state.stores.latest_agent_log_buffer(row.id).await?,
+        log_buffer: state.persistence.latest_agent_log_buffer(row.id).await?,
         name: row.name,
         online: row.online,
         disabled: row.disabled,

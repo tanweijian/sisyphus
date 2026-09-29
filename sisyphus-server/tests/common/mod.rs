@@ -80,12 +80,12 @@ pub async fn test_app_at_with(data_dir: &Path, registration_enabled: bool) -> Te
     )
     .expect("test config");
     let stores = sqlite::migrated_bundle(data_dir).await.expect("bootstrap");
-    let pool = stores.sqlite_pool_compat().clone();
+    let pool = stores.pool().clone();
     let web = data_dir.join(WEB_DIR);
     // 主密钥按生产首启语义生成/读回（与二进制 main 同装配，票 B2b-T6）。
     let master_key =
-        sisyphus_server::secrets::ensure_master_key(&config.master_key_path).expect("测试主密钥");
-    let state = AppState::from_bundle(
+        sisyphus_server::security::ensure_master_key(&config.master_key_path).expect("测试主密钥");
+    let state = AppState::from_persistence(
         stores,
         data_dir.to_path_buf(),
         registration_enabled,
@@ -115,7 +115,7 @@ pub async fn test_app_at_with(data_dir: &Path, registration_enabled: bool) -> Te
 /// fake Agent 经真实 tonic 通道收 JobSpec）。调用侧持有 TempDir。
 pub fn test_app_from_state(state: AppState, data_dir: &Path) -> TestApp {
     let web = data_dir.join(WEB_DIR);
-    let pool = state.stores.sqlite_pool_compat().clone();
+    let pool = state.persistence.pool().clone();
     TestApp {
         setup_token: state
             .setup_access

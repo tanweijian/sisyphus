@@ -1,8 +1,8 @@
 //! SQLite project membership and role repository.
 
 use super::StoreError;
+pub use crate::models::projects::members::*;
 use sisyphus_model::role::Role;
-pub use sisyphus_storage::projects::members::MemberRow;
 use sqlx::SqlitePool;
 
 fn invalid_role(message: String) -> StoreError {

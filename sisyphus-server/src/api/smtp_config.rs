@@ -19,9 +19,10 @@ use utoipa::ToSchema;
 use super::AppState;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::RequireGlobalAdmin;
-use crate::store::audit::AuditEvent;
-use crate::store::now_ms;
-use crate::store::smtp_config::{SmtpConfigRow, SmtpTls};
+use sisyphus_persistence::database::now_ms;
+use sisyphus_persistence::security::audit::AuditEvent;
+use sisyphus_persistence::smtp_config::SmtpConfigRow;
+use sisyphus_persistence::smtp_config::SmtpTls;
 
 // ---------------------------------------------------------------------------
 // DTO
@@ -144,7 +145,7 @@ pub async fn put(
     let password_changed = req.password.is_some();
     let ciphertext: Option<Vec<u8>> = match req.password.as_deref() {
         Some(p) if !p.is_empty() => Some(
-            crate::secrets::encrypt(&state.master_key, p.as_bytes())
+            crate::security::encrypt(&state.master_key, p.as_bytes())
                 .map_err(|e| ApiError::internal("smtp password encrypt", &e))?,
         ),
         // 空串 = 清空（落 NULL）。

@@ -99,7 +99,7 @@ async fn startup_prints_one_rotating_token_only_until_setup_completes() {
 
     let pool = sqlite_fixture::migrated_pool(dir.path()).await.unwrap();
     let hash = sisyphus_server::auth::hash_password("owner-password").await;
-    let created = sisyphus_server::store::users::UserRepo::new(pool.clone())
+    let created = sisyphus_persistence::security::users::UserRepo::new(pool.clone())
         .create_first_admin("owner", &hash)
         .await
         .unwrap();

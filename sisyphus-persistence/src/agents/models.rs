@@ -15,17 +15,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::StoreError;
-
-// 版本比较是 Agent/Server 共享契约（ADR-0007：唯一共享 crate 单点维护），
-// 故本 repo 直接复用 `sisyphus-proto` 的 `peer_too_old`/`peer_too_new` 而不
-// 另写一套——N-1 下界逻辑漂移才是真陷阱。`disk_usage` 等结构仍由 gRPC 面做
-// proto↔store 转换（store 不持 proto 消息类型），版本比较是这一纪律的例外。
-use sisyphus_proto::agent::Version as ProtoVersion;
-use sisyphus_proto::version as version_window;
+use crate::database::StoreError;
 
 /// Agent 版本（JSON 文本列 `agents.agent_version` 的落库形态；与 proto
-/// `Version` 同构——比较时经 `to_proto` 走 proto 的 N-1 窗口逻辑）。
+/// `Version` 同构；持久化派发门遵循 ADR-0017 的 N-1 窗口）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentVersion {
     /// 主版本。
@@ -37,42 +30,33 @@ pub struct AgentVersion {
 }
 
 impl AgentVersion {
-    /// Current Server release version used by persistence dispatch checks.
+    /// Current paired release version.
     pub fn server() -> Self {
-        Self::from_proto(&version_window::VERSION)
-    }
-
-    /// 从 proto `Version` 转（gRPC 握手面上报后落库前的转换）。
-    pub fn from_proto(v: &ProtoVersion) -> Self {
         Self {
-            major: v.major,
-            minor: v.minor,
-            patch: v.patch,
+            major: env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap(),
+            minor: env!("CARGO_PKG_VERSION_MINOR").parse().unwrap(),
+            patch: env!("CARGO_PKG_VERSION_PATCH").parse().unwrap(),
         }
     }
-
-    /// 转 proto `Version`（比较走 proto 的窗口判定）。AgentVersion 为 Copy，按值取。
-    fn to_proto(self) -> ProtoVersion {
-        ProtoVersion {
-            major: self.major,
-            minor: self.minor,
-            patch: self.patch,
-        }
+    fn tuple(&self) -> (u32, u32, u32) {
+        (self.major, self.minor, self.patch)
     }
-
-    /// 是否过旧（< N-1 下界）：任务面拒派、升级面保留（ADR-0017）。
-    pub fn too_old(&self, server: &AgentVersion) -> bool {
-        version_window::peer_too_old(&self.to_proto(), &server.to_proto())
+    /// Older than the N-1 release floor (ADR-0017).
+    pub fn too_old(&self, server: &Self) -> bool {
+        let floor = if server.minor == 0 {
+            (server.major.saturating_sub(1), 9, 0)
+        } else {
+            (server.major, server.minor - 1, 0)
+        };
+        self.tuple() < floor
     }
-
-    /// 是否过新（> Server）：握手即拒连（ADR-0010），连上的 Agent 不会过新。
-    pub fn too_new(&self, server: &AgentVersion) -> bool {
-        version_window::peer_too_new(&self.to_proto(), &server.to_proto())
+    /// Newer than the paired Server release.
+    pub fn too_new(&self, server: &Self) -> bool {
+        self.tuple() > server.tuple()
     }
-
-    /// 是否落在 N-1 兼容窗口内（既不过新也不过旧）——可派发。
-    pub fn in_window(&self, server: &AgentVersion) -> bool {
-        version_window::peer_in_window(&self.to_proto(), &server.to_proto())
+    /// Eligible for job dispatch in the N-1 release window.
+    pub fn in_window(&self, server: &Self) -> bool {
+        !self.too_old(server) && !self.too_new(server)
     }
 }
 
@@ -87,18 +71,6 @@ pub struct PendingUpgrade {
     pub sha256: String,
     /// 包下载 URL（相对路径，Agent 侧按 `api_url` 解析为绝对）。
     pub download_url: String,
-}
-
-impl PendingUpgrade {
-    /// 映射为 proto `UpgradeCommand`（下发与补发共用，单点构造避免两处字段
-    /// 拷贝漂移）。`download_url` 为相对路径，Agent 侧按 `api_url` 解析。
-    pub fn to_upgrade_command(&self) -> sisyphus_proto::agent::UpgradeCommand {
-        sisyphus_proto::agent::UpgradeCommand {
-            package_name: self.package_name.clone(),
-            sha256: self.sha256.clone(),
-            download_url: self.download_url.clone(),
-        }
-    }
 }
 
 /// 卷级磁盘占用（ADR-0019：随心跳上报的 statvfs/GetDiskFreeSpaceEx 值）。

@@ -12,7 +12,7 @@ pub mod scm_credentials;
 /// Opaque project secrets.
 pub mod secrets;
 
-pub use sisyphus_storage::database::{StoreError, now_ms};
+pub use crate::database::{StoreError, now_ms};
 
 fn is_unique_violation(err: &sqlx::Error) -> bool {
     err.as_database_error().is_some_and(|db| {
@@ -24,3 +24,6 @@ fn is_busy(err: &sqlx::Error) -> bool {
     err.as_database_error()
         .is_some_and(|db| matches!(db.code().as_deref(), Some("5") | Some("517")))
 }
+
+/// Cron and SCM poll triggers.
+pub use crate::sqlite::projects::triggers;

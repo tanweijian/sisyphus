@@ -6,7 +6,8 @@ use axum::http::StatusCode;
 mod common;
 
 use common::{body_json, req_with_cookie, setup_and_login, test_app};
-use sisyphus_server::store::builds::{BuildRepo, BuildStatus};
+use sisyphus_persistence::execution::builds::BuildRepo;
+use sisyphus_persistence::execution::builds::BuildStatus;
 
 async fn create_project(app: &common::TestApp, cookie: &str) {
     let response = req_with_cookie(

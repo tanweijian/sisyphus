@@ -35,13 +35,15 @@ use crate::api::artifacts::AgentAuth;
 use crate::config::LogArchiveBackend;
 use crate::events::Event;
 use crate::grpc::log_events_from_proto;
-use crate::logs::{self, JobEndEvent, LogStreamEvent};
-use crate::store::ArchiveIndex;
-use crate::store::LogLocation;
-use crate::store::LogStore;
+use crate::log_events::JobEndEvent;
 use futures::StreamExt;
 use sisyphus_persistence::execution::BuildRow;
 use sisyphus_persistence::execution::JobRow;
+use sisyphus_persistence::logs;
+use sisyphus_persistence::logs::ArchiveIndex;
+use sisyphus_persistence::logs::LogLocation;
+use sisyphus_persistence::logs::LogStore;
+use sisyphus_persistence::logs::LogStreamEvent;
 use sisyphus_proto::agent::LogBatch;
 use tokio::io::AsyncWriteExt;
 
@@ -134,7 +136,7 @@ impl LogTail {
 
     /// 从 DB 自游标重读并解码入队；返回新读到的条数。读失败向流报告错误，
     /// 让 EventSource 重连，而非将失败误判成终态归档已读完。损坏 chunk 跳过。
-    async fn drain_db(&mut self) -> Result<usize, crate::store::StoreError> {
+    async fn drain_db(&mut self) -> Result<usize, sisyphus_persistence::database::StoreError> {
         let chunks = self.state.logs.read_from(self.loc, self.cursor).await?;
         let mut n = 0;
         for chunk in chunks {
@@ -201,7 +203,7 @@ pub(crate) async fn agent_archive_grant(
     Json(request): Json<ArchiveGrantRequest>,
 ) -> Result<Json<ArchiveGrantResponse>, ApiError> {
     state
-        .stores
+        .persistence
         .jobs
         .get(job_id)
         .await?
@@ -261,7 +263,7 @@ pub(crate) async fn agent_archive_complete(
     Path((job_id, attempt)): Path<(i64, i32)>,
 ) -> Result<Json<ArchiveUploadResponse>, ApiError> {
     state
-        .stores
+        .persistence
         .jobs
         .get(job_id)
         .await?
@@ -284,11 +286,15 @@ pub(crate) async fn agent_archive_complete(
     }))
 }
 
-fn archive_store_error(error: crate::store::StoreError) -> ApiError {
+fn archive_store_error(error: sisyphus_persistence::database::StoreError) -> ApiError {
     match error {
-        crate::store::StoreError::Conflict(message) => ApiError::conflict(message),
-        crate::store::StoreError::NotFound(message) => ApiError::resource_not_found(message),
-        crate::store::StoreError::Invalid(message) => ApiError::validation(
+        sisyphus_persistence::database::StoreError::Conflict(message) => {
+            ApiError::conflict(message)
+        }
+        sisyphus_persistence::database::StoreError::NotFound(message) => {
+            ApiError::resource_not_found(message)
+        }
+        sisyphus_persistence::database::StoreError::Invalid(message) => ApiError::validation(
             "日志归档参数非法",
             vec![ValidationIssue {
                 path: "archive".into(),
@@ -312,7 +318,7 @@ pub(crate) async fn agent_archive_upload(
         return Err(ApiError::conflict("当前日志归档后端为 S3，请使用直传许可"));
     }
     state
-        .stores
+        .persistence
         .jobs
         .get(job_id)
         .await?
@@ -356,7 +362,7 @@ pub(crate) async fn agent_archive_upload(
         .map_err(|e| ApiError::internal("创建日志归档临时目录", &e))?;
     let temp = root.join(format!(
         "{job_id}-{attempt}-{}.upload",
-        crate::store::now_ms()
+        sisyphus_persistence::database::now_ms()
     ));
     let mut file = tokio::fs::File::create(&temp)
         .await
@@ -378,8 +384,10 @@ pub(crate) async fn agent_archive_upload(
     {
         let _ = tokio::fs::remove_file(&temp).await;
         return Err(match error {
-            crate::store::StoreError::Conflict(message) => ApiError::conflict(message),
-            crate::store::StoreError::Invalid(message) => ApiError::validation(
+            sisyphus_persistence::database::StoreError::Conflict(message) => {
+                ApiError::conflict(message)
+            }
+            sisyphus_persistence::database::StoreError::Invalid(message) => ApiError::validation(
                 "日志归档参数非法",
                 vec![ValidationIssue {
                     path: "archive".into(),
@@ -833,7 +841,7 @@ mod tests {
     fn sse_event_carries_name_id_and_payload() {
         let ev = LogStreamEvent::Output {
             seq: 3,
-            stream: crate::logs::LogStream::Stderr,
+            stream: sisyphus_persistence::logs::LogStream::Stderr,
             text: "boom".into(),
         };
         let frame = sse_event(&ev);

@@ -15,7 +15,7 @@ pub mod tokens;
 #[path = "security/sqlite_users.rs"]
 pub mod users;
 
-pub(crate) use sisyphus_storage::database::{StoreError, now_ms};
+pub(crate) use crate::database::{StoreError, now_ms};
 
 fn is_unique_violation(error: &sqlx::Error) -> bool {
     error.as_database_error().is_some_and(|db| {

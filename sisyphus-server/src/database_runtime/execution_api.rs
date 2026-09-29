@@ -8,26 +8,34 @@ use axum::{
     routing::{get, post},
 };
 use sisyphus_persistence::agents::postgres::AgentRepo;
-use sisyphus_storage::{
-    agents::registry::{AgentRow, NewAgent, VolumeUsage},
+use sisyphus_persistence::{
+    agents::{AgentRow, NewAgent, VolumeUsage},
     database::StoreError,
     security::audit::AuditEvent,
 };
 
 use super::{Runtime, authenticated};
-use crate::{
-    api::{
-        agents::{
-            AgentResponse, CreateAgentRequest, CreatedAgentResponse, DiskUsageDto,
-            PatchAgentRequest, REGISTER_CODE_TTL_MS, RegisterAgentRequest, RegisterAgentResponse,
-            VersionDto, VolumeUsageDto, validate_create, validate_patch, validate_register,
-        },
-        csrf,
-        error::{ApiError, parse_body},
-    },
-    auth::{TokenFamily, generate_register_code, generate_token, token_hash},
-    store::now_ms,
-};
+use crate::api::agents::AgentResponse;
+use crate::api::agents::CreateAgentRequest;
+use crate::api::agents::CreatedAgentResponse;
+use crate::api::agents::DiskUsageDto;
+use crate::api::agents::PatchAgentRequest;
+use crate::api::agents::REGISTER_CODE_TTL_MS;
+use crate::api::agents::RegisterAgentRequest;
+use crate::api::agents::RegisterAgentResponse;
+use crate::api::agents::VersionDto;
+use crate::api::agents::VolumeUsageDto;
+use crate::api::agents::validate_create;
+use crate::api::agents::validate_patch;
+use crate::api::agents::validate_register;
+use crate::api::csrf;
+use crate::api::error::ApiError;
+use crate::api::error::parse_body;
+use crate::auth::TokenFamily;
+use crate::auth::generate_register_code;
+use crate::auth::generate_token;
+use crate::auth::token_hash;
+use sisyphus_persistence::database::now_ms;
 
 pub(super) fn router() -> Router<Runtime> {
     Router::new()
@@ -44,18 +52,18 @@ mod upgrades;
 pub(super) async fn context(
     runtime: &Runtime,
     headers: &HeaderMap,
-) -> Result<(sisyphus_storage::security::users::User, AgentRepo), ApiError> {
+) -> Result<(sisyphus_persistence::security::users::User, AgentRepo), ApiError> {
     let (_, user) = authenticated(runtime, headers).await?;
     let store = runtime
-        .postgres
+        .persistence
         .read()
         .await
         .clone()
         .ok_or_else(ApiError::unauthorized)?;
-    Ok((user, AgentRepo::from_store(&store)))
+    Ok((user, store.agents()))
 }
 
-pub(super) fn admin(user: &sisyphus_storage::security::users::User) -> Result<(), ApiError> {
+pub(super) fn admin(user: &sisyphus_persistence::security::users::User) -> Result<(), ApiError> {
     if user.is_admin {
         Ok(())
     } else {
@@ -177,12 +185,12 @@ async fn register_agent(
     let req: RegisterAgentRequest = parse_body(&body)?;
     validate_register(&req)?;
     let store = runtime
-        .postgres
+        .persistence
         .read()
         .await
         .clone()
         .ok_or_else(ApiError::unauthorized)?;
-    let execution = AgentRepo::from_store(&store);
+    let execution = store.agents();
     let agent = execution
         .agent_by_register_code(&token_hash(&req.register_code))
         .await?

@@ -1,9 +1,6 @@
-//! 现有存储错误与时间工具的兼容导出。SQLite 的池、查询辅助和迁移位于 `sqlite`。
+//! Typed database infrastructure and migration capabilities.
 
-#[cfg(test)]
-pub(crate) use crate::sqlite::bootstrap;
 pub use crate::sqlite::{BACKUPS_DIR, DB_FILE_NAME, StoreError, bootstrap_with_migrations, now_ms};
-pub(crate) use crate::sqlite::{is_busy, is_unique_violation};
 
 use std::path::Path;
 
@@ -12,11 +9,16 @@ use sqlx::{PgPool, Postgres, Sqlite, SqlitePool, Transaction, migrate::Migrator}
 use crate::postgres::{Connection, PgError};
 
 /// A connected SQLite database with caller-supplied migrations applied.
+#[derive(Debug, Clone)]
 pub struct SqliteDatabase {
     pool: SqlitePool,
 }
 
 impl SqliteDatabase {
+    /// Wrap an already configured SQLite pool.
+    pub fn from_pool(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
     /// Open the selected data directory, backing up an existing database before upgrades.
     pub async fn open(data_dir: &Path, migrations: &Migrator) -> Result<Self, StoreError> {
         Ok(Self {
@@ -34,13 +36,14 @@ impl SqliteDatabase {
         &self.pool
     }
 
-    /// Transfer the pool to a transitional business bundle.
+    /// Transfer the pool to a business repository.
     pub fn into_pool(self) -> SqlitePool {
         self.pool
     }
 }
 
 /// A connected PostgreSQL database with typed transaction and migration capability.
+#[derive(Debug, Clone)]
 pub struct PostgresDatabase {
     pool: PgPool,
 }
@@ -74,7 +77,7 @@ impl PostgresDatabase {
         &self.pool
     }
 
-    /// Transfer the pool to a transitional business store.
+    /// Transfer the pool to a business repository.
     pub fn into_pool(self) -> PgPool {
         self.pool
     }

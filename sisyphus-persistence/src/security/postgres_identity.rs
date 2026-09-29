@@ -1,6 +1,6 @@
 //! PostgreSQL user, PAT and audit repositories.
 
-use sisyphus_storage::{
+use crate::{
     database::{StoreError, now_ms},
     security::{
         audit::{AuditEntry, AuditQuery},

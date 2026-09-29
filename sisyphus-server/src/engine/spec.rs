@@ -25,9 +25,10 @@ use sisyphus_model::validate::BuildSnapshot;
 use sisyphus_model::variables::{Resolver, UndefinedPolicy};
 use sisyphus_model::when;
 
-use crate::secrets::MasterKey;
-use crate::store::projects::{Project, ScmType};
+use crate::security::MasterKey;
 use sisyphus_persistence::execution::BuildRow;
+use sisyphus_persistence::projects::repository::Project;
+use sisyphus_persistence::projects::repository::ScmType;
 
 use super::TriggerDetail;
 
@@ -188,7 +189,7 @@ pub fn assemble(input: &AssembleInput<'_>) -> Result<ResolvedJobSpec, AssembleEr
             missing.push(name.clone());
             continue;
         };
-        let plaintext = crate::secrets::decrypt(input.master_key, ciphertext)
+        let plaintext = crate::security::decrypt(input.master_key, ciphertext)
             .map_err(|_| AssembleError::Decrypt(name.clone()))?;
         let value = String::from_utf8_lossy(&plaintext).into_owned();
         env.push(EnvVar {
@@ -426,10 +427,10 @@ fn merge_env(pipeline: Vec<EnvVar>, job: Vec<EnvVar>) -> Vec<EnvVar> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::projects::ScmType;
     use sisyphus_model::pipeline::{
         Parameter, ParameterType, ParameterValue, Revision, Shell, Step,
     };
+    use sisyphus_persistence::projects::repository::ScmType;
 
     fn project() -> Project {
         Project {
@@ -591,7 +592,7 @@ mod tests {
         fn set_secret(&mut self, name: &str, value: &[u8]) {
             self.secret_ciphertexts.insert(
                 name.into(),
-                crate::secrets::encrypt(&self.master_key, value).expect("加密"),
+                crate::security::encrypt(&self.master_key, value).expect("加密"),
             );
         }
 

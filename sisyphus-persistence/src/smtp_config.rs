@@ -1,7 +1,7 @@
 //! SQLite global SMTP settings persistence.
 
-use sisyphus_storage::database::StoreError;
-pub use sisyphus_storage::smtp_config::{SmtpConfigRow, SmtpTls};
+use crate::database::StoreError;
+pub use crate::models::smtp_config::*;
 use sqlx::SqlitePool;
 
 /// SQLite global SMTP settings repository.

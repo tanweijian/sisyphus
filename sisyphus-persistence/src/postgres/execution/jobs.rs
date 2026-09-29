@@ -1,8 +1,8 @@
 use sqlx::{Row, postgres::PgRow};
 
 use super::ExecutionStore;
+use crate::database::StoreError;
 use crate::execution::{DependencyState, JobRow, JobStatus, NewJob};
-use sisyphus_storage::database::StoreError;
 
 const COLUMNS: &str = "id, build_id, stage_index, name, status, attempt, spec_json, agent_id, labels, timeout_minutes, retry_count, allow_failure, started_at, finished_at, exit_code, detail, unknown_at, waiting_detail";
 

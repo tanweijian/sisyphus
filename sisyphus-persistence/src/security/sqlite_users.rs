@@ -11,7 +11,7 @@ use sqlx::SqlitePool;
 use super::audit::{AuditEvent, AuditRepo};
 use super::{StoreError, is_unique_violation, now_ms};
 
-pub use sisyphus_storage::security::users::User;
+pub use crate::models::security::users::*;
 
 /// 用户 repo：计数 / 创建 / 读取。
 #[derive(Debug, Clone)]

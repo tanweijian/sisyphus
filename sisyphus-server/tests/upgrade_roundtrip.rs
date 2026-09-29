@@ -14,6 +14,8 @@
 
 use std::time::Duration;
 
+use sisyphus_persistence::agents::sqlite::AgentVersion;
+use sisyphus_persistence::agents::sqlite::NewAgent;
 use sisyphus_proto::agent::{
     ChannelMessage, Handshake, Version, agent_channel_client::AgentChannelClient,
     cache_command::Kind as CacheKind, channel_message::Kind,
@@ -22,7 +24,6 @@ use sisyphus_proto::agent::{
 use sisyphus_server::auth::{TokenFamily, generate_token, token_hash};
 use sisyphus_server::grpc;
 use sisyphus_server::sched::SchedulerHandle;
-use sisyphus_server::store::agents::{AgentVersion, NewAgent};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::metadata::MetadataValue;
@@ -426,7 +427,7 @@ async fn legacy_package_survives_restart_and_delivers_offline_upgrade_without_re
         std::sync::Arc::new(grpc::GrpcDispatcher::new(app.state.agent_sessions.clone()));
     let scheduler = sisyphus_server::sched::Scheduler::new(
         app.state.engine.clone(),
-        &app.state.stores,
+        &app.state.persistence,
         dispatcher,
         10,
     );

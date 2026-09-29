@@ -1,8 +1,8 @@
 //! SQLite user Pipeline favorites repository.
 
 use super::{StoreError, now_ms};
-use sisyphus_storage::execution::builds::BuildStatus;
-pub use sisyphus_storage::projects::favorites::FavoriteRow;
+use crate::execution::builds::BuildStatus;
+pub use crate::models::projects::favorites::*;
 use sqlx::SqlitePool;
 
 /// SQLite user Pipeline favorites repository.

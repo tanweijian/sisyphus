@@ -14,9 +14,9 @@ use sisyphus_model::{
     pipeline::Pipeline,
     role::{Permission, Role},
 };
-use sisyphus_persistence::postgres::{BusinessManagement, ManagementStore};
+use sisyphus_persistence::postgres::ManagementStore;
 use sisyphus_persistence::security::postgres_identity::PostgresIdentity;
-use sisyphus_storage::{
+use sisyphus_persistence::{
     projects::{
         repository::{NewProject, Project, UpdateProject},
         triggers::{TriggerInput, TriggerKind, TriggerRow},
@@ -25,27 +25,33 @@ use sisyphus_storage::{
 };
 
 use super::{Runtime, authenticated};
-use crate::{
-    api::{
-        csrf,
-        error::{ApiError, parse_body},
-        favorites::PipelineFavoriteResponse,
-        members::{MemberAssignment, MemberResponse, RoleDto},
-        pipelines::{
-            PipelineDefinitionPayload, PipelineDefinitionResponse, PipelineListItemResponse,
-            PipelineListResponse, SaveDefinitionResponse,
-        },
-        projects::{
-            CreateProjectRequest, ListProjectsPermission, ListProjectsQuery, ProjectDetailResponse,
-            ProjectResponse, UpdateProjectRequest,
-        },
-        secrets::{PutSecretRequest, SecretNameResponse},
-        smtp_config::{SmtpConfigRequest, SmtpConfigResponse, SmtpConfigState},
-        triggers::{CreateTriggerRequest, PatchTriggerRequest},
-    },
-    secrets::ensure_master_key,
-    store::now_ms,
-};
+use crate::api::csrf;
+use crate::api::error::ApiError;
+use crate::api::error::parse_body;
+use crate::api::favorites::PipelineFavoriteResponse;
+use crate::api::members::MemberAssignment;
+use crate::api::members::MemberResponse;
+use crate::api::members::RoleDto;
+use crate::api::pipelines::PipelineDefinitionPayload;
+use crate::api::pipelines::PipelineDefinitionResponse;
+use crate::api::pipelines::PipelineListItemResponse;
+use crate::api::pipelines::PipelineListResponse;
+use crate::api::pipelines::SaveDefinitionResponse;
+use crate::api::projects::CreateProjectRequest;
+use crate::api::projects::ListProjectsPermission;
+use crate::api::projects::ListProjectsQuery;
+use crate::api::projects::ProjectDetailResponse;
+use crate::api::projects::ProjectResponse;
+use crate::api::projects::UpdateProjectRequest;
+use crate::api::secrets::PutSecretRequest;
+use crate::api::secrets::SecretNameResponse;
+use crate::api::smtp_config::SmtpConfigRequest;
+use crate::api::smtp_config::SmtpConfigResponse;
+use crate::api::smtp_config::SmtpConfigState;
+use crate::api::triggers::CreateTriggerRequest;
+use crate::api::triggers::PatchTriggerRequest;
+use crate::security::ensure_master_key;
+use sisyphus_persistence::database::now_ms;
 
 pub(super) fn router() -> Router<Runtime> {
     Router::new()
@@ -108,7 +114,7 @@ pub(super) async fn context(
 ) -> Result<(User, ManagementStore), ApiError> {
     let (_, user) = authenticated(runtime, headers).await?;
     let store = runtime
-        .postgres
+        .persistence
         .read()
         .await
         .clone()
@@ -117,7 +123,7 @@ pub(super) async fn context(
 }
 
 fn identity(store: &ManagementStore) -> PostgresIdentity {
-    sisyphus_persistence::PostgresPersistence::identity_from_legacy_management(store)
+    store.identity()
 }
 
 fn require_write(headers: &HeaderMap) -> Result<(), ApiError> {
@@ -427,7 +433,7 @@ async fn create_project(
         let key = ensure_master_key(&runtime.config.master_key_path)
             .map_err(|e| ApiError::internal("master key", &e))?;
         let ciphertext = scm_password
-            .map(|password| crate::secrets::encrypt(&key, password.as_bytes()))
+            .map(|password| crate::security::encrypt(&key, password.as_bytes()))
             .transpose()
             .map_err(|e| ApiError::internal("scm credential encrypt", &e))?;
         store
@@ -787,7 +793,7 @@ async fn put_secret(
     let existed = store.secret_exists(project.id, &secret).await?;
     let key = ensure_master_key(&runtime.config.master_key_path)
         .map_err(|e| ApiError::internal("master key", &e))?;
-    let blob = crate::secrets::encrypt(&key, req.value.as_bytes())
+    let blob = crate::security::encrypt(&key, req.value.as_bytes())
         .map_err(|e| ApiError::internal("secret encrypt", &e))?;
     let now = now_ms();
     store
@@ -855,7 +861,7 @@ async fn put_scm_credential(
         let key = ensure_master_key(&runtime.config.master_key_path)
             .map_err(|e| ApiError::internal("master key", &e))?;
         Some(
-            crate::secrets::encrypt(&key, password.as_bytes())
+            crate::security::encrypt(&key, password.as_bytes())
                 .map_err(|e| ApiError::internal("scm credential encrypt", &e))?,
         )
     } else {
@@ -901,7 +907,7 @@ async fn scm_probe(
     }
     let cred = scm_cred(req.username.as_deref(), req.password.as_deref());
     let head = match req.scm_type.into() {
-        sisyphus_storage::projects::repository::ScmType::Git => crate::scm::git_ls_remote_head(
+        sisyphus_persistence::projects::repository::ScmType::Git => crate::scm::git_ls_remote_head(
             &req.scm_url,
             cred.as_ref(),
             &crate::scm::ScmBins::default(),
@@ -909,14 +915,14 @@ async fn scm_probe(
         .await
         .map(|(sha, _)| sha)
         .map_err(scm_probe_error)?,
-        sisyphus_storage::projects::repository::ScmType::Svn => crate::scm::svn_info_revision(
+        sisyphus_persistence::projects::repository::ScmType::Svn => crate::scm::svn_info_revision(
             &req.scm_url,
             cred.as_ref(),
             &crate::scm::ScmBins::default(),
         )
         .await
         .map_err(scm_probe_error)?,
-        sisyphus_storage::projects::repository::ScmType::None => None,
+        sisyphus_persistence::projects::repository::ScmType::None => None,
     };
     Ok(Json(crate::api::scm::ScmProbeResponse { head }))
 }
@@ -956,7 +962,7 @@ async fn test_connection(
     let (user, store) = context(&runtime, &headers).await?;
     let project = project_access(&store, &user, &name, Permission::Manage).await?;
     require_write(&headers)?;
-    if project.scm_type == sisyphus_storage::projects::repository::ScmType::None {
+    if project.scm_type == sisyphus_persistence::projects::repository::ScmType::None {
         return Ok(Json(crate::api::scm::ScmProbeResponse { head: None }));
     }
     let row = store.get_scm_credential(project.id).await?;
@@ -965,7 +971,7 @@ async fn test_connection(
     let cred = crate::scm::resolve_plain_cred(row, &key)
         .map_err(|e| ApiError::internal("scm credential decrypt", &e))?;
     let head = match project.scm_type {
-        sisyphus_storage::projects::repository::ScmType::Git => crate::scm::git_ls_remote_head(
+        sisyphus_persistence::projects::repository::ScmType::Git => crate::scm::git_ls_remote_head(
             &project.scm_url,
             cred.as_ref(),
             &crate::scm::ScmBins::default(),
@@ -973,14 +979,14 @@ async fn test_connection(
         .await
         .map(|(sha, _)| sha)
         .map_err(scm_probe_error)?,
-        sisyphus_storage::projects::repository::ScmType::Svn => crate::scm::svn_info_revision(
+        sisyphus_persistence::projects::repository::ScmType::Svn => crate::scm::svn_info_revision(
             &project.scm_url,
             cred.as_ref(),
             &crate::scm::ScmBins::default(),
         )
         .await
         .map_err(scm_probe_error)?,
-        sisyphus_storage::projects::repository::ScmType::None => None,
+        sisyphus_persistence::projects::repository::ScmType::None => None,
     };
     Ok(Json(crate::api::scm::ScmProbeResponse { head }))
 }
@@ -1020,7 +1026,7 @@ fn scm_probe_error(error: crate::scm::ProbeError) -> ApiError {
     }
 }
 
-fn smtp_response(row: sisyphus_storage::smtp_config::SmtpConfigRow) -> SmtpConfigResponse {
+fn smtp_response(row: sisyphus_persistence::smtp_config::SmtpConfigRow) -> SmtpConfigResponse {
     SmtpConfigResponse {
         host: row.host,
         port: row.port,
@@ -1061,7 +1067,7 @@ async fn put_smtp(
             let key = ensure_master_key(&runtime.config.master_key_path)
                 .map_err(|e| ApiError::internal("master key", &e))?;
             Some(
-                crate::secrets::encrypt(&key, password.as_bytes())
+                crate::security::encrypt(&key, password.as_bytes())
                     .map_err(|e| ApiError::internal("smtp password encrypt", &e))?,
             )
         }
@@ -1220,7 +1226,7 @@ async fn create_trigger(
         crate::api::triggers::TriggerKindDto::Poll => TriggerKind::Poll,
     };
     if kind == TriggerKind::Poll
-        && project.scm_type == sisyphus_storage::projects::repository::ScmType::None
+        && project.scm_type == sisyphus_persistence::projects::repository::ScmType::None
     {
         return Err(ApiError::validation(
             "无 SCM 项目不支持 poll 触发器",

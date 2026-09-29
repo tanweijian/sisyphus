@@ -26,8 +26,8 @@ use super::AppState;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::{RequireAdmin, RequireGlobalAdmin};
 use crate::scm::{self, PlainScmCred, ProbeError, ScmBins};
-use crate::store::now_ms;
-use crate::store::projects::ScmType;
+use sisyphus_persistence::database::now_ms;
+use sisyphus_persistence::projects::repository::ScmType;
 
 // ---------------------------------------------------------------------------
 // DTO
@@ -231,7 +231,7 @@ pub async fn put_scm_credential(
     let username = req.username.filter(|s| !s.is_empty());
     let ciphertext = match req.password.as_deref() {
         Some(p) if !p.is_empty() => Some(
-            crate::secrets::encrypt(&state.master_key, p.as_bytes())
+            crate::security::encrypt(&state.master_key, p.as_bytes())
                 .map_err(|e| ApiError::internal("scm credential encrypt", &e))?,
         ),
         _ => None,
@@ -253,7 +253,7 @@ pub async fn put_scm_credential(
         .insert(
             now_ms(),
             &access.operator,
-            crate::store::audit::AuditEvent::ScmCredentialSet,
+            sisyphus_persistence::security::audit::AuditEvent::ScmCredentialSet,
             Some(&access.project.name),
             Some(
                 &serde_json::json!({ "action": if clearing { "clear" } else { "set" } })

@@ -16,7 +16,7 @@ use sqlx::{SqliteConnection, SqlitePool};
 
 use super::StoreError;
 
-pub use sisyphus_storage::security::audit::{AuditEntry, AuditEvent, AuditQuery};
+pub use crate::models::security::audit::*;
 
 /// 审计 repo：只增（[`Self::insert`]）+ 回放（[`Self::query`]）。
 #[derive(Debug, Clone)]

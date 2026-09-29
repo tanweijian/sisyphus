@@ -21,7 +21,8 @@ use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use serde::{Deserialize, Serialize};
 
-use crate::logs::{LogChunk, LogLocation};
+use crate::logs::LogChunk;
+use crate::logs::LogLocation;
 
 /// per-job 日志上限默认值（ADR-0027：默认 1 GiB；v1 无
 /// 覆盖面，截断标记事件的 `limit_bytes` 取此值）。

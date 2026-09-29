@@ -116,9 +116,11 @@ async fn cli_and_environment_log_settings_are_read_only_and_never_persisted_by_s
     };
     let config = Config::load(dir.path().to_path_buf(), cli, env).unwrap();
     let pool = common::sqlite::migrated_pool(dir.path()).await.unwrap();
-    let key = sisyphus_server::secrets::ensure_master_key(&config.master_key_path).unwrap();
-    let state = AppState::from_bundle(
-        sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool),
+    let key = sisyphus_server::security::ensure_master_key(&config.master_key_path).unwrap();
+    let state = AppState::from_persistence(
+        sisyphus_persistence::SqlitePersistence::from_database(
+            sisyphus_storage::database::SqliteDatabase::from_pool(pool),
+        ),
         dir.path().to_path_buf(),
         false,
         key,
@@ -262,15 +264,17 @@ async fn invalid_s3_can_be_retried_then_activates_after_restart() {
     );
     let pool = common::sqlite::migrated_pool(dir.path()).await.unwrap();
     assert!(
-        sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool.clone())
-            .prepare_s3(restarted.s3.as_ref())
-            .await
-            .unwrap()
-            .is_some()
+        sisyphus_persistence::SqlitePersistence::from_database(
+            sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone())
+        )
+        .prepare_s3(restarted.s3.as_ref())
+        .await
+        .unwrap()
+        .is_some()
     );
     assert_eq!(std::fs::read(&legacy).unwrap(), b"legacy");
     assert!(
-        !sisyphus_server::store::users::UserRepo::new(pool)
+        !sisyphus_persistence::security::users::UserRepo::new(pool)
             .setup_needed()
             .await
             .unwrap()
@@ -293,9 +297,11 @@ async fn partial_environment_override_is_redacted_and_read_only() {
     };
     let config = Config::load(dir.path().to_path_buf(), Overrides::default(), env).unwrap();
     let pool = common::sqlite::migrated_pool(dir.path()).await.unwrap();
-    let key = sisyphus_server::secrets::ensure_master_key(&config.master_key_path).unwrap();
-    let state = AppState::from_bundle(
-        sisyphus_persistence::bundle::StoreBundle::from_sqlite_pool(pool),
+    let key = sisyphus_server::security::ensure_master_key(&config.master_key_path).unwrap();
+    let state = AppState::from_persistence(
+        sisyphus_persistence::SqlitePersistence::from_database(
+            sisyphus_storage::database::SqliteDatabase::from_pool(pool),
+        ),
         dir.path().to_path_buf(),
         false,
         key,
@@ -348,13 +354,13 @@ async fn existing_s3_objects_block_a_new_backend_identity() {
     )
     .unwrap();
     let pool = common::sqlite::migrated_pool(dir.path()).await.unwrap();
-    let identity = sisyphus_server::store::S3BackendIdentity {
+    let identity = sisyphus_persistence::object_store::S3BackendIdentity {
         endpoint: "https://old.example.test".into(),
         region: "us-east-1".into(),
         bucket: "old-bucket".into(),
         prefix: "".into(),
     };
-    sisyphus_server::store::S3IdentityRepo::new(pool.clone())
+    sisyphus_persistence::object_store::S3IdentityRepo::new(pool.clone())
         .upsert(&identity)
         .await
         .unwrap();

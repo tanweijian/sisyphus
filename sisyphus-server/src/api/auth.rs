@@ -41,8 +41,8 @@ use crate::auth::{
     verify_password,
 };
 use crate::setup_access::{COOKIE_NAME as SETUP_COOKIE_NAME, TTL_SECS, VerifyResult};
-use crate::store::StoreError;
-use crate::store::now_ms;
+use sisyphus_persistence::database::StoreError;
+use sisyphus_persistence::database::now_ms;
 
 /// session id 撞主键的换号重试次数（32 字节随机碰撞，概率上不可达）。
 const SESSION_ID_ATTEMPTS: usize = 3;
@@ -795,13 +795,13 @@ async fn validate_setup_storage(
         return Err(ApiError::validation("S3 必填字段未配置", vec![]));
     }
     if let Some(s3) = merged.s3.as_ref() {
-        let client = crate::storage::S3Client::new(s3)
+        let client = sisyphus_persistence::object_store::S3Client::new(s3)
             .map_err(|_| ApiError::validation("S3 后端不可用，请检查配置和 CA 文件", vec![]))?;
         client.head_bucket().await.map_err(|_| {
             ApiError::validation("S3 后端不可用，请检查连接、凭据和 bucket", vec![])
         })?;
-        let identity = crate::store::S3BackendIdentity::from_config(s3);
-        if state.stores.s3_identity_conflicts(&identity).await? {
+        let identity = sisyphus_persistence::object_store::S3BackendIdentity::from_config(s3);
+        if state.persistence.s3_identity_conflicts(&identity).await? {
             return Err(ApiError::validation(
                 "S3 后端身份与已有对象引用不一致",
                 vec![],
@@ -868,7 +868,7 @@ pub async fn register(
         .insert(
             now_ms(),
             &user.username,
-            crate::store::audit::AuditEvent::UserCreated,
+            sisyphus_persistence::security::audit::AuditEvent::UserCreated,
             None,
             Some(&serde_json::json!({ "username": user.username }).to_string()),
         )
@@ -1014,7 +1014,7 @@ pub async fn logout(
             .insert(
                 now_ms(),
                 &auth.username,
-                crate::store::audit::AuditEvent::Logout,
+                sisyphus_persistence::security::audit::AuditEvent::Logout,
                 None,
                 None,
             )
@@ -1178,7 +1178,7 @@ pub async fn require_auth(State(state): State<AppState>, mut req: Request, next:
 async fn active_user_or_reject(
     state: &AppState,
     user_id: i64,
-) -> Result<crate::store::users::User, ApiError> {
+) -> Result<sisyphus_persistence::security::users::User, ApiError> {
     match state.users.get_by_id(user_id).await {
         Ok(Some(user)) if !user.disabled => Ok(user),
         Ok(_) => Err(ApiError::unauthorized()),
@@ -1307,7 +1307,7 @@ async fn record_login_success(state: &AppState, username: &str, now: i64) -> Res
         .insert(
             now,
             username,
-            crate::store::audit::AuditEvent::LoginSuccess,
+            sisyphus_persistence::security::audit::AuditEvent::LoginSuccess,
             None,
             None,
         )
@@ -1323,7 +1323,7 @@ async fn record_login_failure(state: &AppState, username: &str, now: i64) -> Res
         .insert(
             now,
             username,
-            crate::store::audit::AuditEvent::LoginFailure,
+            sisyphus_persistence::security::audit::AuditEvent::LoginFailure,
             None,
             None,
         )

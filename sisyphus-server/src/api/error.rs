@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use utoipa::ToSchema;
 
-use crate::store::StoreError;
+use sisyphus_persistence::database::StoreError;
 
 /// 统一错误响应体。
 #[derive(Debug, Clone, Serialize, ToSchema)]
