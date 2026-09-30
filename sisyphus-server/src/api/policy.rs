@@ -24,6 +24,7 @@ use axum::http::request::Parts;
 use super::AppState;
 use super::auth::AuthContext;
 use super::error::ApiError;
+use crate::application::management::Application as ManagementApplication;
 use crate::auth::{Permission, Role};
 use sisyphus_store::projects::repository::Project;
 
@@ -116,6 +117,70 @@ impl FromRequestParts<AppState> for RequireAdmin {
             .await
             .map(RequireAdmin)
     }
+}
+
+impl FromRequestParts<ManagementApplication> for RequireViewer {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &ManagementApplication,
+    ) -> Result<Self, Self::Rejection> {
+        resolve_management(parts, state, Permission::View)
+            .await
+            .map(RequireViewer)
+    }
+}
+
+impl FromRequestParts<ManagementApplication> for RequireRunner {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &ManagementApplication,
+    ) -> Result<Self, Self::Rejection> {
+        resolve_management(parts, state, Permission::Run)
+            .await
+            .map(RequireRunner)
+    }
+}
+
+impl FromRequestParts<ManagementApplication> for RequireAdmin {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &ManagementApplication,
+    ) -> Result<Self, Self::Rejection> {
+        resolve_management(parts, state, Permission::Manage)
+            .await
+            .map(RequireAdmin)
+    }
+}
+
+async fn resolve_management(
+    parts: &mut Parts,
+    state: &ManagementApplication,
+    permission: Permission,
+) -> Result<ProjectAccess, ApiError> {
+    let axum::Extension(auth) = axum::Extension::<AuthContext>::from_request_parts(parts, state)
+        .await
+        .map_err(|_| ApiError::unauthorized())?;
+    let Path(params) = Path::<HashMap<String, String>>::from_request_parts(parts, state)
+        .await
+        .map_err(|error| ApiError::internal("path params", &error))?;
+    let name = params
+        .get("name")
+        .ok_or_else(|| ApiError::internal("path params", &"路由缺 {name} 参数"))?;
+    let access = state
+        .authorize(name, auth.user_id, auth.is_admin, permission.into())
+        .await
+        .map_err(|error| super::map_management_error(error, "项目授权失败"))?;
+    Ok(ProjectAccess {
+        project: access.project,
+        role: access.role.into(),
+        operator: auth.username,
+    })
 }
 
 /// 通用裁决：路径 `{name}` 解析项目 → 角色解析 → 矩阵判定。两个 extractor

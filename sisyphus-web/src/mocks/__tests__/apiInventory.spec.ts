@@ -41,10 +41,12 @@ describe('API inventory reconciliation', () => {
       '../sisyphus-server/tests/snapshots/openapi.json',
     )
     const openApi = JSON.parse(readFileSync(snapshotPath, 'utf8')) as unknown
-    const routerSource = readFileSync(
-      resolve(process.cwd(), '../sisyphus-server/src/api/mod.rs'),
-      'utf8',
-    )
+    const routerSource = [
+      '../sisyphus-server/src/api/mod.rs',
+      '../sisyphus-server/src/api/auth.rs',
+    ]
+      .map((path) => readFileSync(resolve(process.cwd(), path), 'utf8'))
+      .join('\n')
     const routerEndpoints = collectAxumRouterEndpoints(routerSource)
     const serverEndpoints = collectOpenApiEndpoints(openApi)
     const mockEndpoints = collectMockEndpoints(createHandlers({ authEnforced: false }))

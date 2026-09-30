@@ -6,11 +6,11 @@ use axum::http::StatusCode;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use super::AppState;
 use super::auth::AuthContext;
 use super::builds::BuildStatusDto;
 use super::error::ApiError;
 use super::policy::RequireViewer;
+use crate::application::management::Application as ManagementApplication;
 use sisyphus_store::projects::favorites::FavoriteRow;
 
 /// 收藏条目内嵌的最近构建摘要。
@@ -70,13 +70,13 @@ impl From<FavoriteRow> for PipelineFavoriteResponse {
     )
 )]
 pub async fn list(
-    State(state): State<AppState>,
+    State(app): State<ManagementApplication>,
     axum::Extension(auth): axum::Extension<AuthContext>,
 ) -> Result<Json<Vec<PipelineFavoriteResponse>>, ApiError> {
-    let rows = state
-        .favorites
-        .list_by_user(auth.user_id, auth.is_admin)
-        .await?;
+    let rows = app
+        .list_favorites(auth.user_id, auth.is_admin)
+        .await
+        .map_err(|error| super::map_management_error(error, "收藏操作失败"))?;
     Ok(Json(rows.into_iter().map(Into::into).collect()))
 }
 
@@ -96,16 +96,14 @@ pub async fn list(
     )
 )]
 pub async fn add(
-    State(state): State<AppState>,
+    State(app): State<ManagementApplication>,
     RequireViewer(access): RequireViewer,
     axum::Extension(auth): axum::Extension<AuthContext>,
     Path((_name, pipeline)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
-    require_pipeline(&state, &access.project.name, &pipeline).await?;
-    state
-        .favorites
-        .add(auth.user_id, access.project.id, &pipeline)
-        .await?;
+    app.set_favorite(auth.user_id, &access.project, &pipeline, true)
+        .await
+        .map_err(|error| super::map_management_error(error, "收藏操作失败"))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -125,24 +123,13 @@ pub async fn add(
     )
 )]
 pub async fn remove(
-    State(state): State<AppState>,
+    State(app): State<ManagementApplication>,
     RequireViewer(access): RequireViewer,
     axum::Extension(auth): axum::Extension<AuthContext>,
     Path((_name, pipeline)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
-    require_pipeline(&state, &access.project.name, &pipeline).await?;
-    state
-        .favorites
-        .remove(auth.user_id, access.project.id, &pipeline)
-        .await?;
+    app.set_favorite(auth.user_id, &access.project, &pipeline, false)
+        .await
+        .map_err(|error| super::map_management_error(error, "收藏操作失败"))?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-async fn require_pipeline(state: &AppState, project: &str, pipeline: &str) -> Result<(), ApiError> {
-    state
-        .pipelines
-        .get(project, pipeline)
-        .await?
-        .map(|_| ())
-        .ok_or_else(|| ApiError::resource_not_found("流水线不存在"))
 }

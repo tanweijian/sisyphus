@@ -72,6 +72,9 @@ pub use docs::ApiDoc;
 
 use crate::api::error::ApiError;
 use crate::application::identity::Application as IdentityApplication;
+use crate::application::management::{
+    Application as ManagementApplication, Error as ManagementError,
+};
 use crate::application::pat::Application as PatApplication;
 use crate::application::setup::Application as SetupApplication;
 pub use crate::config::ArtifactTransferLimits;
@@ -130,6 +133,8 @@ pub struct AppState {
     pub(crate) pat_app: PatApplication,
     /// 后端中立的用户身份与全局管理应用能力。
     pub(crate) identity_app: IdentityApplication,
+    /// 后端中立的项目管理、权限、机密与 SCM 应用能力。
+    pub(crate) management_app: ManagementApplication,
     /// 当前用户的流水线收藏 repo（票 #137）。
     pub favorites: FavoriteRepo,
     /// 项目成员 repo（授权面 + 成员管理端点，票 B2b-T5）。
@@ -300,6 +305,7 @@ impl AppState {
                 registration_enabled,
                 None,
             ),
+            management_app: ManagementApplication::sqlite(persistence.clone(), master_key),
             favorites: persistence.favorites(),
             members: persistence.members(),
             secrets: persistence.secrets(),
@@ -422,6 +428,81 @@ where
         .route_layer(from_fn_with_state(identity, auth::require_auth))
 }
 
+/// 两种数据库后端共用的项目管理、权限、收藏、机密、SCM 与删除 handler。
+pub(crate) fn management_protected_routes<S>(
+    management: ManagementApplication,
+    identity: IdentityApplication,
+) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    Router::new()
+        .route("/user/pipeline-favorites", get(favorites::list))
+        .route(
+            "/user/pipeline-favorites/{name}/{pipeline}",
+            put(favorites::add).delete(favorites::remove),
+        )
+        .route("/projects", get(projects::list).post(projects::create))
+        .route("/projects/scm-probe", post(scm::scm_probe))
+        .route("/projects/scm-branches", post(scm::scm_branches))
+        .route("/project-deletions", get(deletions::list_projects))
+        .route(
+            "/project-deletions/{id}/retry",
+            post(deletions::retry_project),
+        )
+        .route(
+            "/projects/{name}",
+            get(projects::get_one)
+                .patch(projects::update)
+                .delete(projects::remove),
+        )
+        .route(
+            "/projects/{name}/test-connection",
+            post(scm::test_connection),
+        )
+        .route(
+            "/projects/{name}/scm-credential",
+            put(scm::put_scm_credential),
+        )
+        .route(
+            "/projects/{name}/members",
+            get(members::list).put(members::replace),
+        )
+        .route("/projects/{name}/secrets", get(secrets::list_secrets))
+        .route(
+            "/projects/{name}/secrets/{secret}",
+            put(secrets::put_secret).delete(secrets::delete_secret),
+        )
+        .with_state(management)
+        .route_layer(from_fn(csrf::csrf_protect))
+        .route_layer(from_fn_with_state(identity, auth::require_auth))
+}
+
+pub(crate) fn map_management_error(
+    error: ManagementError,
+    validation_summary: &'static str,
+) -> ApiError {
+    match error {
+        ManagementError::Validation(issues) => ApiError::validation(
+            validation_summary,
+            issues
+                .into_iter()
+                .map(|issue| error::ValidationIssue {
+                    path: issue.path,
+                    message: issue.message,
+                })
+                .collect(),
+        ),
+        ManagementError::NotFound(message) => ApiError::resource_not_found(message),
+        ManagementError::Forbidden(message) => ApiError::forbidden(message),
+        ManagementError::Conflict(message) => ApiError::conflict(message),
+        ManagementError::Storage => ApiError::internal("management application", &"持久化失败"),
+        ManagementError::Encryption => {
+            ApiError::internal("management application", &"安全材料处理失败")
+        }
+    }
+}
+
 /// REST Router 组合根：与二进制 main 相同的装配，测试经
 /// `tower::ServiceExt::oneshot` 进程内驱动（Spec B2a：不起 socket、
 /// 不 spawn 进程）。`web_override_dir` 是静态资源本地覆盖目录
@@ -447,6 +528,10 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
     let v1_identity = identity_protected_routes::<AppState>(
         state.identity_app.clone(),
         Some(state.pat_app.clone()),
+    );
+    let v1_management = management_protected_routes::<AppState>(
+        state.management_app.clone(),
+        state.identity_app.clone(),
     );
 
     // Agent 产物面（票 #74，ADR-0007）：独立 agent token 认证中间件
@@ -507,28 +592,7 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
         ));
 
     let v1_protected = Router::new()
-        .route("/user/pipeline-favorites", get(favorites::list))
-        .route(
-            "/user/pipeline-favorites/{name}/{pipeline}",
-            put(favorites::add).delete(favorites::remove),
-        )
-        .route("/projects", get(projects::list).post(projects::create))
         .route("/pipelines", get(pipelines::list))
-        // SCM 探测（创建期，ad-hoc 凭据不落库，全局 admin）：测试连接 + 分支枚举预填
-        // （B5-T3，ADR-0016）。静态段置于 `/projects/{name}` 之前，免被动态段捕获。
-        .route("/projects/scm-probe", post(scm::scm_probe))
-        .route("/projects/scm-branches", post(scm::scm_branches))
-        .route("/project-deletions", get(deletions::list_projects))
-        .route(
-            "/project-deletions/{id}/retry",
-            post(deletions::retry_project),
-        )
-        .route(
-            "/projects/{name}",
-            get(projects::get_one)
-                .patch(projects::update)
-                .delete(projects::remove),
-        )
         .route(
             "/projects/{name}/artifact-deletions",
             get(deletions::list),
@@ -537,25 +601,7 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
             "/projects/{name}/artifact-deletions/{id}/retry",
             post(deletions::retry),
         )
-        // 既有项目 SCM 面（项目 admin）：测试连接（存储凭据）+ 凭据设置（加密落库）。
-        .route(
-            "/projects/{name}/test-connection",
-            post(scm::test_connection),
-        )
-        .route(
-            "/projects/{name}/scm-credential",
-            put(scm::put_scm_credential),
-        )
-        .route(
-            "/projects/{name}/members",
-            get(members::list).put(members::replace),
-        )
-        .route("/projects/{name}/secrets", get(secrets::list_secrets))
         .route("/projects/{name}/builds", get(builds::list_project))
-        .route(
-            "/projects/{name}/secrets/{secret}",
-            put(secrets::put_secret).delete(secrets::delete_secret),
-        )
         .route(
             "/projects/{name}/pipelines/{pipeline}",
             get(pipelines::get_definition).put(pipelines::put_definition),
@@ -661,6 +707,7 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
     let v1 = v1_public
         .merge(v1_agent_artifacts)
         .merge(v1_identity)
+        .merge(v1_management)
         .merge(v1_protected)
         .fallback(api_not_found)
         .with_state(state);

@@ -21,10 +21,9 @@ use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::AppState;
-use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
+use super::error::{ApiError, ErrorBody, parse_body};
 use super::policy::RequireAdmin;
-use sisyphus_store::database::now_ms;
+use crate::application::management::Application as ManagementApplication;
 
 /// 机密名请求体：值只写不读——value 出现在请求里，此后任何响应不再出现。
 #[derive(Debug, Deserialize, ToSchema)]
@@ -67,42 +66,15 @@ pub fn is_valid_secret_name(name: &str) -> bool {
     )
 )]
 pub async fn put_secret(
-    State(state): State<AppState>,
+    State(app): State<ManagementApplication>,
     RequireAdmin(access): RequireAdmin,
     Path((_project_name, secret)): Path<(String, String)>,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
-    validate_secret_name(&secret)?;
     let req: PutSecretRequest = parse_body(&body)?;
-
-    // 建/覆写判定：同名已存即覆写（审计事件类型不同；值永无读路径，
-    // 只查存在性）。
-    let existed = state.secrets.exists(access.project.id, &secret).await?;
-    let now = now_ms();
-
-    // 加密只在写入路径调用一次：明文经此即不留存于任何模块。
-    let blob = crate::security::encrypt(&state.master_key, req.value.as_bytes())
-        .map_err(|e| ApiError::internal("secret encrypt", &e))?;
-    state
-        .secrets
-        .upsert(access.project.id, &secret, &blob, &access.operator, now)
-        .await?;
-    // 审计（票 B2b-T7，ADR-0015）：机密建/覆写——detail 只记名 + 操作人
-    // + 时间，永不记值（值形态在本模块审计路径不存在）。
-    state
-        .audit
-        .insert(
-            now,
-            &access.operator,
-            if existed {
-                sisyphus_store::security::audit::AuditEvent::SecretOverwritten
-            } else {
-                sisyphus_store::security::audit::AuditEvent::SecretCreated
-            },
-            Some(&access.project.name),
-            Some(&serde_json::json!({ "secret": secret }).to_string()),
-        )
-        .await?;
+    app.put_secret(&access.project, &secret, &req.value, &access.operator)
+        .await
+        .map_err(|error| super::map_management_error(error, "机密名校验失败"))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -121,10 +93,13 @@ pub async fn put_secret(
     )
 )]
 pub async fn list_secrets(
-    State(state): State<AppState>,
+    State(app): State<ManagementApplication>,
     RequireAdmin(access): RequireAdmin,
 ) -> Result<Json<Vec<SecretNameResponse>>, ApiError> {
-    let names = state.secrets.list_names(access.project.id).await?;
+    let names = app
+        .list_secret_names(access.project.id)
+        .await
+        .map_err(|error| super::map_management_error(error, "机密名校验失败"))?;
     Ok(Json(
         names
             .into_iter()
@@ -150,43 +125,12 @@ pub async fn list_secrets(
     )
 )]
 pub async fn delete_secret(
-    State(state): State<AppState>,
+    State(app): State<ManagementApplication>,
     RequireAdmin(access): RequireAdmin,
     Path((_project_name, secret)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
-    validate_secret_name(&secret)?;
-    if !state.secrets.delete(access.project.id, &secret).await? {
-        return Err(ApiError::resource_not_found(format!(
-            "机密不存在：{secret}"
-        )));
-    }
-    // 审计（票 B2b-T7）：机密删除——detail 只记名，永不记值。
-    state
-        .audit
-        .insert(
-            now_ms(),
-            &access.operator,
-            sisyphus_store::security::audit::AuditEvent::SecretDeleted,
-            Some(&access.project.name),
-            Some(&serde_json::json!({ "secret": secret }).to_string()),
-        )
-        .await?;
+    app.delete_secret(&access.project, &secret, &access.operator)
+        .await
+        .map_err(|error| super::map_management_error(error, "机密名校验失败"))?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// 机密名校验：非空、env 键合法字符集（字母数字 + `_`）。非法即 422，
-/// 不落任何写入。DELETE 同走此校验（端点族规则统一——非法名按定义不可
-/// 能存在，422 先于 404 给出「名非法」而非「不存在」的语义）。
-fn validate_secret_name(name: &str) -> Result<(), ApiError> {
-    if is_valid_secret_name(name) {
-        Ok(())
-    } else {
-        Err(ApiError::validation(
-            "机密名校验失败",
-            vec![ValidationIssue {
-                path: "secret".into(),
-                message: "机密名须为非空、由字母数字与下划线组成（env 键字符集）".into(),
-            }],
-        ))
-    }
 }

@@ -22,11 +22,10 @@ use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::AppState;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::{RequireAdmin, RequireGlobalAdmin};
+use crate::application::management::Application as ManagementApplication;
 use crate::scm::{self, PlainScmCred, ProbeError, ScmBins};
-use sisyphus_store::database::now_ms;
 use sisyphus_store::projects::repository::ScmType;
 
 // ---------------------------------------------------------------------------
@@ -117,7 +116,7 @@ pub struct ScmCredentialRequest {
     )
 )]
 pub async fn scm_probe(
-    State(_state): State<AppState>,
+    State(_app): State<ManagementApplication>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
     body: Bytes,
 ) -> Result<Json<ScmProbeResponse>, ApiError> {
@@ -147,7 +146,7 @@ pub async fn scm_probe(
     )
 )]
 pub async fn scm_branches(
-    State(_state): State<AppState>,
+    State(_app): State<ManagementApplication>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
     body: Bytes,
 ) -> Result<Json<ScmBranchesResponse>, ApiError> {
@@ -187,12 +186,13 @@ pub async fn scm_branches(
     )
 )]
 pub async fn test_connection(
-    State(state): State<AppState>,
+    State(app): State<ManagementApplication>,
     RequireAdmin(access): RequireAdmin,
 ) -> Result<Json<ScmProbeResponse>, ApiError> {
-    let row = state.scm_credentials.get(access.project.id).await?;
-    let cred = scm::resolve_plain_cred(row, &state.master_key)
-        .map_err(|e| ApiError::internal("scm credential decrypt", &e))?;
+    let cred = app
+        .scm_credential(access.project.id)
+        .await
+        .map_err(|error| super::map_management_error(error, "SCM 凭据处理失败"))?;
     if access.project.scm_type == ScmType::None {
         return Ok(Json(ScmProbeResponse { head: None }));
     }
@@ -223,44 +223,19 @@ pub async fn test_connection(
     )
 )]
 pub async fn put_scm_credential(
-    State(state): State<AppState>,
+    State(app): State<ManagementApplication>,
     RequireAdmin(access): RequireAdmin,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
     let req: ScmCredentialRequest = parse_body(&body)?;
-    let username = req.username.filter(|s| !s.is_empty());
-    let ciphertext = match req.password.as_deref() {
-        Some(p) if !p.is_empty() => Some(
-            crate::security::encrypt(&state.master_key, p.as_bytes())
-                .map_err(|e| ApiError::internal("scm credential encrypt", &e))?,
-        ),
-        _ => None,
-    };
-    let clearing = username.is_none() && ciphertext.is_none();
-    state
-        .scm_credentials
-        .set(
-            access.project.id,
-            username.as_deref(),
-            ciphertext.as_deref(),
-            &access.operator,
-            now_ms(),
-        )
-        .await?;
-    // 审计（ADR-0015）：SCM 凭据 set/clear——detail 只记动作，永不记值。
-    state
-        .audit
-        .insert(
-            now_ms(),
-            &access.operator,
-            sisyphus_store::security::audit::AuditEvent::ScmCredentialSet,
-            Some(&access.project.name),
-            Some(
-                &serde_json::json!({ "action": if clearing { "clear" } else { "set" } })
-                    .to_string(),
-            ),
-        )
-        .await?;
+    app.put_scm_credential(
+        &access.project,
+        req.username,
+        req.password,
+        &access.operator,
+    )
+    .await
+    .map_err(|error| super::map_management_error(error, "SCM 凭据处理失败"))?;
     Ok(StatusCode::NO_CONTENT)
 }
 

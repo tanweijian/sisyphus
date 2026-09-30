@@ -4,5 +4,6 @@
 //! 或令牌生成细节。每个后端在组合根装配自己的适配器。
 
 pub(crate) mod identity;
+pub(crate) mod management;
 pub(crate) mod pat;
 pub(crate) mod setup;

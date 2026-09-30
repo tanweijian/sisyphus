@@ -25,6 +25,7 @@ use sisyphus_store::{
 use crate::api::error::ApiError;
 use crate::api::web;
 use crate::application::identity::Application as IdentityApplication;
+use crate::application::management::Application as ManagementApplication;
 use crate::application::setup::Application as SetupApplication;
 use crate::auth::SESSION_COOKIE_NAME;
 use crate::auth::session_id_hash;
@@ -62,6 +63,7 @@ struct Runtime {
     database_lock: Arc<tokio::sync::Mutex<Option<InstanceLock>>>,
     setup_app: SetupApplication,
     identity_app: IdentityApplication,
+    management_app: ManagementApplication,
     sessions: execution_grpc::PgSessions,
     s3: Option<Arc<S3Client>>,
 }
@@ -172,12 +174,15 @@ impl Runtime {
             config.registration_enabled,
             s3.clone(),
         );
+        let management_app =
+            ManagementApplication::postgres(persistence.clone(), config.master_key_path.clone());
         Ok(Self {
             config,
             persistence,
             database_lock,
             setup_app,
             identity_app,
+            management_app,
             sessions: execution_grpc::PgSessions::default(),
             s3,
         })
@@ -305,6 +310,10 @@ fn router(runtime: Runtime, web_dir: PathBuf) -> Router {
         .merge(crate::api::identity_protected_routes::<Runtime>(
             runtime.identity_app.clone(),
             None,
+        ))
+        .merge(crate::api::management_protected_routes::<Runtime>(
+            runtime.management_app.clone(),
+            runtime.identity_app.clone(),
         ))
         .merge(
             Router::new()

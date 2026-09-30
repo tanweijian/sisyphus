@@ -13,14 +13,14 @@ use axum::http::StatusCode;
 use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 
-use super::AppState;
 use super::auth::AuthContext;
-use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
+use super::error::{ApiError, ErrorBody, parse_body};
 use super::policy::{RequireAdmin, RequireGlobalAdmin, RequireViewer};
-use sisyphus_store::projects::repository::NewProject;
+use crate::application::management::{
+    Application as ManagementApplication, CreateProjectInput, UpdateProjectInput,
+};
 use sisyphus_store::projects::repository::Project;
 use sisyphus_store::projects::repository::ScmType;
-use sisyphus_store::projects::repository::UpdateProject;
 
 /// 仓库类型（API 形态；`git` / `svn` / `none`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -169,24 +169,18 @@ pub struct ListProjectsQuery {
     )
 )]
 pub async fn list(
-    State(state): State<AppState>,
+    State(app): State<ManagementApplication>,
     axum::Extension(auth): axum::Extension<AuthContext>,
     Query(query): Query<ListProjectsQuery>,
 ) -> Result<Json<Vec<ProjectResponse>>, ApiError> {
-    let projects = match query.permission {
-        None => {
-            state
-                .projects
-                .list_visible(auth.is_admin, auth.user_id)
-                .await?
-        }
-        Some(ListProjectsPermission::Admin) => {
-            state
-                .projects
-                .list_manageable(auth.is_admin, auth.user_id)
-                .await?
-        }
-    };
+    let projects = app
+        .list_projects(
+            auth.user_id,
+            auth.is_admin,
+            matches!(query.permission, Some(ListProjectsPermission::Admin)),
+        )
+        .await
+        .map_err(|error| super::map_management_error(error, "项目输入校验失败"))?;
     Ok(Json(projects.into_iter().map(Into::into).collect()))
 }
 
@@ -205,7 +199,7 @@ pub async fn list(
     )
 )]
 pub async fn create(
-    State(state): State<AppState>,
+    State(app): State<ManagementApplication>,
     axum::Extension(auth): axum::Extension<AuthContext>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<ProjectResponse>), ApiError> {
@@ -213,74 +207,20 @@ pub async fn create(
         return Err(ApiError::forbidden("创建项目为全局管理员专属操作"));
     }
     let req: CreateProjectRequest = parse_body(&body)?;
-    let issues = validate_create(&req);
-    if !issues.is_empty() {
-        return Err(ApiError::validation("项目输入校验失败", issues));
-    }
-
-    // SCM 凭据（可选，B5-T3）：先取出（加密落库在项目创建后，凭 project.id）。
-    // 用户名 trim、密码原样（密码可含首尾空白）；空串视为不设。
-    let scm_username = req
-        .scm_username
-        .as_ref()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let scm_password = req.scm_password.filter(|s| !s.is_empty());
-
-    let project = state
-        .projects
-        .create(NewProject {
-            name: req.name.trim().to_string(),
-            scm_type: req.scm_type.into(),
-            scm_url: req.scm_url.trim().to_string(),
-            default_branch: req
-                .default_branch
-                .map(|b| b.trim().to_string())
-                .filter(|b| !b.is_empty()),
-        })
-        .await?;
-    // 审计（票 B2b-T7，ADR-0015）：项目建——项目域事件记项目名（审计
-    // 保留名不保留引用，项目行随未来批次删除也不悬空）。
-    state
-        .audit
-        .insert(
-            sisyphus_store::database::now_ms(),
+    let project = app
+        .create_project(
             &auth.username,
-            sisyphus_store::security::audit::AuditEvent::ProjectCreated,
-            Some(&project.name),
-            None,
+            CreateProjectInput {
+                name: req.name,
+                scm_type: req.scm_type.into(),
+                scm_url: req.scm_url,
+                default_branch: req.default_branch,
+                scm_username: req.scm_username,
+                scm_password: req.scm_password,
+            },
         )
-        .await?;
-    // SCM 凭据落库（加密，复用机密同套 ADR-0015）+ 审计 set（永不记值）。
-    let scm_ciphertext = match scm_password.as_deref() {
-        Some(p) => Some(
-            crate::security::encrypt(&state.master_key, p.as_bytes())
-                .map_err(|e| ApiError::internal("scm credential encrypt", &e))?,
-        ),
-        None => None,
-    };
-    if scm_username.is_some() || scm_ciphertext.is_some() {
-        state
-            .scm_credentials
-            .set(
-                project.id,
-                scm_username.as_deref(),
-                scm_ciphertext.as_deref(),
-                &auth.username,
-                sisyphus_store::database::now_ms(),
-            )
-            .await?;
-        state
-            .audit
-            .insert(
-                sisyphus_store::database::now_ms(),
-                &auth.username,
-                sisyphus_store::security::audit::AuditEvent::ScmCredentialSet,
-                Some(&project.name),
-                Some(&serde_json::json!({ "action": "set" }).to_string()),
-            )
-            .await?;
-    }
+        .await
+        .map_err(|error| super::map_management_error(error, "项目输入校验失败"))?;
     Ok((StatusCode::CREATED, Json(project.into())))
 }
 
@@ -321,33 +261,21 @@ pub async fn get_one(
     )
 )]
 pub async fn update(
-    State(state): State<AppState>,
+    State(app): State<ManagementApplication>,
     RequireAdmin(access): RequireAdmin,
     body: Bytes,
 ) -> Result<Json<ProjectResponse>, ApiError> {
     let req: UpdateProjectRequest = parse_body(&body)?;
-    let issues = validate_update(&access.project, &req);
-    if !issues.is_empty() {
-        return Err(ApiError::validation("项目输入校验失败", issues));
-    }
-
-    let scm_url = req.scm_url.map(|url| url.trim().to_string());
-    let default_branch = req.default_branch.map(|branch| {
-        branch
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-    });
-    let updated = state
-        .projects
-        .update(
-            access.project.id,
-            &access.project.name,
-            UpdateProject {
-                scm_url,
-                default_branch,
+    let updated = app
+        .update_project(
+            &access.project,
+            UpdateProjectInput {
+                scm_url: req.scm_url,
+                default_branch: req.default_branch,
             },
         )
-        .await?;
+        .await
+        .map_err(|error| super::map_management_error(error, "项目输入校验失败"))?;
     Ok(Json(updated.into()))
 }
 
@@ -365,7 +293,7 @@ pub async fn update(
     )
 )]
 pub async fn remove(
-    State(state): State<AppState>,
+    State(app): State<ManagementApplication>,
     RequireGlobalAdmin(auth): RequireGlobalAdmin,
     Path(name): Path<String>,
 ) -> Result<
@@ -375,89 +303,12 @@ pub async fn remove(
     ),
     ApiError,
 > {
-    let project = state
-        .projects
-        .get_by_name(&name)
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found(format!("项目 {name} 不存在")))?;
-    let job = state
-        .persistence
-        .deletions()
-        .enqueue_project(project.id, &auth.username)
+    let job = app
+        .delete_project(&name, &auth.username)
         .await
-        .map_err(|error| match error {
-            sisyphus_store::database::StoreError::Conflict(message) => ApiError::conflict(message),
-            sisyphus_store::database::StoreError::NotFound(_) => {
-                ApiError::resource_not_found(format!("项目 {name} 不存在"))
-            }
-            other => ApiError::internal("项目删除入队", &other),
-        })?;
-    state
-        .audit
-        .insert(
-            sisyphus_store::database::now_ms(),
-            &auth.username,
-            sisyphus_store::security::audit::AuditEvent::ProjectDeletionRequested,
-            Some(&name),
-            Some(&serde_json::json!({ "deletion_id": job.id }).to_string()),
-        )
-        .await?;
-    Ok((StatusCode::ACCEPTED, Json(job)))
-}
-
-/// 创建项目的字段校验（轻量输入面；pipeline 定义的重校验在 model 单一事实源）。
-pub(crate) fn validate_create(req: &CreateProjectRequest) -> Vec<ValidationIssue> {
-    let mut issues = Vec::new();
-    if req.name.trim().is_empty() {
-        issues.push(ValidationIssue {
-            path: "name".into(),
-            message: "项目名不能为空".into(),
-        });
-    }
-    if req.scm_type != ScmTypeDto::None && req.scm_url.trim().is_empty() {
-        issues.push(ValidationIssue {
-            path: "scm_url".into(),
-            message: "仓库 URL 不能为空".into(),
-        });
-    }
-    if matches!(req.scm_type, ScmTypeDto::Svn | ScmTypeDto::None) && req.default_branch.is_some() {
-        issues.push(ValidationIssue {
-            path: "default_branch".into(),
-            message: "该项目类型无分支概念，不支持默认分支".into(),
-        });
-    }
-    issues
-}
-
-/// 编辑项目的字段校验，与前端编辑契约保持一致。
-pub(crate) fn validate_update(
-    project: &Project,
-    req: &UpdateProjectRequest,
-) -> Vec<ValidationIssue> {
-    let mut issues = Vec::new();
-    if let Some(url) = req.scm_url.as_deref() {
-        let trimmed = url.trim();
-        if trimmed.is_empty() {
-            issues.push(ValidationIssue {
-                path: "scm_url".into(),
-                message: "仓库 URL 不能为空".into(),
-            });
-        } else if !(trimmed.starts_with("http://") || trimmed.starts_with("https://"))
-            || trimmed.len() <= trimmed.find("://").map_or(0, |index| index + 3)
-        {
-            issues.push(ValidationIssue {
-                path: "scm_url".into(),
-                message: "仓库 URL 需以 http:// 或 https:// 开头".into(),
-            });
-        }
-    }
-    if matches!(project.scm_type, ScmType::Svn | ScmType::None)
-        && req.default_branch.as_ref().is_some_and(Option::is_some)
-    {
-        issues.push(ValidationIssue {
-            path: "default_branch".into(),
-            message: "该项目类型无分支概念，不支持默认分支".into(),
-        });
-    }
-    issues
+        .map_err(|error| super::map_management_error(error, "项目删除失败"))?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(super::deletions::deletion_response(job)),
+    ))
 }

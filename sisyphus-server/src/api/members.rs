@@ -11,9 +11,11 @@ use axum::extract::State;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::AppState;
-use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
+use super::error::{ApiError, ErrorBody, parse_body};
 use super::policy::RequireAdmin;
+use crate::application::management::{
+    Application as ManagementApplication, MemberAssignment as ManagementMemberAssignment,
+};
 use crate::auth::Role;
 use sisyphus_store::projects::members::MemberRow;
 
@@ -101,10 +103,13 @@ impl From<MemberRow> for MemberResponse {
     )
 )]
 pub async fn list(
-    State(state): State<AppState>,
+    State(app): State<ManagementApplication>,
     RequireAdmin(access): RequireAdmin,
 ) -> Result<Json<Vec<MemberResponse>>, ApiError> {
-    let rows = state.members.list_by_project(access.project.id).await?;
+    let rows = app
+        .list_members(access.project.id)
+        .await
+        .map_err(|error| super::map_management_error(error, "成员清单校验失败"))?;
     Ok(Json(rows.into_iter().map(Into::into).collect()))
 }
 
@@ -125,71 +130,25 @@ pub async fn list(
     )
 )]
 pub async fn replace(
-    State(state): State<AppState>,
+    State(app): State<ManagementApplication>,
     RequireAdmin(access): RequireAdmin,
     body: Bytes,
 ) -> Result<Json<Vec<MemberResponse>>, ApiError> {
     let assignments: Vec<MemberAssignment> = parse_body(&body)?;
 
-    // 先整组校验（用户名非空、不重复），再整组解析用户名 → id：任一用户
-    // 不存在即 422 且不落任何变更（replace_all 的事务只兜底部分失败）。
-    let mut issues = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for (i, assignment) in assignments.iter().enumerate() {
-        let username = assignment.username.trim();
-        if username.is_empty() {
-            issues.push(ValidationIssue {
-                path: format!("members[{i}].username"),
-                message: "用户名不能为空".into(),
-            });
-        } else if !seen.insert(username) {
-            issues.push(ValidationIssue {
-                path: format!("members[{i}].username"),
-                message: format!("成员清单中用户名重复：{username}"),
-            });
-        }
-    }
-    let mut resolved = Vec::with_capacity(assignments.len());
-    for (i, assignment) in assignments.iter().enumerate() {
-        let username = assignment.username.trim();
-        if username.is_empty() {
-            continue; // 空名已在上面记过 issue
-        }
-        match state.users.get_by_username(username).await? {
-            Some(user) => resolved.push((user.id, assignment.role.into())),
-            None => issues.push(ValidationIssue {
-                path: format!("members[{i}].username"),
-                message: format!("用户不存在：{username}"),
-            }),
-        }
-    }
-    if !issues.is_empty() {
-        return Err(ApiError::validation("成员清单校验失败", issues));
-    }
-
-    state
-        .members
-        .replace_all(access.project.id, &resolved)
-        .await?;
-    let rows = state.members.list_by_project(access.project.id).await?;
-    // 审计（票 B2b-T7，ADR-0015）：成员角色变更（整组分配）——detail 记
-    // 落定清单（用户名 + 角色），回放可还原「谁在何时被配成什么」。
-    let detail = serde_json::json!({
-        "members": rows.iter().map(|row| {
-            let role = RoleDto::from(Role::from(row.role));
-            serde_json::json!({ "username": row.username, "role": role })
-        }).collect::<Vec<_>>()
-    })
-    .to_string();
-    state
-        .audit
-        .insert(
-            sisyphus_store::database::now_ms(),
+    let rows = app
+        .replace_members(
+            &access.project,
             &access.operator,
-            sisyphus_store::security::audit::AuditEvent::MemberRolesChanged,
-            Some(&access.project.name),
-            Some(&detail),
+            assignments
+                .into_iter()
+                .map(|assignment| ManagementMemberAssignment {
+                    username: assignment.username,
+                    role: assignment.role.into(),
+                })
+                .collect(),
         )
-        .await?;
+        .await
+        .map_err(|error| super::map_management_error(error, "成员清单校验失败"))?;
     Ok(Json(rows.into_iter().map(Into::into).collect()))
 }

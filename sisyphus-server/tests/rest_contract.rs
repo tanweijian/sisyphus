@@ -9,7 +9,8 @@ use std::{
     convert::Infallible,
     fs,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    path::Path,
+    path::{Path, PathBuf},
+    process::Command,
     sync::Arc,
 };
 
@@ -43,6 +44,53 @@ const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 52_000
 /// difference so a later application-seam migration can remove it deliberately.
 const CONTRACT_EXCEPTIONS: &[&str] =
     &["GET /healthz: SQLite returns 200 {status:ok}; PostgreSQL retains 204"];
+
+fn bare_git_repository() -> (TempDir, PathBuf, String) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
+    fs::create_dir_all(&root).expect("test root");
+    let dir = tempfile::tempdir_in(root).expect("SCM fixture directory");
+    let source = dir.path().join("source");
+    fs::create_dir_all(&source).expect("SCM source directory");
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(&source)
+            .output()
+            .expect("git command");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    };
+    git(&["init", "--quiet"]);
+    git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+    git(&["config", "user.email", "contract@sisyphus.local"]);
+    git(&["config", "user.name", "Contract Test"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    fs::write(source.join("README.md"), "contract\n").expect("SCM fixture file");
+    git(&["add", "README.md"]);
+    git(&["commit", "--quiet", "-m", "contract"]);
+    let head = String::from_utf8(git(&["rev-parse", "HEAD"]).stdout)
+        .expect("git head utf8")
+        .trim()
+        .to_owned();
+    git(&["branch", "dev"]);
+    let bare = dir.path().join("bare.git");
+    let output = Command::new("git")
+        .args(["clone", "--bare", "--quiet"])
+        .arg(&source)
+        .arg(&bare)
+        .output()
+        .expect("git clone --bare");
+    assert!(
+        output.status.success(),
+        "git clone --bare: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (dir, bare, head)
+}
 
 #[derive(Clone, Copy, Debug)]
 enum Backend {
@@ -761,16 +809,383 @@ async fn run_contract_suite(app: ContractApp) {
     );
     assert!(!audit.to_string().contains(smtp_secret));
 
+    let (_scm_fixture, scm_url, scm_head) = bare_git_repository();
     let project = request(
         &app,
         "POST",
         "/api/v1/projects",
-        Some(r#"{"name":"contract-project","scm_type":"git","scm_url":"https://example.com/repo","default_branch":"main"}"#),
+        Some(
+            &serde_json::json!({
+                "name": "contract-project",
+                "scm_type": "git",
+                "scm_url": scm_url,
+                "default_branch": "main",
+            })
+            .to_string(),
+        ),
         Some(&cookie),
     )
     .await;
     assert_eq!(project.status(), StatusCode::CREATED);
     assert_eq!(json(project).await["name"], "contract-project");
+
+    let hidden = request(
+        &app,
+        "GET",
+        "/api/v1/projects/contract-project",
+        None,
+        Some(&viewer_cookie),
+    )
+    .await;
+    assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+
+    let invalid_members = request(
+        &app,
+        "PUT",
+        "/api/v1/projects/contract-project/members",
+        Some(
+            r#"[{"username":"contract-viewer","role":"viewer"},{"username":"contract-viewer","role":"runner"}]"#,
+        ),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(invalid_members.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let members = request(
+        &app,
+        "PUT",
+        "/api/v1/projects/contract-project/members",
+        Some(r#"[{"username":"contract-viewer","role":"viewer"}]"#),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(members.status(), StatusCode::OK);
+    assert_eq!(json(members).await[0]["role"], "viewer");
+
+    let visible = request(
+        &app,
+        "GET",
+        "/api/v1/projects/contract-project",
+        None,
+        Some(&viewer_cookie),
+    )
+    .await;
+    assert_eq!(visible.status(), StatusCode::OK);
+    assert_eq!(json(visible).await["effective_role"], "viewer");
+
+    let viewer_update = request(
+        &app,
+        "PATCH",
+        "/api/v1/projects/contract-project",
+        Some(r#"{"scm_url":"https://example.com/forbidden"}"#),
+        Some(&viewer_cookie),
+    )
+    .await;
+    assert_eq!(viewer_update.status(), StatusCode::FORBIDDEN);
+
+    let viewer_secret = request(
+        &app,
+        "PUT",
+        "/api/v1/projects/contract-project/secrets/DEPLOY_TOKEN",
+        Some(r#"{"value":"must-not-persist"}"#),
+        Some(&viewer_cookie),
+    )
+    .await;
+    assert_eq!(viewer_secret.status(), StatusCode::FORBIDDEN);
+
+    let secret_value = "contract-secret-plaintext";
+    let secret = request(
+        &app,
+        "PUT",
+        "/api/v1/projects/contract-project/secrets/DEPLOY_TOKEN",
+        Some(&serde_json::json!({ "value": secret_value }).to_string()),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(secret.status(), StatusCode::NO_CONTENT);
+    let overwrite = request(
+        &app,
+        "PUT",
+        "/api/v1/projects/contract-project/secrets/DEPLOY_TOKEN",
+        Some(r#"{"value":"replacement-secret"}"#),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(overwrite.status(), StatusCode::NO_CONTENT);
+    let secrets = request(
+        &app,
+        "GET",
+        "/api/v1/projects/contract-project/secrets",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(secrets.status(), StatusCode::OK);
+    let secrets = json(secrets).await;
+    assert_eq!(secrets, serde_json::json!([{ "name": "DEPLOY_TOKEN" }]));
+    assert!(!secrets.to_string().contains(secret_value));
+
+    let pipeline = serde_json::json!({
+        "name": "contract-pipeline",
+        "stages": [{
+            "name": "build",
+            "jobs": [{
+                "name": "compile",
+                "steps": [{"type": "shell", "config": {"command": "echo ok"}}]
+            }]
+        }]
+    });
+    let pipeline = request(
+        &app,
+        "PUT",
+        "/api/v1/projects/contract-project/pipelines/contract-pipeline",
+        Some(&pipeline.to_string()),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(pipeline.status(), StatusCode::OK);
+
+    let favorite = request(
+        &app,
+        "PUT",
+        "/api/v1/user/pipeline-favorites/contract-project/contract-pipeline",
+        None,
+        Some(&viewer_cookie),
+    )
+    .await;
+    assert_eq!(favorite.status(), StatusCode::NO_CONTENT);
+    let favorites = request(
+        &app,
+        "GET",
+        "/api/v1/user/pipeline-favorites",
+        None,
+        Some(&viewer_cookie),
+    )
+    .await;
+    assert_eq!(favorites.status(), StatusCode::OK);
+    assert_eq!(json(favorites).await[0]["pipeline"], "contract-pipeline");
+
+    let favorite_removed = request(
+        &app,
+        "DELETE",
+        "/api/v1/user/pipeline-favorites/contract-project/contract-pipeline",
+        None,
+        Some(&viewer_cookie),
+    )
+    .await;
+    assert_eq!(favorite_removed.status(), StatusCode::NO_CONTENT);
+    let favorites = request(
+        &app,
+        "GET",
+        "/api/v1/user/pipeline-favorites",
+        None,
+        Some(&viewer_cookie),
+    )
+    .await;
+    assert_eq!(json(favorites).await, serde_json::json!([]));
+
+    let credential = request(
+        &app,
+        "PUT",
+        "/api/v1/projects/contract-project/scm-credential",
+        Some(r#"{"username":"git-user","password":"git-secret"}"#),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(credential.status(), StatusCode::NO_CONTENT);
+
+    let stored_probe = request(
+        &app,
+        "POST",
+        "/api/v1/projects/contract-project/test-connection",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(stored_probe.status(), StatusCode::OK);
+    assert_eq!(json(stored_probe).await["head"], scm_head);
+
+    let branches = request(
+        &app,
+        "POST",
+        "/api/v1/projects/scm-branches",
+        Some(&serde_json::json!({ "scm_url": scm_url }).to_string()),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(branches.status(), StatusCode::OK);
+    let branches = json(branches).await;
+    assert_eq!(branches["default_branch"], "main");
+    assert!(
+        branches["branches"]
+            .as_array()
+            .expect("branch list")
+            .iter()
+            .any(|branch| branch["name"] == "dev")
+    );
+
+    let bad_scm_password = "contract-probe-secret";
+    let failed_probe = request(
+        &app,
+        "POST",
+        "/api/v1/projects/scm-probe",
+        Some(
+            &serde_json::json!({
+                "scm_type": "git",
+                "scm_url": scm_url.join("missing.git"),
+                "username": "contract-probe-user",
+                "password": bad_scm_password,
+            })
+            .to_string(),
+        ),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(failed_probe.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let failed_probe = json(failed_probe).await.to_string();
+    assert!(!failed_probe.contains("contract-probe-user"));
+    assert!(!failed_probe.contains(bad_scm_password));
+
+    let updated = request(
+        &app,
+        "PATCH",
+        "/api/v1/projects/contract-project",
+        Some(r#"{"scm_url":"https://example.com/updated"}"#),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(updated.status(), StatusCode::OK);
+    assert_eq!(
+        json(updated).await["scm_url"],
+        "https://example.com/updated"
+    );
+
+    let deleted_secret = request(
+        &app,
+        "DELETE",
+        "/api/v1/projects/contract-project/secrets/DEPLOY_TOKEN",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(deleted_secret.status(), StatusCode::NO_CONTENT);
+
+    let members = request(
+        &app,
+        "PUT",
+        "/api/v1/projects/contract-project/members",
+        Some("[]"),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(members.status(), StatusCode::OK);
+    assert_eq!(json(members).await, serde_json::json!([]));
+    let hidden_after_member_removal = request(
+        &app,
+        "GET",
+        "/api/v1/projects/contract-project",
+        None,
+        Some(&viewer_cookie),
+    )
+    .await;
+    assert_eq!(hidden_after_member_removal.status(), StatusCode::NOT_FOUND);
+
+    let slice_audit = request(&app, "GET", "/api/v1/audit", None, Some(&cookie)).await;
+    assert_eq!(slice_audit.status(), StatusCode::OK);
+    let slice_audit = json(slice_audit).await;
+    let slice_audit_dump = slice_audit.to_string();
+    for event in [
+        "project_created",
+        "member_roles_changed",
+        "secret_created",
+        "secret_overwritten",
+        "secret_deleted",
+        "scm_credential_set",
+    ] {
+        assert!(
+            slice_audit
+                .as_array()
+                .expect("audit list")
+                .iter()
+                .any(|entry| entry["event"] == event),
+            "missing audit event {event}"
+        );
+    }
+    assert!(!slice_audit_dump.contains(secret_value));
+    assert!(!slice_audit_dump.contains("replacement-secret"));
+    assert!(!slice_audit_dump.contains("git-secret"));
+
+    let queued_build = request(
+        &app,
+        "POST",
+        "/api/v1/projects/contract-project/pipelines/contract-pipeline/builds",
+        Some("{}"),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(queued_build.status(), StatusCode::ACCEPTED);
+    let blocked_delete = request(
+        &app,
+        "DELETE",
+        "/api/v1/projects/contract-project",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(blocked_delete.status(), StatusCode::CONFLICT);
+    let cancelled_build = request(
+        &app,
+        "POST",
+        "/api/v1/projects/contract-project/pipelines/contract-pipeline/builds/1/cancel",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(cancelled_build.status(), StatusCode::ACCEPTED);
+
+    let deleted = request(
+        &app,
+        "DELETE",
+        "/api/v1/projects/contract-project",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(deleted.status(), StatusCode::ACCEPTED);
+    assert_eq!(json(deleted).await["scope"], "project");
+    let deletion_jobs = request(
+        &app,
+        "GET",
+        "/api/v1/project-deletions",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(deletion_jobs.status(), StatusCode::OK);
+    assert_eq!(
+        json(deletion_jobs).await["items"][0]["project_name"],
+        "contract-project"
+    );
+    let frozen = request(
+        &app,
+        "GET",
+        "/api/v1/projects/contract-project",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(frozen.status(), StatusCode::NOT_FOUND);
+
+    let deletion_audit = request(&app, "GET", "/api/v1/audit", None, Some(&cookie)).await;
+    assert_eq!(deletion_audit.status(), StatusCode::OK);
+    assert!(
+        json(deletion_audit)
+            .await
+            .as_array()
+            .expect("audit list")
+            .iter()
+            .any(|entry| entry["event"] == "project_deletion_requested")
+    );
 
     // Agent-token endpoint: create an Agent through the protected admin route,
     // then exercise the public one-time registration-code exchange.

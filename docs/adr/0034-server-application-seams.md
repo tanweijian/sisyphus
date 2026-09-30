@@ -16,6 +16,12 @@ PAT 管理的 seam 位于 `sisyphus-server/src/application/pat.rs`：它统一�
 请求/响应 DTO 与 `ApiError` 映射；PostgreSQL runtime 的路由适配器只负责取得认证
 用户、CSRF 判定和调用同一应用能力，因此不再保留第二份 PAT 业务流程。
 
+项目管理 seam 位于 `sisyphus-server/src/application/management.rs`：Project 元数据、
+成员与权限、个人收藏、任务机密、SCM 凭据以及项目异步删除在此统一双后端 dispatch、
+校验、加密与审计。`api` 下对应模块继续拥有 HTTP DTO、认证上下文、授权 extractor
+和协议错误映射；PostgreSQL runtime 不再保留这些端点的第二套 handler。Pipeline 与
+Trigger 仍按后续垂直切片迁移，不因项目授权共用而提前并入本 seam。
+
 ## 约束
 
 后续垂直切片应复制以下形态：

@@ -13,7 +13,37 @@ use super::{
     error::ApiError,
     policy::{RequireAdmin, RequireGlobalAdmin},
 };
-use sisyphus_store::artifacts::deletions::DeletionJob;
+use crate::application::management::{
+    Application as ManagementApplication, DeletionJob as ApplicationDeletionJob,
+    DeletionScope as ApplicationDeletionScope, DeletionState as ApplicationDeletionState,
+};
+use sisyphus_store::artifacts::deletions::{DeletionJob, DeletionScope, DeletionState};
+
+pub(crate) fn deletion_response(row: ApplicationDeletionJob) -> DeletionJob {
+    DeletionJob {
+        id: row.id,
+        project_id: row.project_id,
+        project_name: row.project_name,
+        scope: match row.scope {
+            ApplicationDeletionScope::Set => DeletionScope::Set,
+            ApplicationDeletionScope::Build => DeletionScope::Build,
+            ApplicationDeletionScope::Project => DeletionScope::Project,
+        },
+        state: match row.state {
+            ApplicationDeletionState::Queued => DeletionState::Queued,
+            ApplicationDeletionState::Running => DeletionState::Running,
+            ApplicationDeletionState::Failed => DeletionState::Failed,
+            ApplicationDeletionState::Completed => DeletionState::Completed,
+        },
+        pipeline_name: row.pipeline_name,
+        build_number: row.build_number,
+        set_id: row.set_id,
+        attempts: row.attempts,
+        last_error: row.last_error,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    }
+}
 
 #[derive(Debug, Serialize, ToSchema)]
 /// 删除任务列表响应。
@@ -42,7 +72,9 @@ pub async fn list(
             .persistence
             .deletions()
             .list_by_project(access.project.id)
-            .await?,
+            .await?
+            .into_iter()
+            .collect(),
     }))
 }
 
@@ -82,15 +114,17 @@ pub async fn retry(
     )
 )]
 pub async fn list_projects(
-    State(state): State<AppState>,
+    State(app): State<ManagementApplication>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
 ) -> Result<Json<DeletionJobsResponse>, ApiError> {
     Ok(Json(DeletionJobsResponse {
-        items: state
-            .persistence
-            .deletions()
+        items: app
             .list_project_deletions()
-            .await?,
+            .await
+            .map_err(|error| super::map_management_error(error, "项目删除队列读取失败"))?
+            .into_iter()
+            .map(deletion_response)
+            .collect(),
     }))
 }
 
@@ -106,15 +140,13 @@ pub async fn list_projects(
     )
 )]
 pub async fn retry_project(
-    State(state): State<AppState>,
+    State(app): State<ManagementApplication>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
     Path(id): Path<i64>,
 ) -> Result<(StatusCode, Json<DeletionJob>), ApiError> {
-    let job = state
-        .persistence
-        .deletions()
-        .retry_project(id)
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found("项目删除任务不存在"))?;
-    Ok((StatusCode::ACCEPTED, Json(job)))
+    let job = app
+        .retry_project_deletion(id)
+        .await
+        .map_err(|error| super::map_management_error(error, "项目删除任务重试失败"))?;
+    Ok((StatusCode::ACCEPTED, Json(deletion_response(job))))
 }
