@@ -4,7 +4,7 @@
 //! 的指标增量与鉴权开关两态（`[metrics] auth` 默认开 → 401，关 → 公开）。
 //!
 //! 形态基准：`sched_closed_loop`（真实调度 + 真实 gRPC + fake Agent 全链路）
-//! 与 REST 组合根（`common::TestApp`）合流——同一 AppState 喂 REST 面与
+//! 与 REST 组合根（`common::TestApp`）合流——同一 Server 喂 REST 面与
 //! 调度/gRPC 面（生产 main.rs 同源装配）。fake Agent 持 proto 契约在真实
 //! 装配下工作，不 spawn 进程。
 //!
@@ -23,7 +23,7 @@ use sisyphus_proto::agent::{
 };
 use sisyphus_server::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
 use sisyphus_server::engine::{StartBuildInput, TriggerDetail};
-use sisyphus_server::{api, grpc, sched};
+use sisyphus_server::{grpc, sched};
 use sisyphus_store::agents::sqlite::NewAgent;
 use sisyphus_store::execution::builds::BuildStatus;
 use sisyphus_store::execution::builds::TriggerSource;
@@ -68,7 +68,7 @@ async fn harness() -> Harness {
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = api::AppState::from_persistence(
+    let state = sisyphus_server::Server::from_persistence(
         sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
         ),
@@ -80,7 +80,7 @@ async fn harness() -> Harness {
         sisyphus_server::config::DEFAULT_METRICS_AUTH,
     )
     .await
-    .expect("装配 AppState");
+    .expect("装配 Server");
     let app = test_app_from_state(state.clone(), dir.path());
 
     let sessions = Arc::new(grpc::SessionRegistry::new());
@@ -102,7 +102,11 @@ async fn harness() -> Harness {
     let grpc_scheduler = scheduler_handle;
     let grpc_handle = tokio::spawn(async move {
         tonic::transport::Server::builder()
-            .add_service(grpc::service(grpc_state, grpc_sessions, grpc_scheduler))
+            .add_service(grpc::service(
+                grpc_state.grpc_runtime(),
+                grpc_sessions,
+                grpc_scheduler,
+            ))
             .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
             .await
             .expect("serve");
@@ -526,7 +530,7 @@ async fn metrics_public_when_auth_disabled() {
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = api::AppState::from_persistence(
+    let state = sisyphus_server::Server::from_persistence(
         sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
         ),
@@ -538,7 +542,7 @@ async fn metrics_public_when_auth_disabled() {
         false,
     )
     .await
-    .expect("装配 AppState");
+    .expect("装配 Server");
     let app = test_app_from_state(state, dir.path());
 
     let resp = common::get(&app, "/metrics").await;

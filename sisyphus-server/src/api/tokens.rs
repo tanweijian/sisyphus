@@ -86,52 +86,6 @@ pub(crate) async fn create(
     body: Bytes,
 ) -> Result<(StatusCode, Json<CreatedTokenResponse>), ApiError> {
     let req: CreateTokenRequest = parse_body(&body)?;
-    create_with_app(&app, &auth, req).await
-}
-
-/// 列出当前用户全部 PAT（按创建时间升序；无值形态）。
-#[utoipa::path(
-    get,
-    path = "/api/v1/auth/tokens",
-    tag = "auth",
-    responses(
-        (status = 200, description = "当前用户的 PAT 清单（名 / 创建时间 / 过期，永不含令牌值）", body = [TokenResponse]),
-        (status = 401, description = "未认证", body = ErrorBody),
-    )
-)]
-pub(crate) async fn list(
-    State(app): State<Application>,
-    axum::Extension(auth): axum::Extension<AuthContext>,
-) -> Result<Json<Vec<TokenResponse>>, ApiError> {
-    list_with_app(&app, &auth).await
-}
-
-/// 吊销 PAT（删行，下一请求即 401）。
-#[utoipa::path(
-    delete,
-    path = "/api/v1/auth/tokens/{id}",
-    tag = "auth",
-    params(("id" = i64, Path, description = "PAT 行 id（列表返回的 id）")),
-    responses(
-        (status = 204, description = "已吊销：行已删，该令牌即刻失效"),
-        (status = 401, description = "未认证", body = ErrorBody),
-        (status = 404, description = "id 不存在或不属于当前用户（不暴露存在性）", body = ErrorBody),
-    )
-)]
-pub(crate) async fn revoke(
-    State(app): State<Application>,
-    axum::Extension(auth): axum::Extension<AuthContext>,
-    Path(id): Path<String>,
-) -> Result<StatusCode, ApiError> {
-    revoke_with_app(&app, &auth, id).await
-}
-
-/// 将 SQLite/ PostgreSQL 适配器共用的创建应用能力接入 HTTP。
-pub(crate) async fn create_with_app(
-    app: &Application,
-    auth: &AuthContext,
-    req: CreateTokenRequest,
-) -> Result<(StatusCode, Json<CreatedTokenResponse>), ApiError> {
     let created = app
         .create(
             auth.user_id,
@@ -156,20 +110,40 @@ pub(crate) async fn create_with_app(
     ))
 }
 
-/// 将共用 PAT 列表应用能力接入 HTTP。
-pub(crate) async fn list_with_app(
-    app: &Application,
-    auth: &AuthContext,
+/// 列出当前用户全部 PAT（按创建时间升序；无值形态）。
+#[utoipa::path(
+    get,
+    path = "/api/v1/auth/tokens",
+    tag = "auth",
+    responses(
+        (status = 200, description = "当前用户的 PAT 清单（名 / 创建时间 / 过期，永不含令牌值）", body = [TokenResponse]),
+        (status = 401, description = "未认证", body = ErrorBody),
+    )
+)]
+pub(crate) async fn list(
+    State(app): State<Application>,
+    axum::Extension(auth): axum::Extension<AuthContext>,
 ) -> Result<Json<Vec<TokenResponse>>, ApiError> {
     let rows = app.list(auth.user_id).await.map_err(map_pat_error)?;
     Ok(Json(rows.into_iter().map(Into::into).collect()))
 }
 
-/// 将共用 PAT 吊销应用能力接入 HTTP。
-pub(crate) async fn revoke_with_app(
-    app: &Application,
-    auth: &AuthContext,
-    id: String,
+/// 吊销 PAT（删行，下一请求即 401）。
+#[utoipa::path(
+    delete,
+    path = "/api/v1/auth/tokens/{id}",
+    tag = "auth",
+    params(("id" = i64, Path, description = "PAT 行 id（列表返回的 id）")),
+    responses(
+        (status = 204, description = "已吊销：行已删，该令牌即刻失效"),
+        (status = 401, description = "未认证", body = ErrorBody),
+        (status = 404, description = "id 不存在或不属于当前用户（不暴露存在性）", body = ErrorBody),
+    )
+)]
+pub(crate) async fn revoke(
+    State(app): State<Application>,
+    axum::Extension(auth): axum::Extension<AuthContext>,
+    Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let id = id
         .parse::<i64>()

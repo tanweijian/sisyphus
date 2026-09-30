@@ -17,7 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
 async fn rest_and_grpc_serve_side_by_side() {
-    // 与二进制 main 相同的装配：REST 走 api::router(AppState, web 覆盖目录)
+    // 与二进制 main 相同的装配：REST 走 api::router(Server, web 覆盖目录)
     // （池经 SQLite 适配器 bootstrap），gRPC 走 grpc::service()。
     let dir = tempfile::tempdir().expect("临时数据目录");
     let pool = sqlite_fixture::migrated_pool(dir.path())
@@ -28,7 +28,7 @@ async fn rest_and_grpc_serve_side_by_side() {
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = api::AppState::from_persistence(
+    let state = sisyphus_server::Server::from_persistence(
         sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool),
         ),
@@ -40,7 +40,7 @@ async fn rest_and_grpc_serve_side_by_side() {
         sisyphus_server::config::DEFAULT_METRICS_AUTH,
     )
     .await
-    .expect("装配 AppState");
+    .expect("装配 Server");
     let web_override_dir = dir.path().join(sisyphus_server::config::WEB_DIR);
 
     // 建一个 Agent 条目（票 #47 起通道认证 Bearer sisa_ token）：握手
@@ -75,13 +75,20 @@ async fn rest_and_grpc_serve_side_by_side() {
     let sessions = Arc::new(grpc::SessionRegistry::new());
     let scheduler = sisyphus_server::sched::SchedulerHandle::discard();
     let rest = tokio::spawn(async move {
-        axum::serve(rest_listener, api::router(state, web_override_dir))
-            .await
-            .expect("REST serve")
+        axum::serve(
+            rest_listener,
+            api::router(state.http_state(), web_override_dir),
+        )
+        .await
+        .expect("REST serve")
     });
     let grpc = tokio::spawn(async move {
         tonic::transport::Server::builder()
-            .add_service(grpc::service(grpc_state, sessions, scheduler))
+            .add_service(grpc::service(
+                grpc_state.grpc_runtime(),
+                sessions,
+                scheduler,
+            ))
             .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(
                 grpc_listener,
             ))

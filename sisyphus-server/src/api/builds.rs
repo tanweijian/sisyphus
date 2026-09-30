@@ -32,10 +32,10 @@ use sisyphus_model::validate::BuildSnapshot;
 use utoipa::openapi::schema::{ObjectBuilder, Type};
 use utoipa::{IntoParams, ToSchema};
 
-use super::AppState;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::{RequireAdmin, RequireRunner, RequireViewer};
 use crate::application::execution::Application;
+use crate::application::transfer::Application as TransferApplication;
 use crate::engine::{ParameterOverride, StartBuildInput, TriggerDetail};
 use sisyphus_store::database::now_ms;
 use sisyphus_store::execution::JobStatus;
@@ -632,8 +632,8 @@ pub(crate) async fn detail(
         (status = 409, description = "运行中/排队构建不可删", body = ErrorBody),
     )
 )]
-pub async fn remove(
-    State(state): State<AppState>,
+pub(crate) async fn remove(
+    State(state): State<TransferApplication>,
     RequireAdmin(access): RequireAdmin,
     Path((_project, pipeline, number)): Path<(String, String, i64)>,
     Query(query): Query<DeleteBuildQuery>,
@@ -646,17 +646,11 @@ pub async fn remove(
     }
     // 数据裁剪（日志 + 本地产物文件/元数据 + 空目录回收；其它后端与
     // builds/jobs 记录保留）。
-    let artifacts_root = state.artifacts.root().to_path_buf();
-    state
-        .persistence
-        .delete_build_data(&artifacts_root, build.id, state.s3.as_deref())
-        .await?;
+    state.delete_build_data(build.id).await?;
     if !query.delete_s3_artifacts {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
     let job = state
-        .persistence
-        .deletions()
         .enqueue_build(access.project.id, build.id, &access.operator)
         .await?;
     Ok((StatusCode::ACCEPTED, Json(job)).into_response())
@@ -678,15 +672,13 @@ pub struct DeleteBuildQuery {
 /// extractor 裁决项目可见性，构建号不存在是第二层 404）。构建号 per-pipeline，
 /// 须带 pipeline_name 唯一定位（同号跨 pipeline 不串）。
 pub(crate) async fn load_build(
-    state: &AppState,
+    state: &TransferApplication,
     project_id: &i64,
     pipeline: &str,
     number: i64,
 ) -> Result<BuildRow, ApiError> {
     state
-        .persistence
-        .builds()
-        .get_by_number(*project_id, pipeline, number)
+        .build_by_number(*project_id, pipeline, number)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("构建 #{number} 不存在")))
 }

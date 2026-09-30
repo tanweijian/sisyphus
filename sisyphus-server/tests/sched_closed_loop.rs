@@ -26,7 +26,7 @@ use sisyphus_proto::agent::{
 };
 use sisyphus_server::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
 use sisyphus_server::engine::{StartBuildInput, TriggerDetail};
-use sisyphus_server::{api, grpc, sched};
+use sisyphus_server::{grpc, sched};
 use sisyphus_store::agents::sqlite::NewAgent;
 use sisyphus_store::execution::builds::BuildStatus;
 use sisyphus_store::execution::builds::TriggerSource;
@@ -50,7 +50,7 @@ fn version() -> Version {
 /// 进程内装配：真实 store（临时库）+ 组合根 + 真实调度循环（事件驱动）。
 struct Harness {
     _dir: tempfile::TempDir,
-    state: api::AppState,
+    state: sisyphus_server::Server,
     /// 真实调度循环（run 持有 receiver；JoinHandle 在此保活）。
     _sched: tokio::task::JoinHandle<()>,
     grpc_addr: std::net::SocketAddr,
@@ -67,7 +67,7 @@ async fn harness() -> Harness {
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = api::AppState::from_persistence(
+    let state = sisyphus_server::Server::from_persistence(
         sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
         ),
@@ -79,7 +79,7 @@ async fn harness() -> Harness {
         sisyphus_server::config::DEFAULT_METRICS_AUTH,
     )
     .await
-    .expect("装配 AppState");
+    .expect("装配 Server");
 
     let sessions = Arc::new(grpc::SessionRegistry::new());
     let dispatcher = Arc::new(grpc::GrpcDispatcher::new(sessions.clone()));
@@ -101,7 +101,11 @@ async fn harness() -> Harness {
     let grpc_scheduler = scheduler_handle;
     let grpc_handle = tokio::spawn(async move {
         tonic::transport::Server::builder()
-            .add_service(grpc::service(grpc_state, grpc_sessions, grpc_scheduler))
+            .add_service(grpc::service(
+                grpc_state.grpc_runtime(),
+                grpc_sessions,
+                grpc_scheduler,
+            ))
             .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
             .await
             .expect("serve");

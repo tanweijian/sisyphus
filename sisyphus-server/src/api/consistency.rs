@@ -1,5 +1,7 @@
 //! 管理员只读的 SQLite / 对象存储一致性检查（#133）。
 
+use crate::application::transfer::Application as TransferApplication;
+
 use axum::{
     Json,
     extract::{Query, State},
@@ -7,7 +9,7 @@ use axum::{
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
 
-use super::{AppState, error::ApiError, policy::RequireGlobalAdmin};
+use super::{error::ApiError, policy::RequireGlobalAdmin};
 use sisyphus_store::maintenance::ConsistencyReport;
 
 #[allow(missing_docs)]
@@ -29,8 +31,8 @@ pub struct ConsistencyQuery {
         (status = 403, description = "仅全局管理员可见", body = super::error::ErrorBody)
     )
 )]
-pub async fn get(
-    State(state): State<AppState>,
+pub(crate) async fn get(
+    State(state): State<TransferApplication>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
     Query(query): Query<ConsistencyQuery>,
 ) -> Result<Json<ConsistencyReport>, ApiError> {

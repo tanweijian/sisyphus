@@ -2,7 +2,7 @@
 
 ## 状态
 
-已接受（PAT 管理作为第一条 tracer bullet）。
+已接受；#193–#199 已完成双后端垂直切片与 Router 收口（父票 #189）。
 
 ## 决策
 
@@ -13,14 +13,14 @@ HTTP 状态码、SQLx 驱动类型或连接池。SQLite 与 PostgreSQL 的差异
 
 PAT 管理的 seam 位于 `sisyphus-server/src/application/pat.rs`：它统一令牌生成、
 哈希、名称/过期校验、唯一冲突重试、持久化和审计副作用。`api::tokens` 只负责
-请求/响应 DTO 与 `ApiError` 映射；PostgreSQL runtime 的路由适配器只负责取得认证
-用户、CSRF 判定和调用同一应用能力，因此不再保留第二份 PAT 业务流程。
+请求/响应 DTO 与 `ApiError` 映射。两个组合根注入同一 PAT 应用能力，共用认证与
+CSRF 中间件，不保留 PostgreSQL 专属 PAT 路由或转发 handler。
 
 项目管理 seam 位于 `sisyphus-server/src/application/management.rs`：Project 元数据、
 成员与权限、个人收藏、任务机密、SCM 凭据以及项目异步删除在此统一双后端 dispatch、
 校验、加密与审计。`api` 下对应模块继续拥有 HTTP DTO、认证上下文、授权 extractor
 和协议错误映射；PostgreSQL runtime 不再保留这些端点的第二套 handler。Pipeline 与
-Trigger 仍按后续垂直切片迁移，不因项目授权共用而提前并入本 seam。
+Trigger 属于下述 execution seam，复用 management 的项目权限能力。
 
 ## 约束
 
@@ -43,8 +43,8 @@ Trigger 仍按后续垂直切片迁移，不因项目授权共用而提前并入
 复用已有 `Engine` 与事件总线，PostgreSQL 复用 `PgEngine`，不将编排状态机复制到
 HTTP 模块。从失败任务重跑在两个后端均在仓储迁移后调用引擎推进，并读回构建。
 
-`api::execution_routes` 是该切片唯一的路由声明，两个运行面复用同一 handler、
-认证、CSRF 和项目权限 extractor。HTTP 保留 JSON/OpenAPI DTO 与协议校验，应用
+`api::execution_routes` 是该切片唯一的路由声明，共用 Router 统一安装认证与
+CSRF，handler 使用项目权限 extractor。HTTP 保留 JSON/OpenAPI DTO 与协议校验，应用
 能力负责 cron/poll spec 的领域校验、配置默认值和 poll 重启的基线重置。
 PostgreSQL 应用 adapter 读取初始化后可用的持久化能力，不为 Setup 打开 SQLite。
 
@@ -52,3 +52,39 @@ PostgreSQL 应用 adapter 读取初始化后可用的持久化能力，不为 Se
 应用层将同一份快照写入指标 recorder 并返回 HTTP DTO 所需的领域结果。
 `tests/rest_contract/execution.rs` 由已有双后端 Router harness 执行相同断言，覆盖
 并发首建、定义与快照、重跑、触发器配置、权限、审计语义和指标双消费。
+
+## 双后端 Router 与组合根收口（#199）
+
+`Server` 是 SQLite 的进程组合根，拥有仓储、引擎、调度、会话和配置，并派生
+`GrpcRuntime`、通知器、删除执行器与 HTTP 所需的窄状态。`database_runtime::Runtime`
+负责未选择数据库时的 Setup 与 PostgreSQL 启动；Setup 完成后发布持久化就绪入口，
+应用能力从同一入口读取仓储。两者都通过 `http_state()` 注入 `api::AppState`，由
+唯一 `api::router` 装配所有 REST、SSE、metrics、health、开发期文档及静态 web。
+`AppState` 只持有应用能力和 metrics 鉴权开关；后台任务与 gRPC 不再从 HTTP 状态派生。
+旧 PostgreSQL Router、management/object HTTP 适配器及 `From<AppState>` 兼容入口已删除。
+
+依赖方向为 adapter → application → store → storage；组合根负责配置和注入。
+HTTP adapter 拥有 DTO、OpenAPI、extractor、协议错误和中间件，不能反向成为应用、
+gRPC、通知或维护任务的依赖。数据库 SQL、驱动、事务、业务迁移和对象持久状态仍归
+store/storage；应用接口不暴露 Axum、HTTP 状态码或 SQLx 连接池。
+
+`application/transfer.rs` 统一 Artifact / Log Archive 传输的后端仓储调用、上传锁、
+发布与删除流程，并接入 `objects` 的维护能力。SSE 使用窄 `LogSessions` 接口，SQLite
+与 PostgreSQL 的通道适配器实现订阅、取消订阅及重放；PostgreSQL 历史 Agent 的持久
+日志轮询留在应用 seam。它保留现有日志、归档、Local/S3 key 与状态机，不创建全仓储 trait。
+
+路由只有三类入口：公开 Setup/login/register/Agent 注册、Agent-token 传输、用户认证。
+所有用户路由统一执行认证 → cookie CSRF → handler 授权；Bearer PAT 豁免 cookie CSRF，
+两族 token 不互认。未知 `/api` 前缀保持 JSON 404；其他未匹配路径沿用覆盖目录 →
+内嵌资源 → SPA 的解析顺序。`/healthz` 对双后端与未选择状态统一返回既有 OpenAPI
+契约的 200 JSON；删除 #193 的 PostgreSQL 204 临时例外。metrics 保留配置鉴权，Swagger
+与 OpenAPI JSON 只在 debug 构建暴露。无需新增 HTTP crate。
+
+## 测试 seam
+
+`tests/rest_contract.rs` 对 SQLite 与真实 PostgreSQL 驱动相同的完整 Router，断言
+HTTP 成功、错误、权限与审计副作用；`rest_contract/platform.rs` 同时覆盖未选择状态、
+公共设施、静态 web、各路由组认证顺序及 token 隔离。REST 测试使用 `oneshot`；非 HTTP
+规则在应用/仓储 seam 测试，Agent 协议与调度闭环使用窄 gRPC runtime。OpenAPI snapshot
+和 Web API 清单共同约束协议漂移，workspace 测试继续验证 Server/Agent 兼容性。
+此收口不修改 proto、数据库 schema、对象 key、发布形态或调度语义。

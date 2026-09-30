@@ -10,3 +10,4 @@ pub(crate) mod management;
 pub(crate) mod objects;
 pub(crate) mod pat;
 pub(crate) mod setup;
+pub(crate) mod transfer;

@@ -5,7 +5,7 @@ mod common;
 use axum::http::{Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
-use sisyphus_server::api::AppState;
+use sisyphus_server::Server;
 use sisyphus_server::config::{Config, Overrides};
 use std::path::Path;
 
@@ -117,7 +117,7 @@ async fn cli_and_environment_backend_settings_are_read_only_and_never_persisted_
     let config = Config::load(dir.path().to_path_buf(), cli, env).unwrap();
     let pool = common::sqlite::migrated_pool(dir.path()).await.unwrap();
     let key = sisyphus_server::security::ensure_master_key(&config.master_key_path).unwrap();
-    let state = AppState::from_persistence(
+    let state = Server::from_persistence(
         sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool),
         ),
@@ -298,7 +298,7 @@ async fn partial_environment_override_is_redacted_and_read_only() {
     let config = Config::load(dir.path().to_path_buf(), Overrides::default(), env).unwrap();
     let pool = common::sqlite::migrated_pool(dir.path()).await.unwrap();
     let key = sisyphus_server::security::ensure_master_key(&config.master_key_path).unwrap();
-    let state = AppState::from_persistence(
+    let state = Server::from_persistence(
         sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool),
         ),

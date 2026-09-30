@@ -24,8 +24,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
-use sisyphus_server::api::{AppState, router};
 use sisyphus_server::config::{Config, Overrides, WEB_DIR};
+use sisyphus_server::{Server, api::router};
 use sqlx::SqlitePool;
 use tower::ServiceExt;
 
@@ -41,7 +41,7 @@ pub struct TestApp {
     pub router: axum::Router,
     /// 组合根状态（含 engine——构建端点用例需直接 drive 推进：缺机密失败、
     /// from_failed 重跑前置失败态等，无 sched 循环时手动驱动）。
-    pub state: AppState,
+    pub state: Server,
     /// 底层连接池：用例直查/直改库（如把 session 改过期、断言哈希形态）。
     pub pool: SqlitePool,
     /// 静态资源本地覆盖目录（数据目录 `web/` 子目录）：用例自行放置文件。
@@ -85,7 +85,7 @@ pub async fn test_app_at_with(data_dir: &Path, registration_enabled: bool) -> Te
     // 主密钥按生产首启语义生成/读回（与二进制 main 同装配，票 B2b-T6）。
     let master_key =
         sisyphus_server::security::ensure_master_key(&config.master_key_path).expect("测试主密钥");
-    let state = AppState::from_persistence(
+    let state = Server::from_persistence(
         stores,
         data_dir.to_path_buf(),
         registration_enabled,
@@ -95,11 +95,11 @@ pub async fn test_app_at_with(data_dir: &Path, registration_enabled: bool) -> Te
         sisyphus_server::config::DEFAULT_METRICS_AUTH,
     )
     .await
-    .expect("装配 AppState")
+    .expect("装配 Server")
     .with_setup_paths(&config);
     TestApp {
         setup_token: state.take_setup_startup_token(),
-        router: router(state.clone(), web.clone()),
+        router: router(state.http_state(), web.clone()),
         state,
         pool,
         web,
@@ -107,15 +107,15 @@ pub async fn test_app_at_with(data_dir: &Path, registration_enabled: bool) -> Te
     }
 }
 
-/// 由既有 AppState 装配 TestApp（票 B2c-T5 tracer bullet：REST router 与
+/// 由既有 Server 装配 TestApp（票 B2c-T5 tracer bullet：REST router 与
 /// scheduler/gRPC 共享同一 state——REST 触发经事件总线唤醒调度循环下发，
 /// fake Agent 经真实 tonic 通道收 JobSpec）。调用侧持有 TempDir。
-pub fn test_app_from_state(state: AppState, data_dir: &Path) -> TestApp {
+pub fn test_app_from_state(state: Server, data_dir: &Path) -> TestApp {
     let web = data_dir.join(WEB_DIR);
     let pool = state.persistence.pool().clone();
     TestApp {
         setup_token: state.take_setup_startup_token(),
-        router: router(state.clone(), web.clone()),
+        router: router(state.http_state(), web.clone()),
         state,
         pool,
         web,

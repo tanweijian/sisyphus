@@ -5,32 +5,20 @@
 //! SQLite database merely to present Setup.
 
 use sisyphus_store::object_store::S3BackendIdentity;
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{net::SocketAddr, sync::Arc};
 
-use axum::{
-    Router,
-    http::{HeaderMap, StatusCode, Uri},
-    response::IntoResponse,
-    routing::get,
-};
-use sisyphus_store::{
-    PostgresStore,
-    security::{postgres_auth::PostgresAuth, postgres_identity::PostgresIdentity},
-};
+use axum::Router;
+use sisyphus_store::{PostgresStore, security::postgres_auth::PostgresAuth};
 use sisyphus_store::{
     object_store::S3Client,
     postgres::{Connection, InstanceLock, PgError},
 };
 
-use crate::api::error::ApiError;
-use crate::api::web;
 use crate::application::agents::Application as AgentApplication;
 use crate::application::identity::Application as IdentityApplication;
 use crate::application::management::Application as ManagementApplication;
 use crate::application::objects::Application as ObjectApplication;
 use crate::application::setup::Application as SetupApplication;
-use crate::auth::SESSION_COOKIE_NAME;
-use crate::auth::session_id_hash;
 use crate::config::Config;
 use crate::config::WEB_DIR;
 use crate::database_config::DatabaseConfig;
@@ -40,8 +28,7 @@ use crate::setup_access::SetupAccess;
 use sisyphus_store::database::now_ms;
 
 mod execution_grpc;
-mod management_api;
-mod object_api;
+mod maintenance;
 pub(crate) mod postgres_engine;
 mod postgres_trigger;
 
@@ -69,17 +56,45 @@ struct Runtime {
     sessions: execution_grpc::PgSessions,
     s3: Option<Arc<S3Client>>,
     object_app: ObjectApplication,
+    bus: crate::events::EventBus,
 }
 
 pub(super) fn auth_store(store: &PostgresStore) -> PostgresAuth {
     store.auth()
 }
 
-fn identity_store(store: &PostgresStore) -> PostgresIdentity {
-    store.identity()
-}
-
 impl Runtime {
+    fn http_state(&self) -> crate::api::AppState {
+        crate::metrics::install();
+        crate::api::AppState {
+            setup_app: self.setup_app.clone(),
+            identity_app: self.identity_app.clone(),
+            management_app: self.management_app.clone(),
+            agent_app: self.agent_app.clone(),
+            pat_app: crate::application::pat::Application::postgres(self.persistence.clone()),
+            execution_app: crate::application::execution::Application::postgres(
+                self.persistence.clone(),
+                self.config.master_key_path.clone(),
+                self.config.build_data_backend,
+                self.config.poll_interval_minutes,
+            ),
+            transfer_app: crate::application::transfer::Application::postgres(
+                self.persistence.clone(),
+                Arc::new(self.sessions.clone()),
+                self.bus.clone(),
+                crate::application::transfer::Settings {
+                    data_dir: self.config.data_dir.clone(),
+                    retention_days: self.config.retention_days,
+                    s3: self.s3.clone(),
+                    backend: self.config.build_data_backend,
+                    limits: self.config.artifact_transfer_limits,
+                    management: self.management_app.clone(),
+                },
+            ),
+            metrics_auth: self.config.metrics_auth,
+        }
+    }
+
     async fn new(config: Config) -> Result<Self, PgError> {
         let identity_path = config.data_dir.join(INSTALLATION_ID_FILE);
         let complete_path = config.data_dir.join(INSTALLATION_COMPLETE_FILE);
@@ -179,17 +194,15 @@ impl Runtime {
             management_app,
             agent_app,
             sessions,
+            bus: crate::events::EventBus::new(),
             s3,
             object_app: ObjectApplication::postgres(persistence.clone(), config.retention_days),
         })
     }
 
     #[cfg(test)]
-    async fn setup_needed(&self) -> Result<bool, ApiError> {
-        self.setup_app.setup_needed().await.map_err(|error| {
-            tracing::error!(?error, "Setup 状态读取失败");
-            ApiError::internal("setup application", &"持久化失败")
-        })
+    async fn setup_needed(&self) -> Result<bool, crate::application::setup::Error> {
+        self.setup_app.setup_needed().await
     }
 }
 
@@ -208,25 +221,6 @@ impl From<&PostgresSettings> for Connection {
             verify_tls: matches!(settings.tls, PostgresTls::VerifyFull),
             ca_path: settings.ca_path.clone(),
         }
-    }
-}
-
-fn pg_api_error(error: PgError) -> ApiError {
-    match error {
-        PgError::Connect(_) => ApiError::validation(
-            "PostgreSQL 连接失败；请检查地址、账号、密码和 TLS 证书",
-            vec![],
-        ),
-        PgError::Privilege(_) => ApiError::validation(
-            "PostgreSQL 需要非超级用户的专用应用账号，且该账号须拥有 public schema 建表权限",
-            vec![],
-        ),
-        PgError::Migration(_) => ApiError::validation(
-            "PostgreSQL schema 迁移失败；请检查应用账号权限后重试",
-            vec![],
-        ),
-        PgError::Identity(_) => ApiError::conflict("目标 PostgreSQL 数据库与本地安装身份不匹配"),
-        PgError::Io(_) | PgError::Query(_) => ApiError::internal("postgres storage", &error),
     }
 }
 
@@ -256,14 +250,14 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
         sessions.clone(),
     ));
     tokio::spawn(postgres_trigger::run(runtime.clone()));
-    tokio::spawn(object_api::maintenance::run(runtime.clone()));
+    tokio::spawn(maintenance::run(runtime.clone()));
     let retention_runtime = runtime.clone();
     tokio::spawn(async move {
         let mut ticker =
             tokio::time::interval(sisyphus_store::maintenance::postgres_cleanup::CLEANUP_INTERVAL);
         loop {
             ticker.tick().await;
-            let Ok(persistence) = object_api::persistence(&retention_runtime).await else {
+            let Some(persistence) = retention_runtime.persistence.read().await.clone() else {
                 continue;
             };
             if persistence.setup_needed().await.unwrap_or(true) {
@@ -285,7 +279,8 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
     });
     let rest = axum::serve(
         listener,
-        router(runtime.clone(), web_dir).into_make_service_with_connect_info::<SocketAddr>(),
+        crate::api::router(runtime.http_state(), web_dir)
+            .into_make_service_with_connect_info::<SocketAddr>(),
     );
     let grpc = tonic::transport::Server::builder()
         .add_service(execution_grpc::PgAgentChannel::service(runtime, sessions))
@@ -296,86 +291,6 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
     };
     result?;
     Ok(())
-}
-
-fn router(runtime: Runtime, web_dir: PathBuf) -> Router {
-    let agent_protected = crate::api::agent_protected_routes::<Runtime>(runtime.agent_app.clone())
-        .route_layer(axum::middleware::from_fn(crate::api::csrf::csrf_protect))
-        .route_layer(axum::middleware::from_fn_with_state(
-            runtime.identity_app.clone(),
-            crate::api::auth::require_auth,
-        ));
-    let package_protected =
-        crate::api::upgrade_package_protected_routes::<Runtime>(runtime.agent_app.clone())
-            .route_layer(axum::middleware::from_fn(crate::api::csrf::csrf_protect))
-            .route_layer(axum::middleware::from_fn_with_state(
-                runtime.identity_app.clone(),
-                crate::api::auth::require_auth,
-            ));
-    let v1 = crate::api::auth::setup_routes(runtime.setup_app.clone())
-        .merge(crate::api::identity_public_routes::<Runtime>(
-            runtime.identity_app.clone(),
-        ))
-        .merge(crate::api::agent_public_routes::<Runtime>(
-            runtime.agent_app.clone(),
-        ))
-        .merge(crate::api::upgrade_package_agent_routes::<Runtime>(
-            runtime.agent_app.clone(),
-        ))
-        .merge(crate::api::identity_protected_routes::<Runtime>(
-            runtime.identity_app.clone(),
-            None,
-        ))
-        .merge(crate::api::management_protected_routes::<Runtime>(
-            runtime.management_app.clone(),
-            runtime.identity_app.clone(),
-        ))
-        .merge(crate::api::execution_routes::<Runtime>(
-            crate::application::execution::Application::postgres(
-                runtime.persistence.clone(),
-                runtime.config.master_key_path.clone(),
-                runtime.config.build_data_backend,
-                runtime.config.poll_interval_minutes,
-            ),
-            runtime.identity_app.clone(),
-        ))
-        .merge(
-            Router::new()
-                .merge(management_api::router())
-                .merge(agent_protected)
-                .merge(package_protected)
-                .merge(object_api::router())
-                .route(
-                    "/projects/{name}/pipelines/{pipeline}/builds/{number}",
-                    axum::routing::delete(object_api::maintenance::delete_build_data),
-                )
-                .fallback(|| async { ApiError::not_found() }),
-        );
-    crate::metrics::install();
-    let metrics = Router::new().route("/metrics", get(crate::api::metrics::get));
-    let metrics = if runtime.config.metrics_auth {
-        metrics.route_layer(axum::middleware::from_fn_with_state(
-            runtime.identity_app.clone(),
-            crate::api::auth::require_auth,
-        ))
-    } else {
-        metrics
-    };
-    Router::new()
-        .merge(metrics)
-        .nest("/api/v1", v1)
-        .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
-        .fallback(move |uri: Uri| {
-            let web_dir = web_dir.clone();
-            async move {
-                if uri.path().starts_with("/api/") {
-                    ApiError::not_found().into_response()
-                } else {
-                    web::serve(&web_dir, uri.path())
-                }
-            }
-        })
-        .with_state(runtime)
 }
 
 /// Build the PostgreSQL REST composition root for in-process contract tests.
@@ -407,46 +322,22 @@ pub async fn test_router_with_s3(
     }
     let setup_token = runtime.setup_app.take_startup_token();
     let web_dir = runtime.config.data_dir.join(WEB_DIR);
-    Ok((router(runtime, web_dir), setup_token))
-}
-
-async fn authenticated(
-    runtime: &Runtime,
-    headers: &HeaderMap,
-) -> Result<(String, sisyphus_store::security::users::User), ApiError> {
-    let store = runtime
-        .persistence
-        .read()
-        .await
-        .clone()
-        .ok_or_else(ApiError::unauthorized)?;
-    if let Some(token) = crate::api::auth::bearer_token(headers) {
-        if crate::auth::token_family(&token) != Some(crate::auth::TokenFamily::Pat) {
-            return Err(ApiError::unauthorized());
-        }
-        let user = identity_store(&store)
-            .find_valid_pat(&crate::auth::token_hash(&token), now_ms())
-            .await
-            .map_err(ApiError::from)?
-            .ok_or_else(ApiError::unauthorized)?;
-        return Ok((String::new(), user));
-    }
-    let session = crate::api::auth::cookie_value(headers, SESSION_COOKIE_NAME)
-        .ok_or_else(ApiError::unauthorized)?;
-    let hash = session_id_hash(&session);
-    let user = auth_store(&store)
-        .session_user(&hash)
-        .await
-        .map_err(pg_api_error)?
-        .ok_or_else(ApiError::unauthorized)?;
-    Ok((hash, user))
+    Ok((
+        crate::api::router(runtime.http_state(), web_dir),
+        setup_token,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{extract::ConnectInfo, http::header, response::Response};
+    use axum::{
+        extract::ConnectInfo,
+        http::{HeaderMap, StatusCode, header},
+        response::Response,
+    };
     use serde_json::{Value, json};
+    use std::path::PathBuf;
 
     fn sample_pipeline() -> sisyphus_model::pipeline::Pipeline {
         use sisyphus_model::pipeline::{Job, Pipeline, Shell, Stage, Step};
@@ -500,8 +391,8 @@ mod tests {
             .body(axum::body::Body::from(body.to_owned()))
             .expect("management request");
         request.headers_mut().extend(headers.clone());
-        router(
-            runtime.clone(),
+        crate::api::router(
+            runtime.http_state(),
             runtime.config.data_dir.join(crate::config::WEB_DIR),
         )
         .oneshot(request)
@@ -1386,7 +1277,11 @@ mod tests {
         let api = |method, path: &str, body: &str| {
             let mut request = axum::http::Request::builder()
                 .method(method)
-                .uri(path)
+                .uri(if path.starts_with("/api/v1/") {
+                    path.to_owned()
+                } else {
+                    format!("/api/v1{path}")
+                })
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(axum::body::Body::from(body.to_owned()))
                 .unwrap();
@@ -1430,7 +1325,7 @@ mod tests {
             StatusCode::OK
         );
 
-        let created = router(runtime.clone(), PathBuf::new())
+        let created = crate::api::router(runtime.http_state(), PathBuf::new())
             .oneshot(api(
                 axum::http::Method::POST,
                 "/api/v1/agents",
@@ -1444,7 +1339,7 @@ mod tests {
             .unwrap();
         let created: Value = serde_json::from_slice(&bytes).unwrap();
         let code = created["register_code"].as_str().unwrap();
-        let registered = router(runtime.clone(), PathBuf::new())
+        let registered = crate::api::router(runtime.http_state(), PathBuf::new())
             .oneshot(api(
                 axum::http::Method::POST,
                 "/api/v1/agent/register",
@@ -1458,7 +1353,7 @@ mod tests {
             .unwrap();
         let registered: Value = serde_json::from_slice(&bytes).unwrap();
         let token = registered["token"].as_str().unwrap();
-        let replay = router(runtime.clone(), PathBuf::new())
+        let replay = crate::api::router(runtime.http_state(), PathBuf::new())
             .oneshot(api(
                 axum::http::Method::POST,
                 "/api/v1/agent/register",
@@ -1524,7 +1419,7 @@ mod tests {
             Some(Kind::Handshake(_))
         ));
 
-        let started = router(runtime.clone(), PathBuf::new())
+        let started = crate::api::router(runtime.http_state(), PathBuf::new())
             .oneshot(api(
                 axum::http::Method::POST,
                 "/api/v1/projects/sample/pipelines/build/builds",
@@ -1597,13 +1492,13 @@ mod tests {
         let agent_request = |method, path: &str, body: &str| {
             axum::http::Request::builder()
                 .method(method)
-                .uri(path)
+                .uri(format!("/api/v1{path}"))
                 .header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(axum::body::Body::from(body.to_owned()))
                 .unwrap()
         };
-        let objects = object_api::router().with_state(runtime.clone());
+        let objects = crate::api::router(runtime.http_state(), PathBuf::new());
         let upload = objects
             .clone()
             .oneshot(agent_request(
@@ -1651,7 +1546,7 @@ mod tests {
             .clone()
             .oneshot(
                 axum::http::Request::builder()
-                    .uri("/projects/sample/pipelines/build/builds/1/artifacts/result")
+                    .uri("/api/v1/projects/sample/pipelines/build/builds/1/artifacts/result")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -1783,11 +1678,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(queued_deletion.id, retry.id, "deletion target uniqueness");
-        assert!(
-            object_api::maintenance::run_deletion_once(&runtime)
-                .await
-                .unwrap()
-        );
+        assert!(maintenance::run_deletion_once(&runtime).await.unwrap());
         assert!(store.artifacts(30).set(set_id).await.unwrap().is_none());
         let cleanup = store
             .delete_build_data(&runtime.config.data_dir.join("artifacts"), build.id, None)
@@ -1998,6 +1889,130 @@ mod tests {
                 .any(|row| row.trigger == sisyphus_store::execution::builds::TriggerSource::Poll)
         );
         assert_eq!(probe.pending(), 0);
+        // Preserve PostgreSQL's write barrier during an asynchronous build
+        // deletion, including multipart grants/completion and set publication.
+        let mut barrier_pipeline = pipeline.clone();
+        barrier_pipeline.name = "write-barrier".into();
+        assert_eq!(
+            management_request(
+                &runtime,
+                &headers,
+                axum::http::Method::PUT,
+                "/projects/sample/pipelines/write-barrier",
+                &serde_json::to_string(&barrier_pipeline).unwrap()
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        let s3_build = execution
+            .start_build(sisyphus_store::execution::StartBuild {
+                project_id: project.id,
+                pipeline_name: "write-barrier".into(),
+                trigger: sisyphus_store::execution::builds::TriggerSource::Manual,
+                trigger_detail: serde_json::to_string(&crate::engine::TriggerDetail {
+                    by: "owner".into(),
+                    branch: None,
+                    commit: None,
+                    revision: None,
+                    params: vec![],
+                })
+                .unwrap(),
+                data_backend: crate::config::BuildDataBackend::S3,
+                snapshot: sisyphus_model::validate::BuildSnapshot::new(
+                    barrier_pipeline,
+                    sisyphus_model::pipeline::Revision {
+                        number: 1,
+                        operator: "owner".into(),
+                        at_ms: now_ms(),
+                    },
+                ),
+            })
+            .await
+            .unwrap();
+        engine.drive(s3_build.id).await.unwrap();
+        let s3_job = execution
+            .jobs_by_build(s3_build.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let agent_id = execution
+            .job(job_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .agent_id
+            .unwrap();
+        assert!(
+            store
+                .agents()
+                .dispatch_job(s3_job.id, agent_id, now_ms())
+                .await
+                .unwrap()
+        );
+        execution
+            .transition_job(
+                s3_job.id,
+                StoredJobStatus::Succeeded,
+                Some(0),
+                None,
+                now_ms(),
+                None,
+            )
+            .await
+            .unwrap();
+        engine.drive(s3_build.id).await.unwrap();
+        store
+            .deletions()
+            .enqueue_build(project.id, s3_build.id, "owner")
+            .await
+            .unwrap();
+        let mut s3_runtime = runtime.clone();
+        s3_runtime.s3 = Some(Arc::new(
+            S3Client::new(&sisyphus_store::object_store::S3Config {
+                endpoint: "https://s3.contract.invalid".into(),
+                region: "contract".into(),
+                bucket: "contract".into(),
+                prefix: "contract".into(),
+                access_key_id: "contract".into(),
+                secret_access_key: "contract".into(),
+                path_style: true,
+                ca_path: None,
+            })
+            .unwrap(),
+        ));
+        let blocked_router = crate::api::router(s3_runtime.http_state(), PathBuf::new());
+        for (suffix, body) in [
+            ("sets", r#"{"name":"directory","entries":[]}"#),
+            ("sets/1/publish", ""),
+            ("result/upload-url", r#"{"size":1}"#),
+            (
+                "result/complete",
+                r#"{"size":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
+            ),
+        ] {
+            let response = tokio::time::timeout(
+                Duration::from_secs(3),
+                blocked_router.clone().oneshot(agent_request(
+                    axum::http::Method::POST,
+                    &format!("/agent/artifacts/{}/{suffix}", s3_job.id),
+                    body,
+                )),
+            )
+            .await
+            .expect("write barrier must not deadlock")
+            .unwrap();
+            assert_eq!(response.status(), StatusCode::CONFLICT, "{suffix}");
+            let body: Value = serde_json::from_slice(
+                &axum::body::to_bytes(response.into_body(), 100_000)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(body["message"], "构建数据正在删除", "{suffix}");
+        }
         server.abort();
     }
 }

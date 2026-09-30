@@ -90,7 +90,9 @@ pub(crate) enum Application {
     /// SQLite 仓储适配器。
     Sqlite { pats: PatRepo, audit: AuditRepo },
     /// PostgreSQL 仓储适配器。
-    Postgres { identity: PostgresIdentity },
+    Postgres {
+        persistence: std::sync::Arc<tokio::sync::RwLock<Option<sisyphus_store::PostgresStore>>>,
+    },
 }
 
 impl Application {
@@ -100,8 +102,22 @@ impl Application {
     }
 
     /// 装配 PostgreSQL PAT 能力。
-    pub(crate) fn postgres(identity: PostgresIdentity) -> Self {
-        Self::Postgres { identity }
+    pub(crate) fn postgres(
+        persistence: std::sync::Arc<tokio::sync::RwLock<Option<sisyphus_store::PostgresStore>>>,
+    ) -> Self {
+        Self::Postgres { persistence }
+    }
+
+    async fn postgres_identity(&self) -> Result<PostgresIdentity, StoreError> {
+        let Self::Postgres { persistence } = self else {
+            unreachable!("postgres PAT adapter requested from sqlite")
+        };
+        Ok(persistence
+            .read()
+            .await
+            .as_ref()
+            .ok_or_else(|| StoreError::Conflict("持久化尚未就绪".into()))?
+            .identity())
     }
 
     /// 创建 PAT，并写入统一的审计事件。
@@ -164,7 +180,7 @@ impl Application {
     pub(crate) async fn list(&self, user_id: i64) -> Result<Vec<Listed>, Error> {
         let rows = match self {
             Self::Sqlite { pats, .. } => pats.list_by_user(user_id).await?,
-            Self::Postgres { identity } => identity.list_pats(user_id).await?,
+            Self::Postgres { .. } => self.postgres_identity().await?.list_pats(user_id).await?,
         };
         Ok(rows.into_iter().map(listed).collect())
     }
@@ -185,7 +201,12 @@ impl Application {
                 }
                 row
             }
-            Self::Postgres { identity } => identity.revoke_pat(user_id, id).await?,
+            Self::Postgres { .. } => {
+                self.postgres_identity()
+                    .await?
+                    .revoke_pat(user_id, id)
+                    .await?
+            }
         };
         let row = row.ok_or(Error::NotFound)?;
         self.audit_revoked(now, actor, &row.name).await?;
@@ -202,8 +223,9 @@ impl Application {
     ) -> Result<PatRow, StoreError> {
         match self {
             Self::Sqlite { pats, .. } => pats.insert(user_id, name, hash, expires_at, now).await,
-            Self::Postgres { identity } => {
-                identity
+            Self::Postgres { .. } => {
+                self.postgres_identity()
+                    .await?
                     .insert_pat(user_id, name, hash, expires_at, now)
                     .await
             }
@@ -218,8 +240,9 @@ impl Application {
                     .insert(now, actor, AuditEvent::PatCreated, None, Some(&detail))
                     .await?;
             }
-            Self::Postgres { identity } => {
-                identity
+            Self::Postgres { .. } => {
+                self.postgres_identity()
+                    .await?
                     .audit(now, actor, "pat_created", None, Some(&detail))
                     .await?;
             }
@@ -235,8 +258,9 @@ impl Application {
                     .insert(now, actor, AuditEvent::PatRevoked, None, Some(&detail))
                     .await?;
             }
-            Self::Postgres { identity } => {
-                identity
+            Self::Postgres { .. } => {
+                self.postgres_identity()
+                    .await?
                     .audit(now, actor, "pat_revoked", None, Some(&detail))
                     .await?;
             }

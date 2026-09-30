@@ -35,17 +35,12 @@ use tower::ServiceExt;
 mod common;
 #[path = "rest_contract/execution.rs"]
 mod execution;
+#[path = "rest_contract/platform.rs"]
+mod platform;
+#[path = "rest_contract/transfer.rs"]
+mod transfer;
 
 const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 52_000);
-
-/// Deliberate compatibility exceptions.  Every entry is asserted explicitly
-/// by the suite instead of being hidden behind a backend-specific early return.
-///
-/// PostgreSQL still exposes the pre-existing bare liveness response while the
-/// SQLite API router exposes the newer JSON health response.  #190 records the
-/// difference so a later application-seam migration can remove it deliberately.
-const CONTRACT_EXCEPTIONS: &[&str] =
-    &["GET /healthz: SQLite returns 200 {status:ok}; PostgreSQL retains 204"];
 
 fn bare_git_repository() -> (TempDir, PathBuf, String) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
@@ -175,8 +170,12 @@ impl ContractApp {
 
     async fn sqlite() -> Self {
         let mut app = common::test_app().await;
-        app.state = app.state.clone().with_s3(Some(contract_s3_client()));
-        app.router = api::router(app.state.clone(), app.web.clone());
+        app.state = app
+            .state
+            .clone()
+            .with_s3(Some(contract_s3_client()))
+            .with_log_archive_backend(sisyphus_server::config::LogArchiveBackend::Local);
+        app.router = api::router(app.state.http_state(), app.web.clone());
         Self {
             backend: Backend::Sqlite,
             router: app.router.clone(),
@@ -618,21 +617,7 @@ async fn failed_postgres_connection_keeps_setup_open_for_a_sqlite_retry() {
 }
 
 async fn run_contract_suite(app: ContractApp) {
-    // Public liveness endpoint: the only currently documented backend
-    // exception is kept visible here and in CONTRACT_EXCEPTIONS above.
-    let health = request(&app, "GET", "/healthz", None, None).await;
-    match app.backend {
-        Backend::Sqlite => {
-            assert_eq!(health.status(), StatusCode::OK);
-            assert_eq!(json(health).await, serde_json::json!({ "status": "ok" }));
-        }
-        Backend::Postgres => assert_eq!(health.status(), StatusCode::NO_CONTENT),
-    }
-    assert!(
-        CONTRACT_EXCEPTIONS
-            .iter()
-            .any(|entry| entry.starts_with("GET /healthz:"))
-    );
+    platform::platform_contract(&app).await;
 
     // Public auth status, protected route, Agent registration validation and
     // the unified API 404 all run before setup and exercise different route
@@ -664,6 +649,7 @@ async fn run_contract_suite(app: ContractApp) {
     assert_eq!(json(missing).await["code"], "NOT_FOUND");
 
     let (cookie, winner) = setup_and_login(&app).await;
+    platform::security_contract(&app, &cookie).await;
     let winner_password = if winner == "admin" {
         "admin-password-1"
     } else {
@@ -1265,12 +1251,10 @@ async fn run_contract_suite(app: ContractApp) {
     )
     .await;
     assert_eq!(exchanged.status(), StatusCode::OK);
-    assert!(
-        json(exchanged).await["token"]
-            .as_str()
-            .is_some_and(|token| token.starts_with("sisa_")),
-        "Agent token exchange must return an sisa_ token"
-    );
+    let exchanged = json(exchanged).await;
+    let agent_token = exchanged["token"].as_str().expect("Agent token");
+    assert!(agent_token.starts_with("sisa_"));
+    transfer::run(&app, &cookie, &viewer_cookie, agent_token).await;
 
     let backup_admin = request(
         &app,

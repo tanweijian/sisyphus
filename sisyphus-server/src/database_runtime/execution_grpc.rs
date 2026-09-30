@@ -4,7 +4,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use sisyphus_proto::{
     agent::{
-        CancelBuild, ChannelMessage, Handshake, LogSubscribe, LogUnsubscribe,
+        CancelBuild, ChannelMessage, Handshake,
         agent_channel_server::{AgentChannel, AgentChannelServer},
         channel_message::Kind,
     },
@@ -37,13 +37,13 @@ use crate::{
 
 /// Active channels are a delivery cache; their authoritative state is in PostgreSQL.
 type Outbound = mpsc::Sender<Result<ChannelMessage, Status>>;
-type LogWatchers = HashMap<(i64, String, i32), (usize, u64)>;
+type PendingResponses = HashMap<(i64, AwaitKind), oneshot::Sender<ChannelMessage>>;
 
 #[derive(Clone, Default)]
 pub(super) struct PgSessions {
     channels: Arc<RwLock<HashMap<i64, Outbound>>>,
-    log_watchers: Arc<RwLock<LogWatchers>>,
-    pending: Arc<RwLock<HashMap<(i64, AwaitKind), oneshot::Sender<ChannelMessage>>>>,
+    logs: Arc<crate::grpc::SessionRegistry>,
+    pending: Arc<RwLock<PendingResponses>>,
 }
 
 impl PgSessions {
@@ -84,26 +84,12 @@ impl PgSessions {
     }
 
     async fn register(&self, agent_id: i64, sender: Outbound) {
-        self.channels.write().await.insert(agent_id, sender);
-        for ((id, job_id, attempt), (_, from)) in self.log_watchers.read().await.iter() {
-            if *id == agent_id {
-                let _ = self
-                    .send(
-                        agent_id,
-                        ChannelMessage {
-                            kind: Some(Kind::LogSubscribe(LogSubscribe {
-                                job_id: job_id.clone(),
-                                attempt: *attempt,
-                                from_seq: *from,
-                            })),
-                        },
-                    )
-                    .await;
-            }
-        }
+        self.channels.write().await.insert(agent_id, sender.clone());
+        self.logs.register(agent_id, sender, true).await;
     }
 
     async fn unregister(&self, agent_id: i64, sender: &Outbound) {
+        self.logs.unregister(agent_id, sender).await;
         let mut channels = self.channels.write().await;
         if channels
             .get(&agent_id)
@@ -123,69 +109,6 @@ impl PgSessions {
             .await
             .get(&agent_id)
             .is_some_and(|current| current.same_channel(sender))
-    }
-
-    pub(super) async fn subscribe_log(
-        &self,
-        agent_id: i64,
-        job_id: i64,
-        attempt: i32,
-        from: u64,
-    ) -> bool {
-        let mut watchers = self.log_watchers.write().await;
-        let entry = watchers
-            .entry((agent_id, job_id.to_string(), attempt))
-            .or_insert((0, from));
-        let should_send = entry.0 == 0 || from < entry.1;
-        entry.0 += 1;
-        entry.1 = entry.1.min(from);
-        let effective_from = entry.1;
-        drop(watchers);
-        if should_send {
-            self.send(
-                agent_id,
-                ChannelMessage {
-                    kind: Some(Kind::LogSubscribe(LogSubscribe {
-                        job_id: job_id.to_string(),
-                        attempt,
-                        from_seq: effective_from,
-                    })),
-                },
-            )
-            .await
-        } else {
-            self.channels.read().await.contains_key(&agent_id)
-        }
-    }
-
-    pub(super) async fn unsubscribe_log(&self, agent_id: i64, job_id: i64, attempt: i32) {
-        let mut watchers = self.log_watchers.write().await;
-        let key = (agent_id, job_id.to_string(), attempt);
-        let remove = match watchers.get_mut(&key) {
-            Some((count, _)) if *count <= 1 => {
-                watchers.remove(&key);
-                true
-            }
-            Some((count, _)) => {
-                *count -= 1;
-                false
-            }
-            None => false,
-        };
-        drop(watchers);
-        if remove {
-            let _ = self
-                .send(
-                    agent_id,
-                    ChannelMessage {
-                        kind: Some(Kind::LogUnsubscribe(LogUnsubscribe {
-                            job_id: job_id.to_string(),
-                            attempt,
-                        })),
-                    },
-                )
-                .await;
-        }
     }
 }
 
@@ -489,7 +412,11 @@ async fn session_loop(session: Session, mut inbound: Streaming<ChannelMessage>) 
                 if job.agent_id != Some(agent_id) || job.attempt != batch.attempt {
                     continue;
                 }
-                let events = crate::grpc::log_events_from_proto(&batch);
+                sessions
+                    .logs
+                    .publish_log_batch(agent_id, batch.clone())
+                    .await;
+                let events = crate::log_events::log_events_from_proto(&batch);
                 if !events.is_empty() {
                     let loc = logs::location(job.build_id, job_id, batch.attempt);
                     if let Err(error) = logs.append(loc, vec![logs::encode_chunk(&events)]).await {
@@ -709,4 +636,29 @@ pub(super) async fn scheduler_pass(
         }
     }
     Ok(())
+}
+
+#[async_trait::async_trait]
+impl crate::application::transfer::LogSessions for PgSessions {
+    async fn subscribe_log(
+        &self,
+        agent: i64,
+        job: &str,
+        attempt: i32,
+        from: u64,
+    ) -> (
+        tokio::sync::broadcast::Receiver<sisyphus_proto::agent::LogBatch>,
+        bool,
+        Vec<sisyphus_proto::agent::LogBatch>,
+    ) {
+        self.logs.subscribe_log(agent, job, attempt, from).await
+    }
+    async fn unsubscribe_log(&self, agent: i64, job: &str, attempt: i32) {
+        self.logs.unsubscribe_log(agent, job, attempt).await;
+    }
+    async fn request_log_replay(&self, agent: i64, job: &str, attempt: i32, from: u64) {
+        self.logs
+            .request_log_replay(agent, job, attempt, from)
+            .await;
+    }
 }

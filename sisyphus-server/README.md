@@ -8,7 +8,7 @@ sisyphus Server 二进制：单进程承载 web UI、REST API、编排调度与 
 
 ## 启动路径（`src/main.rs`）
 
-解析 CLI → 合并配置（ADR-0010）→ 初始化 tracing（ADR-0019）→ Storage 类型化数据库 → Store 业务仓储与迁移→ 主密钥文件（ADR-0015）→ 装配 `AppState` → 调度循环 + 通知钩子 + 触发器装配 → 绑定双端口 → REST（axum）与 gRPC（tonic）并行 serve + 心跳超时扫描。任一端口被占即启动失败，不带病运行半个服务。
+解析 CLI → 合并配置（ADR-0010）→ 初始化 tracing（ADR-0019）→ Storage 类型化数据库 → Store 业务仓储与迁移 → 主密钥文件（ADR-0015）→ 装配 `Server`（SQLite）或 `database_runtime::Runtime`（Setup/PostgreSQL）→ 调度循环 + 通知钩子 + 触发器装配 → 绑定双端口 → 共用 REST Router（axum）与 gRPC（tonic）并行 serve + 心跳超时扫描。任一端口被占即启动失败，不带病运行半个服务。
 
 ## 模块结构
 
@@ -17,6 +17,8 @@ sisyphus Server 二进制：单进程承载 web UI、REST API、编排调度与 
 | 模块 | 说明 |
 | --- | --- |
 | `api` | REST API 组合根：router、`AppState`、业务端点、认证/CSRF/授权中间件 |
+| `application` | 后端中立的 Setup、身份、PAT、项目管理、执行、Agent 与对象传输应用能力（ADR-0034） |
+| `server` | SQLite 进程组合根；派生 HTTP、gRPC、通知及后台维护所需能力 |
 | `auth` / `credentials` | 登录限流与认证装配；密码、token、session 原语由 Server 实现，项目角色与动作档位来自 `sisyphus-model`（ADR-0014/0032） |
 | `config` | 启动配置：CLI flag > `SISYPHUS_` env > config.toml > 内置默认（ADR-0010） |
 | `engine` | 构建编排状态机：统一触发入口 `start_build`、推进 `drive`、任务终态 `on_job_terminal`、`ResolvedJobSpec` 组装（ADR-0006） |
@@ -46,7 +48,7 @@ sisyphus Server 二进制：单进程承载 web UI、REST API、编排调度与 
 
 ### 持久化依赖
 
-Storage 提供类型化数据库与通用对象能力；Store 拥有业务仓储、SQL、迁移、日志格式、对象 key 和维护状态机。API 状态、Engine、Scheduler 和 TriggerEngine 只接收业务组合根，Server 生产代码不使用 sqlx 连接池。旧 `store/storage/logs/secrets` 兼容导出已删除，驱动只在测试夹具中使用。详细依赖图与测试门槛见 [存储架构](../docs/architecture/storage-architecture.md)。
+Storage 提供类型化数据库与通用对象能力；Store 拥有业务仓储、SQL、迁移、日志格式、对象 key 和维护状态机。HTTP 状态只持应用能力，HTTP/gRPC/后台任务不依赖彼此的状态或 DTO；SQLx 连接池只出现在仓储和测试夹具。旧兼容导出与 PostgreSQL 重复 Router 已删除。组合根、adapter 和应用 seam 的职责及测试边界见 [ADR-0034](../docs/adr/0034-server-application-seams.md)，存储依赖与门槛见 [存储架构](../docs/architecture/storage-architecture.md)。
 
 ### `engine/` 子模块
 
@@ -86,6 +88,8 @@ UPDATE_SNAPSHOTS=1 cargo test -p sisyphus-server    # 重写快照
 ### 集成测试纪律
 
 REST 端点经 `tower::ServiceExt::oneshot` 进程内驱动 `api::router`，不起 socket、不 spawn 进程（Spec B2a）——测试与二进制共用同一装配。
+
+`tests/rest_contract.rs` 的 SQLite 与 PostgreSQL 用例运行同一组完整 Router 契约；PostgreSQL 用例需配置隔离的 `SISYPHUS_TEST_POSTGRES_*` 数据库并使用 `--ignored`。`rest_contract/platform.rs` 覆盖公共设施、静态资源与中间件顺序，`tests/snapshots/openapi.json` 和 Web API 清单检查保护外部协议。
 
 ## 与其它 crate 的关系
 

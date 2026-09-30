@@ -17,7 +17,9 @@ flowchart LR
 | `sisyphus-server` | 配置合并、目录和主密钥策略、认证、安全原语、协议转换、API 与执行编排 | 注入 `SqliteStore` / `PostgresStore`；生产依赖与代码不接收 sqlx 连接池 |
 | `sisyphus-agent` | 执行与协议客户端 | workspace 依赖只到 proto，不引入数据库、业务模型或 Server |
 
-SQLite 的 API 状态、Engine、调度器和触发器共享一个 `SqliteStore`；PostgreSQL Runtime 只有一个可切换的持久化就绪入口。连接池只在 storage/store 内装配仓储，Server 测试可以使用驱动夹具。旧 `StoreBundle`、`PgStore` 和 Server 根模块 `store/storage/logs/secrets` 兼容导出已删除。Server 的主密钥实现位于 `security`，SSE 终态事件位于 `log_events`，业务日志格式归 store。
+SQLite 进程组合根、Engine、调度器和触发器共享一个 `SqliteStore`；PostgreSQL Runtime 只有一个可切换的持久化就绪入口。连接池只在 storage/store 内装配仓储，Server 测试可以使用驱动夹具。旧 `StoreBundle`、`PgStore` 和 Server 根模块 `store/storage/logs/secrets` 兼容导出已删除。Server 的主密钥实现位于 `security`，SSE 终态事件位于 `log_events`，业务日志格式归 store。
+
+上图表示能力注入。Server 内部的代码依赖方向为 HTTP/gRPC/后台 adapter → application → store → storage；两个进程组合根装配同一 `api::router`，HTTP 状态只持应用能力，后台任务不依赖 HTTP 状态。最终组合根、应用 seam 与测试边界见 [ADR-0034](../adr/0034-server-application-seams.md)。
 
 ## 数据兼容与部分成功
 

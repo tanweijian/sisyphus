@@ -1,5 +1,7 @@
 //! 项目管理员可观察的异步删除任务（票 #128）。
 
+use crate::application::transfer::Application as TransferApplication;
+
 use axum::{
     Json,
     extract::{Path, State},
@@ -9,7 +11,6 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use super::{
-    AppState,
     error::ApiError,
     policy::{RequireAdmin, RequireGlobalAdmin},
 };
@@ -63,15 +64,14 @@ pub struct DeletionJobsResponse {
         (status = 404, description = "项目不存在或不可见", body = super::error::ErrorBody),
     )
 )]
-pub async fn list(
-    State(state): State<AppState>,
+pub(crate) async fn list(
+    State(state): State<TransferApplication>,
     RequireAdmin(access): RequireAdmin,
 ) -> Result<Json<DeletionJobsResponse>, ApiError> {
     Ok(Json(DeletionJobsResponse {
         items: state
-            .persistence
-            .deletions()
-            .list_by_project(access.project.id)
+            .object_app
+            .list_deletions(access.project.id)
             .await?
             .into_iter()
             .collect(),
@@ -89,15 +89,14 @@ pub async fn list(
         (status = 404, description = "任务不存在", body = super::error::ErrorBody),
     )
 )]
-pub async fn retry(
-    State(state): State<AppState>,
+pub(crate) async fn retry(
+    State(state): State<TransferApplication>,
     RequireAdmin(access): RequireAdmin,
     Path((_project, id)): Path<(String, i64)>,
 ) -> Result<(StatusCode, Json<DeletionJob>), ApiError> {
     let job = state
-        .persistence
-        .deletions()
-        .retry(access.project.id, id)
+        .object_app
+        .retry_deletion(access.project.id, id)
         .await?
         .ok_or_else(|| ApiError::resource_not_found("删除任务不存在"))?;
     Ok((StatusCode::ACCEPTED, Json(job)))
@@ -113,7 +112,7 @@ pub async fn retry(
         (status = 403, description = "仅全局管理员可见", body = super::error::ErrorBody),
     )
 )]
-pub async fn list_projects(
+pub(crate) async fn list_projects(
     State(app): State<ManagementApplication>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
 ) -> Result<Json<DeletionJobsResponse>, ApiError> {
@@ -139,7 +138,7 @@ pub async fn list_projects(
         (status = 404, description = "项目删除任务不存在", body = super::error::ErrorBody),
     )
 )]
-pub async fn retry_project(
+pub(crate) async fn retry_project(
     State(app): State<ManagementApplication>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
     Path(id): Path<i64>,

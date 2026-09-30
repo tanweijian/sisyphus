@@ -27,15 +27,15 @@ use axum::response::{IntoResponse, Response, sse::Event as SseEvent};
 use serde::Deserialize;
 use utoipa::IntoParams;
 
-use super::AppState;
 use super::builds::load_build;
 use super::error::{ApiError, ErrorBody, ValidationIssue};
 use super::policy::RequireViewer;
 use crate::api::artifacts::AgentAuth;
+use crate::application::transfer::Application as TransferApplication;
 use crate::config::LogArchiveBackend;
 use crate::events::Event;
-use crate::grpc::log_events_from_proto;
 use crate::log_events::JobEndEvent;
+use crate::log_events::log_events_from_proto;
 use futures::StreamExt;
 use sisyphus_proto::agent::LogBatch;
 use sisyphus_store::execution::BuildRow;
@@ -43,14 +43,13 @@ use sisyphus_store::execution::JobRow;
 use sisyphus_store::logs;
 use sisyphus_store::logs::ArchiveIndex;
 use sisyphus_store::logs::LogLocation;
-use sisyphus_store::logs::LogStore;
 use sisyphus_store::logs::LogStreamEvent;
 use tokio::io::AsyncWriteExt;
 
 /// SSE 尾随状态机（`futures::stream::unfold` 的折叠态）。
 struct LogTail {
     /// 组合根状态（DB 读 + 事件总线已订阅的接收器在下）。
-    state: AppState,
+    state: TransferApplication,
     /// 日志定位。
     loc: LogLocation,
     /// 事件总线接收器（订阅先于历史读取——历史读完后无漏窗）。
@@ -79,7 +78,7 @@ struct LogTail {
 
 /// SSE 状态机销毁时退订 Agent；正常终态与浏览器主动关闭都会触发 Drop。
 struct LogSubscriptionGuard {
-    sessions: std::sync::Arc<crate::grpc::SessionRegistry>,
+    sessions: std::sync::Arc<dyn crate::application::transfer::LogSessions>,
     agent_id: i64,
     job_id: String,
     attempt: i32,
@@ -137,7 +136,7 @@ impl LogTail {
     /// 从 DB 自游标重读并解码入队；返回新读到的条数。读失败向流报告错误，
     /// 让 EventSource 重连，而非将失败误判成终态归档已读完。损坏 chunk 跳过。
     async fn drain_db(&mut self) -> Result<usize, sisyphus_store::database::StoreError> {
-        let chunks = self.state.logs.read_from(self.loc, self.cursor).await?;
+        let chunks = self.state.read_logs(self.loc, self.cursor).await?;
         let mut n = 0;
         for chunk in chunks {
             match logs::decode_chunk(&chunk) {
@@ -164,7 +163,7 @@ impl LogTail {
 
     /// 复核任务终态：终态即合成 job_end 入队、置 done（队列发完关流）。
     async fn check_terminal(&mut self) {
-        let job = match self.state.jobs.get(self.loc.job_id).await {
+        let job = match self.state.get_job(self.loc.job_id).await {
             Ok(Some(job)) => job,
             _ => return, // 行不存在/查库失败：不合成终态（下一轮再试）
         };
@@ -197,21 +196,18 @@ pub(crate) struct ArchiveGrantResponse {
 }
 
 pub(crate) async fn agent_archive_grant(
-    State(state): State<AppState>,
+    State(state): State<TransferApplication>,
     Extension(agent): Extension<AgentAuth>,
     Path((job_id, attempt)): Path<(i64, i32)>,
     Json(request): Json<ArchiveGrantRequest>,
 ) -> Result<Json<ArchiveGrantResponse>, ApiError> {
     let job = state
-        .persistence
-        .jobs()
-        .get(job_id)
+        .agent_job(agent.agent_id, job_id)
         .await?
-        .filter(|job| job.agent_id == Some(agent.agent_id) && job.attempt == attempt)
+        .filter(|job| job.attempt == attempt)
         .ok_or_else(|| ApiError::resource_not_found(format!("任务 {job_id} 不存在")))?;
     if state
-        .log_archives
-        .status(job_id, attempt)
+        .archive_status(job_id, attempt)
         .await?
         .is_some_and(|archive| archive.state == "lost")
     {
@@ -222,13 +218,11 @@ pub(crate) async fn agent_archive_grant(
         }));
     }
     state
-        .log_archives
-        .record_execution_end(job_id, attempt, request.index.execution_finished_at_ms)
+        .archive_record_execution_end(job_id, attempt, request.index.execution_finished_at_ms)
         .await?;
     if state.build_data_backend(job.build_id).await? == LogArchiveBackend::Local {
         state
-            .log_archives
-            .record_local_summary(job_id, attempt, &request.index)
+            .archive_record_local_summary(job_id, attempt, &request.index)
             .await
             .map_err(archive_store_error)?;
         return Ok(Json(ArchiveGrantResponse {
@@ -242,8 +236,7 @@ pub(crate) async fn agent_archive_grant(
         .as_ref()
         .ok_or_else(|| ApiError::conflict("S3 日志后端未配置"))?;
     let key = state
-        .log_archives
-        .grant_s3(job_id, attempt, s3.prefix(), &request.index)
+        .archive_grant_s3(job_id, attempt, s3.prefix(), &request.index)
         .await
         .map_err(archive_store_error)?;
     let url = key
@@ -258,23 +251,20 @@ pub(crate) async fn agent_archive_grant(
 }
 
 pub(crate) async fn agent_archive_complete(
-    State(state): State<AppState>,
+    State(state): State<TransferApplication>,
     Extension(agent): Extension<AgentAuth>,
     Path((job_id, attempt)): Path<(i64, i32)>,
 ) -> Result<Json<ArchiveUploadResponse>, ApiError> {
     let job = state
-        .persistence
-        .jobs()
-        .get(job_id)
+        .agent_job(agent.agent_id, job_id)
         .await?
-        .filter(|job| job.agent_id == Some(agent.agent_id) && job.attempt == attempt)
+        .filter(|job| job.attempt == attempt)
         .ok_or_else(|| ApiError::resource_not_found(format!("任务 {job_id} 不存在")))?;
     if state.build_data_backend(job.build_id).await? != LogArchiveBackend::S3 {
         return Err(ApiError::conflict("本构建使用本地存储"));
     }
     state
-        .log_archives
-        .publish_s3(
+        .archive_publish_s3(
             job_id,
             attempt,
             state.artifact_transfer_limits.copy_object_limit,
@@ -309,25 +299,22 @@ fn archive_store_error(error: sisyphus_store::database::StoreError) -> ApiError 
 /// Agent 终态归档上传：正文流式落临时文件，Server 校验大小/SHA-256 后原子登记 ready。
 /// 索引通过 JSON header 传递，避免把归档正文拼入内存或 JSON。
 pub(crate) async fn agent_archive_upload(
-    State(state): State<AppState>,
+    State(state): State<TransferApplication>,
     Extension(agent): Extension<AgentAuth>,
     Path((job_id, attempt)): Path<(i64, i32)>,
     Query(query): Query<ArchiveUploadQuery>,
     request: Request,
 ) -> Result<Json<ArchiveUploadResponse>, ApiError> {
     let job = state
-        .persistence
-        .jobs()
-        .get(job_id)
+        .agent_job(agent.agent_id, job_id)
         .await?
-        .filter(|job| job.agent_id == Some(agent.agent_id) && job.attempt == attempt)
+        .filter(|job| job.attempt == attempt)
         .ok_or_else(|| ApiError::resource_not_found(format!("任务 {job_id} 不存在")))?;
     if state.build_data_backend(job.build_id).await? != LogArchiveBackend::Local {
         return Err(ApiError::conflict("本构建使用 S3，请使用直传许可"));
     }
     state
-        .log_archives
-        .mark_pending(job_id, attempt)
+        .archive_mark_pending(job_id, attempt)
         .await
         .map_err(|e| ApiError::internal("登记待归档日志", &e))?;
     let index_raw = request
@@ -353,10 +340,9 @@ pub(crate) async fn agent_archive_upload(
             }],
         )
     })?;
-    let root = state.log_archives.root().join("tmp");
+    let root = state.archive_root().join("tmp");
     state
-        .log_archives
-        .record_execution_end(job_id, attempt, index.execution_finished_at_ms)
+        .archive_record_execution_end(job_id, attempt, index.execution_finished_at_ms)
         .await?;
     tokio::fs::create_dir_all(&root)
         .await
@@ -379,8 +365,7 @@ pub(crate) async fn agent_archive_upload(
         .await
         .map_err(|e| ApiError::internal("同步日志归档", &e))?;
     if let Err(error) = state
-        .log_archives
-        .publish(job_id, attempt, &temp, query.size, &query.sha256, &index)
+        .archive_publish(job_id, attempt, &temp, query.size, &query.sha256, &index)
         .await
     {
         let _ = tokio::fs::remove_file(&temp).await;
@@ -447,8 +432,8 @@ struct LogUnavailableEvent {
         (status = 422, description = "from/Last-Event-ID 非法（须为非负整数）", body = ErrorBody),
     )
 )]
-pub async fn stream(
-    State(state): State<AppState>,
+pub(crate) async fn stream(
+    State(state): State<TransferApplication>,
     RequireViewer(access): RequireViewer,
     Path((_project, pipeline, number, job_name, attempt)): Path<(String, String, i64, String, i32)>,
     Query(query): Query<LogStreamQuery>,
@@ -464,7 +449,7 @@ pub async fn stream(
         None => parse_seq(query.from.as_deref(), "from")?,
     };
 
-    if let Some(archive) = state.log_archives.status(job.id, attempt).await?
+    if let Some(archive) = state.archive_status(job.id, attempt).await?
         && archive.state == "lost"
     {
         let event = LogUnavailableEvent {
@@ -604,13 +589,19 @@ pub async fn stream(
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
                 },
-                event = tail.rx.recv() => match event {
-                    Ok(Event::LogAppended { job_id, .. }) if job_id == tail.loc.job_id => {
+                event = tail.state.wait_log_update(&mut tail.rx) => match event {
+                    Ok(None) => {
+                        // PostgreSQL also polls persisted legacy Agent logs.
+                        tail.reread = true;
+                        tail.check_terminal = true;
+                    }
+                    Ok(Some(Event::LogAppended { job_id, .. })) if job_id == tail.loc.job_id => {
                         // 旧 Agent 兼容面仍把 LogBatch 写入 SQLite；新 Agent
                         // 直播正文走 live_rx，不产生该事件。
                         tail.reread = true;
+                        tail.check_terminal = true;
                     }
-                    Ok(Event::JobStatus { job_id, .. }) if job_id == tail.loc.job_id => {
+                    Ok(Some(Event::JobStatus { job_id, .. })) if job_id == tail.loc.job_id => {
                         tail.reread = true;
                         tail.check_terminal = true;
                     }
@@ -653,15 +644,15 @@ pub async fn stream(
         (status = 404, description = "项目不存在/不可见，或构建号/任务/attempt 不存在", body = ErrorBody),
     )
 )]
-pub async fn download(
-    State(state): State<AppState>,
+pub(crate) async fn download(
+    State(state): State<TransferApplication>,
     RequireViewer(access): RequireViewer,
     Path((_project, pipeline, number, job_name, attempt)): Path<(String, String, i64, String, i32)>,
 ) -> Result<Response, ApiError> {
     let build = load_build(&state, &access.project.id, &pipeline, number).await?;
     let job = load_job(&state, &build, &job_name, attempt).await?;
     let loc = logs::location(build.id, job.id, attempt);
-    if let Some(archive) = state.log_archives.status(job.id, attempt).await?
+    if let Some(archive) = state.archive_status(job.id, attempt).await?
         && archive.state == "lost"
     {
         return Err(ApiError::conflict(format!(
@@ -672,8 +663,7 @@ pub async fn download(
         )));
     }
     if let Some(stream) = state
-        .log_archives
-        .stream_plain(job.id, attempt)
+        .archive_stream_plain(job.id, attempt)
         .await
         .map_err(|e| ApiError::internal("日志归档读取", &e))?
     {
@@ -686,8 +676,7 @@ pub async fn download(
             .into_response());
     }
     let chunks = state
-        .logs
-        .read_from(loc, 0)
+        .read_logs(loc, 0)
         .await
         .map_err(|e| ApiError::internal("日志读取", &e))?;
     let mut events = Vec::new();
@@ -713,12 +702,12 @@ pub async fn download(
 /// 按构建行 + 任务名 + attempt 定位任务行（重跑同任务占新行 attempt+1，
 /// name+attempt 唯一）；不存在 404。
 pub(super) async fn load_job(
-    state: &AppState,
+    state: &TransferApplication,
     build: &BuildRow,
     job_name: &str,
     attempt: i32,
 ) -> Result<JobRow, ApiError> {
-    let jobs = state.jobs.list_by_build(build.id).await?;
+    let jobs = state.list_jobs(build.id).await?;
     jobs.into_iter()
         .find(|j| j.name == job_name && j.attempt == attempt)
         .ok_or_else(|| {

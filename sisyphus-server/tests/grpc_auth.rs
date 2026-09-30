@@ -15,8 +15,8 @@ use sisyphus_proto::agent::{
     agent_channel_client::AgentChannelClient, channel_message::Kind,
 };
 use sisyphus_server::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
+use sisyphus_server::grpc;
 use sisyphus_server::sched::SchedulerHandle;
-use sisyphus_server::{api, grpc};
 use sisyphus_store::agents::sqlite::NewAgent;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -44,7 +44,7 @@ fn now_ms() -> i64 {
 /// 进程内装配：真实 store（临时库）+ 组合根状态。
 struct Harness {
     _dir: tempfile::TempDir,
-    state: api::AppState,
+    state: sisyphus_server::Server,
 }
 
 async fn harness() -> Harness {
@@ -57,7 +57,7 @@ async fn harness() -> Harness {
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = api::AppState::from_persistence(
+    let state = sisyphus_server::Server::from_persistence(
         sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool),
         ),
@@ -69,12 +69,12 @@ async fn harness() -> Harness {
         sisyphus_server::config::DEFAULT_METRICS_AUTH,
     )
     .await
-    .expect("装配 AppState");
+    .expect("装配 Server");
     Harness { _dir: dir, state }
 }
 
 /// 建一个 Agent 条目并返回 (token, 行 id)。
-async fn create_agent(state: &api::AppState, name: &str) -> (String, i64) {
+async fn create_agent(state: &sisyphus_server::Server, name: &str) -> (String, i64) {
     let token = generate_token(TokenFamily::Agent);
     let code = generate_register_code();
     let row = state
@@ -94,7 +94,9 @@ async fn create_agent(state: &api::AppState, name: &str) -> (String, i64) {
 }
 
 /// 起真实 tonic gRPC 服务（AgentChannel），返回监听地址与 JoinHandle。
-async fn spawn_grpc(state: api::AppState) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+async fn spawn_grpc(
+    state: sisyphus_server::Server,
+) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
@@ -104,7 +106,7 @@ async fn spawn_grpc(state: api::AppState) -> (std::net::SocketAddr, tokio::task:
     let scheduler = SchedulerHandle::discard();
     let handle = tokio::spawn(async move {
         tonic::transport::Server::builder()
-            .add_service(grpc::service(state, sessions, scheduler))
+            .add_service(grpc::service(state.grpc_runtime(), sessions, scheduler))
             .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
             .await
             .expect("serve");
@@ -372,7 +374,7 @@ async fn heartbeat_sweep_marks_stale_agents_offline() {
             .online
     );
 
-    grpc::heartbeat_sweep_once(&h.state).await;
+    grpc::heartbeat_sweep_once(h.state.grpc_runtime()).await;
 
     let row = h.state.agents.get(id).await.expect("查").expect("应存在");
     assert!(!row.online, "45s 无心跳判离线");

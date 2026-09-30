@@ -1,6 +1,6 @@
 //! Spec B2c tracer bullet 全链路（票 #49 AC）：Router 缝（REST oneshot）+
 //! proto 缝（fake Agent 经真实 tonic 通道）+ 真实调度循环（事件驱动）共享
-//! 同一 AppState。setup → 建项目存定义 → 建 Agent → 手动触发 → engine 求值
+//! 同一 Server。setup → 建项目存定义 → 建 Agent → 手动触发 → engine 求值
 //! 组装 → 调度下发 → fake Agent 收 JobSpec ack → 回状态 → 构建推进到终态 →
 //! 构建详情可查 → 从失败任务重跑 attempt+1 → 续跑至成功。
 //!
@@ -16,7 +16,7 @@ use sisyphus_proto::agent::{
     ChannelMessage, Handshake, JobAck, JobPhase, JobStatus as ProtoJobStatus, Version,
     agent_channel_client::AgentChannelClient, channel_message::Kind,
 };
-use sisyphus_server::api::AppState;
+use sisyphus_server::Server;
 use sisyphus_server::{grpc, sched};
 use sisyphus_store::execution::builds::BuildRepo;
 use sisyphus_store::execution::builds::BuildStatus;
@@ -56,7 +56,7 @@ async fn harness() -> Harness {
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = AppState::from_persistence(
+    let state = Server::from_persistence(
         sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
         ),
@@ -68,7 +68,7 @@ async fn harness() -> Harness {
         sisyphus_server::config::DEFAULT_METRICS_AUTH,
     )
     .await
-    .expect("装配 AppState");
+    .expect("装配 Server");
     // REST router 与 scheduler/gRPC 共享同一 state（事件总线串起触发→下发）。
     let app = test_app_from_state(state.clone(), dir.path());
 
@@ -92,7 +92,11 @@ async fn harness() -> Harness {
     let grpc_scheduler = scheduler_handle;
     let grpc_handle = tokio::spawn(async move {
         tonic::transport::Server::builder()
-            .add_service(grpc::service(grpc_state, grpc_sessions, grpc_scheduler))
+            .add_service(grpc::service(
+                grpc_state.grpc_runtime(),
+                grpc_sessions,
+                grpc_scheduler,
+            ))
             .serve_with_incoming(TcpListenerStream::new(listener))
             .await
             .expect("serve");

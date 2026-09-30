@@ -221,7 +221,7 @@ fn spawn_recording(app: &TestApp) -> mpsc::UnboundedReceiver<MailMessage> {
     let (tx, rx) = mpsc::unbounded_channel::<MailMessage>();
     let _notifier = spawn_notifier(
         app.state.bus.clone(),
-        app.state.clone(),
+        app.state.notifier(),
         RecordingSender { tx },
     );
     rx
@@ -229,7 +229,7 @@ fn spawn_recording(app: &TestApp) -> mpsc::UnboundedReceiver<MailMessage> {
 
 /// 起一个带自定义 sender 的 notifier（AC3 用 FailingSender）。
 fn spawn_with_sender<S: MailSender + 'static>(app: &TestApp, sender: S) {
-    let _notifier = spawn_notifier(app.state.bus.clone(), app.state.clone(), sender);
+    let _notifier = spawn_notifier(app.state.bus.clone(), app.state.notifier(), sender);
 }
 
 // ---------------------------------------------------------------------------

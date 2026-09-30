@@ -21,10 +21,10 @@ use axum::extract::FromRequestParts;
 use axum::extract::Path;
 use axum::http::request::Parts;
 
-use super::AppState;
 use super::auth::AuthContext;
 use super::error::ApiError;
 use crate::application::management::Application as ManagementApplication;
+use crate::application::transfer::Application as TransferApplication;
 use crate::auth::{Permission, Role};
 use sisyphus_store::projects::repository::Project;
 
@@ -80,40 +80,40 @@ where
     }
 }
 
-impl FromRequestParts<AppState> for RequireViewer {
+impl FromRequestParts<TransferApplication> for RequireViewer {
     type Rejection = ApiError;
 
     async fn from_request_parts(
         parts: &mut Parts,
-        state: &AppState,
+        state: &TransferApplication,
     ) -> Result<Self, Self::Rejection> {
-        resolve(parts, state, Permission::View)
+        resolve_management(parts, &state.management_app, Permission::View)
             .await
             .map(RequireViewer)
     }
 }
 
-impl FromRequestParts<AppState> for RequireRunner {
+impl FromRequestParts<TransferApplication> for RequireRunner {
     type Rejection = ApiError;
 
     async fn from_request_parts(
         parts: &mut Parts,
-        state: &AppState,
+        state: &TransferApplication,
     ) -> Result<Self, Self::Rejection> {
-        resolve(parts, state, Permission::Run)
+        resolve_management(parts, &state.management_app, Permission::Run)
             .await
             .map(RequireRunner)
     }
 }
 
-impl FromRequestParts<AppState> for RequireAdmin {
+impl FromRequestParts<TransferApplication> for RequireAdmin {
     type Rejection = ApiError;
 
     async fn from_request_parts(
         parts: &mut Parts,
-        state: &AppState,
+        state: &TransferApplication,
     ) -> Result<Self, Self::Rejection> {
-        resolve(parts, state, Permission::Manage)
+        resolve_management(parts, &state.management_app, Permission::Manage)
             .await
             .map(RequireAdmin)
     }
@@ -179,58 +179,6 @@ async fn resolve_management(
     Ok(ProjectAccess {
         project: access.project,
         role: access.role.into(),
-        operator: auth.username,
-    })
-}
-
-/// 通用裁决：路径 `{name}` 解析项目 → 角色解析 → 矩阵判定。两个 extractor
-/// 只差声明的 [`Permission`]，矩阵本体不在本模块。
-async fn resolve(
-    parts: &mut Parts,
-    state: &AppState,
-    permission: Permission,
-) -> Result<ProjectAccess, ApiError> {
-    // 认证中间件（外层）先行注入；理论缺失按未认证对待（路由结构错配）。
-    let axum::Extension(auth) = axum::Extension::<AuthContext>::from_request_parts(parts, state)
-        .await
-        .map_err(|_| ApiError::unauthorized())?;
-
-    // 项目名取自路径参数 `name`（项目域路由的首段参数，形态由路由结构
-    // 保证；非消费式读取，handler 仍可再取其余路径参数）。
-    let Path(params) = Path::<HashMap<String, String>>::from_request_parts(parts, state)
-        .await
-        .map_err(|e| ApiError::internal("path params", &e))?;
-    let name = params
-        .get("name")
-        .ok_or_else(|| ApiError::internal("path params", &"路由缺 {name} 参数"))?;
-
-    // 404 双源同形：项目不存在，或存在但对调用者不可见（无角色）。
-    let not_visible = || ApiError::resource_not_found(format!("项目 {name} 不存在"));
-    let project = state
-        .projects
-        .get_by_name(name)
-        .await?
-        .ok_or_else(not_visible)?;
-    let role = if auth.is_admin {
-        Role::Admin
-    } else {
-        state
-            .members
-            .role_of(project.id, auth.user_id)
-            .await?
-            .ok_or_else(not_visible)?
-            .into()
-    };
-    if !role.satisfies(permission) {
-        return Err(ApiError::forbidden(format!(
-            "项目 {name} 权限不足：{} 需要 {} 及以上档位",
-            permission_label(permission),
-            permission.min_role().as_str()
-        )));
-    }
-    Ok(ProjectAccess {
-        project,
-        role,
         operator: auth.username,
     })
 }

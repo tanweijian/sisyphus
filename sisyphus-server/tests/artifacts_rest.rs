@@ -15,7 +15,6 @@ use http_body_util::BodyExt;
 use sha2::{Digest, Sha256};
 use sisyphus_model::pipeline::{ArtifactDownload, Job, Pipeline, Revision, Stage};
 use sisyphus_model::validate::BuildSnapshot;
-use sisyphus_server::api;
 use sisyphus_server::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
 use sisyphus_store::agents::sqlite::NewAgent;
 use sisyphus_store::execution::builds::BuildRepo;
@@ -52,7 +51,7 @@ async fn harness() -> Harness {
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = api::AppState::from_persistence(
+    let state = sisyphus_server::Server::from_persistence(
         sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
         ),
@@ -64,7 +63,7 @@ async fn harness() -> Harness {
         sisyphus_server::config::DEFAULT_METRICS_AUTH,
     )
     .await
-    .expect("装配 AppState");
+    .expect("装配 Server");
     let app = common::test_app_from_state(state.clone(), dir.path());
 
     let project = ProjectRepo::new(pool.clone())

@@ -43,7 +43,7 @@ use super::policy::RequireGlobalAdmin;
 use crate::application::agents::{
     Application as AgentApplication, CreateInput, Error as AgentError, PatchInput, RegisterInput,
 };
-use crate::grpc::{AwaitError, AwaitKind};
+use crate::application::agents::{AwaitError, AwaitKind};
 use sisyphus_store::agents::sqlite::AgentRow;
 use sisyphus_store::agents::sqlite::VolumeUsage;
 use sisyphus_store::database::StoreError;

@@ -7,9 +7,9 @@ use serde::Deserialize;
 use serde::Serialize;
 use utoipa::{IntoParams, ToSchema};
 
-use super::AppState;
 use super::auth::AuthContext;
 use super::error::ApiError;
+use crate::application::transfer::Application as TransferApplication;
 use sisyphus_store::artifacts::repository::ArtifactRepositoryFilter;
 use sisyphus_store::artifacts::repository::ArtifactRepositoryItemRow;
 
@@ -118,8 +118,8 @@ pub struct ArtifactRepositoryResponse {
         (status = 401, description = "未认证", body = super::error::ErrorBody),
     )
 )]
-pub async fn status(
-    State(state): State<AppState>,
+pub(crate) async fn status(
+    State(state): State<TransferApplication>,
     axum::Extension(_auth): axum::Extension<AuthContext>,
 ) -> Result<Json<ArtifactRepositoryStatus>, ApiError> {
     Ok(Json(match state.s3.as_ref() {
@@ -158,8 +158,8 @@ pub async fn status(
         (status = 422, description = "分页参数非法", body = super::error::ErrorBody)
     )
 )]
-pub async fn list(
-    State(state): State<AppState>,
+pub(crate) async fn list(
+    State(state): State<TransferApplication>,
     axum::Extension(auth): axum::Extension<AuthContext>,
     Query(query): Query<ArtifactRepositoryQuery>,
 ) -> Result<Json<ArtifactRepositoryResponse>, ApiError> {
@@ -178,9 +178,10 @@ pub async fn list(
         ));
     }
     let projects = state
-        .projects
-        .list_visible(auth.is_admin, auth.user_id)
-        .await?;
+        .management_app
+        .list_projects(auth.user_id, auth.is_admin, false)
+        .await
+        .map_err(|e| super::map_management_error(e, "项目查询失败"))?;
     let project_ids: Vec<i64> = projects.iter().map(|project| project.id).collect();
     let filter = ArtifactRepositoryFilter {
         project: query.project.clone(),

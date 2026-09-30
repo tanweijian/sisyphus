@@ -22,7 +22,6 @@ use http_body_util::BodyExt;
 use sha2::{Digest, Sha256};
 use sisyphus_model::pipeline::{Job, Pipeline, Revision, Stage};
 use sisyphus_model::validate::BuildSnapshot;
-use sisyphus_server::api;
 use sisyphus_server::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
 use sisyphus_server::config::S3Config;
 use sisyphus_store::agents::sqlite::NewAgent;
@@ -414,7 +413,7 @@ async fn harness_with_setup_mode(
             sisyphus_server::config::Overrides::default(),
         )
         .unwrap();
-        let initial_state = api::AppState::from_persistence(
+        let initial_state = sisyphus_server::Server::from_persistence(
             sisyphus_store::SqliteStore::from_database(
                 sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
             ),
@@ -472,7 +471,7 @@ async fn harness_with_setup_mode(
     .await
     .expect("S3 启动校验")
     .expect("已配置");
-    let mut state = api::AppState::from_persistence(
+    let mut state = sisyphus_server::Server::from_persistence(
         sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
         ),
@@ -484,7 +483,7 @@ async fn harness_with_setup_mode(
         sisyphus_server::config::DEFAULT_METRICS_AUTH,
     )
     .await
-    .expect("装配 AppState")
+    .expect("装配 Server")
     .with_artifact_transfer_limits(limits)
     .with_s3(Some(client));
     if let Some(config) = restarted_config.as_ref() {
@@ -2077,7 +2076,7 @@ async fn queued_build_deletion_reports_failure_and_retries_idempotently() {
     let job_id = job["id"].as_i64().expect("删除任务 id");
 
     assert!(
-        sisyphus_server::deletion::run_once(&h.app.state)
+        sisyphus_server::deletion::run_once(h.app.state.deletion_worker())
             .await
             .expect("执行失败轮次")
     );
@@ -2108,7 +2107,7 @@ async fn queued_build_deletion_reports_failure_and_retries_idempotently() {
     assert_eq!(common::body_json(resp).await["state"], "queued");
 
     assert!(
-        sisyphus_server::deletion::run_once(&h.app.state)
+        sisyphus_server::deletion::run_once(h.app.state.deletion_worker())
             .await
             .expect("重试")
     );
@@ -2123,7 +2122,7 @@ async fn queued_build_deletion_reports_failure_and_retries_idempotently() {
         .expect("元数据数");
     assert_eq!(remaining, 0);
     assert!(
-        !sisyphus_server::deletion::run_once(&h.app.state)
+        !sisyphus_server::deletion::run_once(h.app.state.deletion_worker())
             .await
             .expect("完成后空转"),
         "完成任务不得重复执行"
@@ -2182,7 +2181,7 @@ async fn build_deletion_aborts_pending_multipart_uploads() {
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
 
     assert!(
-        sisyphus_server::deletion::run_once(&h.app.state)
+        sisyphus_server::deletion::run_once(h.app.state.deletion_worker())
             .await
             .expect("清理 multipart")
     );
@@ -2265,7 +2264,7 @@ async fn build_deletion_removes_pending_single_upload_object() {
     let resp = common::req_with_cookie(&h.app, "DELETE", &path, None, Some(&h.cookie)).await;
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
     assert!(
-        sisyphus_server::deletion::run_once(&h.app.state)
+        sisyphus_server::deletion::run_once(h.app.state.deletion_worker())
             .await
             .expect("清理单 PUT 临时对象")
     );
@@ -2297,7 +2296,7 @@ async fn deletion_target_lookup_error_is_recorded_as_failed() {
         .expect("制造枚举失败");
 
     assert!(
-        sisyphus_server::deletion::run_once(&h.app.state)
+        sisyphus_server::deletion::run_once(h.app.state.deletion_worker())
             .await
             .expect("失败应被任务吸收")
     );
@@ -2353,7 +2352,7 @@ async fn deletion_completion_error_is_recorded_as_failed() {
     .expect("制造完成事务失败");
 
     assert!(
-        sisyphus_server::deletion::run_once(&h.app.state)
+        sisyphus_server::deletion::run_once(h.app.state.deletion_worker())
             .await
             .expect("失败应被任务吸收")
     );
@@ -2474,7 +2473,7 @@ async fn artifact_set_delete_is_whole_set_only_and_rejects_live_build() {
     );
 
     assert!(
-        sisyphus_server::deletion::run_once(&h.app.state)
+        sisyphus_server::deletion::run_once(h.app.state.deletion_worker())
             .await
             .expect("执行")
     );
@@ -2617,7 +2616,7 @@ async fn project_delete_freezes_access_and_cleans_all_owned_data() {
 
     h.mock.fail_deletes.store(true, Ordering::Relaxed);
     assert!(
-        sisyphus_server::deletion::run_once(&h.app.state)
+        sisyphus_server::deletion::run_once(h.app.state.deletion_worker())
             .await
             .expect("项目清理")
     );
@@ -2647,7 +2646,7 @@ async fn project_delete_freezes_access_and_cleans_all_owned_data() {
     assert_eq!(retry.status(), StatusCode::ACCEPTED);
     assert_eq!(common::body_json(retry).await["state"], "queued");
     assert!(
-        sisyphus_server::deletion::run_once(&h.app.state)
+        sisyphus_server::deletion::run_once(h.app.state.deletion_worker())
             .await
             .expect("重试项目清理")
     );
@@ -2725,7 +2724,7 @@ async fn project_delete_without_s3_completes_local_cleanup() {
         .expect("项目删除入队");
 
     assert!(
-        sisyphus_server::deletion::run_once(&h.app.state)
+        sisyphus_server::deletion::run_once(h.app.state.deletion_worker())
             .await
             .expect("本地项目清理")
     );

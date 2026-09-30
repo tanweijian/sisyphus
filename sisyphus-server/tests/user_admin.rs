@@ -523,7 +523,7 @@ async fn register_gated_by_config_switch() {
 }
 
 /// 票 B2b-T4 AC4 的字面贯通：经 **config.toml 文件层**打开开关（生产装配
-/// 同一序列：toml → Config::load 合并 → AppState），register 即 201。
+/// 同一序列：toml → Config::load 合并 → Server），register 即 201。
 #[tokio::test]
 async fn register_enabled_via_toml_file_reaches_router() {
     let dir = tempfile::tempdir().expect("临时数据目录");

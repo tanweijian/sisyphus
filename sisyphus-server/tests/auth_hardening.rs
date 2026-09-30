@@ -184,7 +184,7 @@ async fn rate_limit_state_clears_on_reassembly() {
     let resp = login_from(&app1, LOGIN_BODY, peer(4)).await;
     assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS, "重启前应冷却");
 
-    // 模拟 Server 重启：同一数据目录重新 bootstrap + 新 Router（新 AppState，
+    // 模拟 Server 重启：同一数据目录重新 bootstrap + 新 Router（新 Server，
     // 限流器随进程内状态清零）——同来源同账号立即可登。
     let app2 = test_app_at(dir.path()).await;
     let resp = login_from(&app2, LOGIN_BODY, peer(4)).await;

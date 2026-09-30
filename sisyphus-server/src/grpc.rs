@@ -42,9 +42,11 @@ use tokio::sync::{RwLock, broadcast, mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming, metadata::MetadataMap};
 
+pub use crate::application::agents::{AwaitError, AwaitKind};
 use crate::auth::token_hash;
 use crate::engine::{ResolvedJobSpec, ResolvedStep, Vcs};
 use crate::events::{Event, EventBus};
+use crate::log_events::log_events_from_proto;
 use crate::sched::{JobDispatcher, SchedError, SchedulerHandle};
 use sisyphus_store::agents::sqlite::AgentDiskUsage;
 use sisyphus_store::agents::sqlite::VolumeUsage;
@@ -121,25 +123,6 @@ pub fn server_version() -> Version {
     version::VERSION
 }
 
-/// 经通道往返的响应种类（工作区列表 / 缓存列表）。键入 `(agent_id, kind)`：
-/// 每 Agent 每种响应至多一个待满足请求（UI 一次查一种），免并发往返竞态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AwaitKind {
-    /// 工作区列表响应（`Kind::WorkspaceList`）。
-    WorkspaceList,
-    /// 缓存列表响应（`Kind::CacheList`）。
-    CacheList,
-}
-
-/// 经通道往返的错误（REST 映射 409/504）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AwaitError {
-    /// Agent 离线（无会话 / 会话断开）——REST 409。
-    Offline,
-    /// 响应超时（Agent 在线但未在 [`AWAIT_TIMEOUT`] 内回帧）——REST 504。
-    Timeout,
-}
-
 /// 在线 Agent 会话注册表：agent_id → 会话下行发送器。JobSpec/CancelBuild/
 /// UpgradeCommand 的下发目的地（[`GrpcDispatcher`]）+ REST「经通道查询」的
 /// 请求-响应往返（[`Self::send_and_await`]）。连接建立注册、断开/踢线注销。
@@ -181,7 +164,7 @@ impl SessionRegistry {
 
     /// 注册会话（连接建立后）。重复注册（同 Agent 并发连接）覆盖旧会话——
     /// 最晚连接优先（Agent 重连即旧会话作废）。
-    async fn register(
+    pub(crate) async fn register(
         &self,
         agent_id: i64,
         tx: mpsc::Sender<Result<ChannelMessage, Status>>,
@@ -220,7 +203,7 @@ impl SessionRegistry {
 
     /// 注销会话（断开/踢线）：移除下行发送器 + 取消该 Agent 的待满足往返
     /// （oneshot 发送器随移除而 drop → 等待方收 `RecvError` 即 [`AwaitError::Offline`]）。
-    async fn unregister(
+    pub(crate) async fn unregister(
         &self,
         agent_id: i64,
         expected: &mpsc::Sender<Result<ChannelMessage, Status>>,
@@ -1167,57 +1150,6 @@ async fn handle_log_batch(
     Ok(())
 }
 
-/// proto `LogEvent` 序列 → server 日志事件模型（ADR-0013）：
-/// - `OutputChunk` → 输出块（stream 标记；字节 UTF-8 有损解码——SSE/JSON
-///   传输面是文本，ANSI 色码原样保留）；
-/// - `StepEvent`（exit_code 空）→ step start（命令回显）；Some → step end
-///   （退出码 + 耗时）；步骤名 proto 不携带（v1 恒空，前端回落「步骤 N」）；
-/// - `Truncated` → 截断标记（limit_bytes 取全局默认上限；dropped_bytes
-///   随行携带作信息面）；
-/// - 契约未知 kind（None）跳过——演进只加字段，旧事件形态不炸。
-pub(crate) fn log_events_from_proto(
-    batch: &sisyphus_proto::agent::LogBatch,
-) -> Vec<sisyphus_store::logs::LogStreamEvent> {
-    use sisyphus_proto::agent::Stream;
-    use sisyphus_proto::agent::log_event::Kind as EventKind;
-
-    batch
-        .events
-        .iter()
-        .filter_map(|e| match e.kind.as_ref()? {
-            EventKind::Output(o) => Some(sisyphus_store::logs::LogStreamEvent::Output {
-                seq: e.seq,
-                stream: if o.stream == Stream::Stderr as i32 {
-                    sisyphus_store::logs::LogStream::Stderr
-                } else {
-                    sisyphus_store::logs::LogStream::Stdout
-                },
-                text: String::from_utf8_lossy(&o.data).into_owned(),
-            }),
-            EventKind::Step(s) => match s.exit_code {
-                None => Some(sisyphus_store::logs::LogStreamEvent::StepStart {
-                    seq: e.seq,
-                    step: s.seq,
-                    name: String::new(),
-                    command: s.command.clone(),
-                    started_at: s.step_started_at_ms,
-                }),
-                Some(exit_code) => Some(sisyphus_store::logs::LogStreamEvent::StepEnd {
-                    seq: e.seq,
-                    step: s.seq,
-                    exit_code: Some(exit_code),
-                    duration_ms: s.step_ended_at_ms - s.step_started_at_ms,
-                }),
-            },
-            EventKind::Truncated(t) => Some(sisyphus_store::logs::LogStreamEvent::Truncated {
-                seq: e.seq,
-                limit_bytes: sisyphus_store::logs::DEFAULT_LOG_LIMIT_BYTES,
-                dropped_bytes: t.dropped_bytes,
-            }),
-        })
-        .collect()
-}
-
 /// proto `DiskUsage` → 落库形态 JSON（store 不依赖 proto，转换收在调用侧）。
 pub(crate) fn disk_usage_json(disk: DiskUsage) -> String {
     let usage = AgentDiskUsage {
@@ -1444,5 +1376,46 @@ mod tests {
                 },
             ]
         );
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::application::transfer::LogSessions for SessionRegistry {
+    async fn subscribe_log(
+        &self,
+        agent: i64,
+        job: &str,
+        attempt: i32,
+        from: u64,
+    ) -> (
+        tokio::sync::broadcast::Receiver<sisyphus_proto::agent::LogBatch>,
+        bool,
+        Vec<sisyphus_proto::agent::LogBatch>,
+    ) {
+        SessionRegistry::subscribe_log(self, agent, job, attempt, from).await
+    }
+    async fn unsubscribe_log(&self, agent: i64, job: &str, attempt: i32) {
+        SessionRegistry::unsubscribe_log(self, agent, job, attempt).await;
+    }
+    async fn request_log_replay(&self, agent: i64, job: &str, attempt: i32, from: u64) {
+        SessionRegistry::request_log_replay(self, agent, job, attempt, from).await;
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::application::agents::AgentSessions for SessionRegistry {
+    async fn send(&self, agent_id: i64, message: ChannelMessage) -> Result<bool, String> {
+        SessionRegistry::send(self, agent_id, message)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn send_and_await(
+        &self,
+        agent_id: i64,
+        message: ChannelMessage,
+        kind: AwaitKind,
+    ) -> Result<ChannelMessage, AwaitError> {
+        SessionRegistry::send_and_await(self, agent_id, message, kind).await
     }
 }

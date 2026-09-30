@@ -9,7 +9,7 @@
 //! - 全量升级受理摘要：issued/skipped。
 //!
 //! 形态基准：`grpc_auth.rs`（真实 tonic + mpsc 驱动客户端）+ `common`（oneshot
-//! REST + admin cookie）。REST 与 gRPC 共享同一 `AppState`（含 `agent_sessions`），
+//! REST + admin cookie）。REST 与 gRPC 共享同一 `Server`（含 `agent_sessions`），
 //! 故 REST 升级指令经通道送达 fake Agent。
 
 use std::time::Duration;
@@ -55,7 +55,7 @@ async fn spawn_grpc_with_scheduler(
     let sessions = app.state.agent_sessions.clone();
     let handle = tokio::spawn(async move {
         tonic::transport::Server::builder()
-            .add_service(grpc::service(state, sessions, scheduler))
+            .add_service(grpc::service(state.grpc_runtime(), sessions, scheduler))
             .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
             .await
             .expect("serve");

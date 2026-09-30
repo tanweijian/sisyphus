@@ -133,7 +133,7 @@ async fn setup_token_is_private_and_grant_gates_every_setup_read_and_write() {
 
 #[tokio::test]
 async fn setup_describes_effective_environment_paths_without_persisting_them() {
-    use sisyphus_server::api::AppState;
+    use sisyphus_server::Server;
     use sisyphus_server::config::{Config, ConfigSource, Overrides, resolve_data_dir};
 
     let original = test_app().await;
@@ -154,7 +154,7 @@ async fn setup_describes_effective_environment_paths_without_persisting_them() {
     config.data_dir_source = source;
     let master_key = sisyphus_server::security::ensure_master_key(&config.master_key_path)
         .expect("active master key");
-    let state = AppState::from_persistence(
+    let state = Server::from_persistence(
         sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(original.pool.clone()),
         ),

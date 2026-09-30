@@ -36,15 +36,14 @@ use serde::{Deserialize, Serialize};
 use sisyphus_model::validate::BuildSnapshot;
 use utoipa::ToSchema;
 
-use super::AppState;
 use super::auth::bearer_token;
 use super::builds::load_build;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::{RequireAdmin, RequireViewer};
+use crate::application::transfer::Application as TransferApplication;
 use crate::auth::{TokenFamily, token_family, token_hash};
 use sisyphus_store::artifacts::ArtifactBackend;
 use sisyphus_store::artifacts::ArtifactMeta;
-use sisyphus_store::artifacts::ArtifactMetaRepo;
 use sisyphus_store::artifacts::ArtifactState;
 use sisyphus_store::artifacts::ArtifactStore;
 use sisyphus_store::artifacts::repository::ArtifactSetEntry;
@@ -277,7 +276,7 @@ pub(crate) fn valid_set_path(path: &str) -> bool {
 }
 
 fn validate_set_entries(
-    state: &AppState,
+    state: &TransferApplication,
     entries: &[ArtifactSetInput],
 ) -> Result<Vec<ArtifactSetEntry>, ApiError> {
     let mut paths = std::collections::HashSet::new();
@@ -371,13 +370,14 @@ fn validate_set_entries(
     responses((status = 200, description = "清单与私有文件名", body = ArtifactSetResponse),
         (status = 404, description = "任务不存在", body = ErrorBody),
         (status = 422, description = "声明或清单非法", body = ErrorBody)))]
-pub async fn agent_create_set(
-    State(state): State<AppState>,
+pub(crate) async fn agent_create_set(
+    State(state): State<TransferApplication>,
     Extension(agent): Extension<AgentAuth>,
     Path(job_id): Path<i64>,
     body: axum::body::Bytes,
 ) -> Result<Json<ArtifactSetResponse>, ApiError> {
     let job = load_own_job(&state, &agent, job_id).await?;
+    let _guard = state.lock_artifact_upload(job.build_id).await?;
     let req: ArtifactSetRequest = parse_body(&body)?;
     validate_name(&req.name)?;
     if req.name.starts_with(".set-") {
@@ -385,7 +385,6 @@ pub async fn agent_create_set(
     }
     ensure_declared_upload(&state, &job, &req.name).await?;
     if state
-        .artifact_meta
         .find_including_pending_for_job(job.build_id, job.id, job.attempt, &req.name)
         .await?
         .is_some()
@@ -394,7 +393,6 @@ pub async fn agent_create_set(
     }
     let entries = validate_set_entries(&state, &req.entries)?;
     let (set, entries) = state
-        .artifact_meta
         .create_set(job.build_id, job.id, job.attempt, &req.name, &entries)
         .await
         .map_err(|e| {
@@ -415,14 +413,14 @@ pub async fn agent_create_set(
     responses((status = 201, description = "完整发布"), (status = 200, description = "幂等发布"),
         (status = 404, description = "集合不存在", body = ErrorBody),
         (status = 409, description = "清单尚未完整", body = ErrorBody)))]
-pub async fn agent_publish_set(
-    State(state): State<AppState>,
+pub(crate) async fn agent_publish_set(
+    State(state): State<TransferApplication>,
     Extension(agent): Extension<AgentAuth>,
     Path((job_id, set_id)): Path<(i64, i64)>,
 ) -> Result<StatusCode, ApiError> {
     let job = load_own_job(&state, &agent, job_id).await?;
+    let _guard = state.lock_artifact_upload(job.build_id).await?;
     let set = state
-        .artifact_meta
         .set(set_id)
         .await?
         .filter(|s| s.job_id == job.id && s.attempt == job.attempt)
@@ -431,7 +429,6 @@ pub async fn agent_publish_set(
         return Ok(StatusCode::OK);
     }
     state
-        .artifact_meta
         .publish_set(set_id)
         .await
         .map_err(|e| ApiError::conflict(e.to_string()))?;
@@ -444,15 +441,15 @@ pub async fn agent_publish_set(
         ("number" = i64, Path, description = "构建号")),
     responses((status = 200, description = "已发布目录集合", body = ArtifactSetsResponse),
         (status = 403, description = "权限不足", body = ErrorBody), (status = 404, description = "构建不存在", body = ErrorBody)))]
-pub async fn list_sets(
-    State(state): State<AppState>,
+pub(crate) async fn list_sets(
+    State(state): State<TransferApplication>,
     RequireViewer(access): RequireViewer,
     Path((_project, pipeline, number)): Path<(String, String, i64)>,
 ) -> Result<Json<ArtifactSetsResponse>, ApiError> {
     let build = load_build(&state, &access.project.id, &pipeline, number).await?;
     let mut items = Vec::new();
-    for set in state.artifact_meta.list_sets(build.id).await? {
-        let entries = state.artifact_meta.set_entries(set.id).await?;
+    for set in state.list_sets(build.id).await? {
+        let entries = state.set_entries(set.id).await?;
         items.push(set_response(&state, set, entries).await?);
     }
     Ok(Json(ArtifactSetsResponse { items }))
@@ -471,8 +468,8 @@ pub async fn list_sets(
         (status = 409, description = "排队/运行中的构建不可清理", body = ErrorBody),
     )
 )]
-pub async fn delete_set(
-    State(state): State<AppState>,
+pub(crate) async fn delete_set(
+    State(state): State<TransferApplication>,
     RequireAdmin(access): RequireAdmin,
     Path((_project, pipeline, number, set_id)): Path<(String, String, i64, i64)>,
 ) -> Result<
@@ -489,8 +486,6 @@ pub async fn delete_set(
         )));
     }
     let job = state
-        .persistence
-        .deletions()
         .enqueue_set(access.project.id, build.id, set_id, &access.operator)
         .await
         .map_err(|error| match error {
@@ -517,15 +512,14 @@ pub struct SetFileQuery {
     responses((status = 200, description = "本地文件流", content_type = "application/octet-stream"),
         (status = 302, description = "S3 短期 GET URL"), (status = 403, description = "权限不足", body = ErrorBody),
         (status = 404, description = "文件不存在", body = ErrorBody), (status = 409, description = "正文不可用", body = ErrorBody)))]
-pub async fn download_set_file(
-    State(state): State<AppState>,
+pub(crate) async fn download_set_file(
+    State(state): State<TransferApplication>,
     RequireViewer(access): RequireViewer,
     Path((_project, pipeline, number, set_id)): Path<(String, String, i64, i64)>,
     Query(query): Query<SetFileQuery>,
 ) -> Result<Response, ApiError> {
     let build = load_build(&state, &access.project.id, &pipeline, number).await?;
     let set = state
-        .artifact_meta
         .set(set_id)
         .await?
         .filter(|s| {
@@ -534,7 +528,6 @@ pub async fn download_set_file(
         })
         .ok_or_else(|| ApiError::resource_not_found("产物集不存在"))?;
     let entry = state
-        .artifact_meta
         .set_entries(set.id)
         .await?
         .into_iter()
@@ -547,7 +540,6 @@ pub async fn download_set_file(
         .artifact_name
         .ok_or_else(|| ApiError::resource_not_found("产物文件不存在"))?;
     let meta = state
-        .artifact_meta
         .find(build.id, &name)
         .await?
         .ok_or_else(|| ApiError::conflict("产物正文尚未就绪"))?;
@@ -610,8 +602,8 @@ pub struct BuildArtifactsResponse {
 /// agents 表（未停用）→ 注入 [`AgentAuth`]；缺失/非 Agent 族/停用/查无
 /// 一律 401 统一 JSON 形态。PAT（`sis_`）与 cookie 会话是用户面凭据，
 /// 在本面恒 401（两族不混用，ADR-0014）。
-pub async fn require_agent_auth(
-    State(state): State<AppState>,
+pub(crate) async fn require_agent_auth(
+    State(state): State<TransferApplication>,
     mut req: Request,
     next: Next,
 ) -> Response {
@@ -623,7 +615,7 @@ pub async fn require_agent_auth(
         return ApiError::unauthorized().into_response();
     }
     let hash = token_hash(&token);
-    let agent = match state.agents.find_active_by_hash(&hash).await {
+    let agent = match state.agent_by_hash(&hash).await {
         Ok(Some(agent)) => agent,
         Ok(None) => return ApiError::unauthorized().into_response(),
         Err(e) => return ApiError::internal("agent token lookup", &e).into_response(),
@@ -651,8 +643,8 @@ pub async fn require_agent_auth(
         (status = 422, description = "未声明产物或传输限额超出", body = ErrorBody),
     )
 )]
-pub async fn agent_preflight(
-    State(state): State<AppState>,
+pub(crate) async fn agent_preflight(
+    State(state): State<TransferApplication>,
     Extension(agent): Extension<AgentAuth>,
     Path(job_id): Path<i64>,
     body: axum::body::Bytes,
@@ -726,8 +718,8 @@ pub async fn agent_preflight(
         (status = 422, description = "产物名非法（空/含路径分隔符/超长）", body = ErrorBody),
     )
 )]
-pub async fn agent_upload(
-    State(state): State<AppState>,
+pub(crate) async fn agent_upload(
+    State(state): State<TransferApplication>,
     Extension(agent): Extension<AgentAuth>,
     Path((job_id, name)): Path<(i64, String)>,
     body: Body,
@@ -740,12 +732,11 @@ pub async fn agent_upload(
         ));
     }
     // Keep local upload bytes and SQLite cleanup's metadata snapshot serialized.
-    let _guard = state.persistence.lock_artifact_upload(job.build_id).await;
+    let _guard = state.lock_artifact_upload(job.build_id).await?;
 
     let expected = if name.starts_with(".set-") {
         ensure_declared_upload(&state, &job, &name).await?;
         if state
-            .artifact_meta
             .find_for_job(job.build_id, job.id, job.attempt, &name)
             .await?
             .is_some()
@@ -753,7 +744,6 @@ pub async fn agent_upload(
             return Err(ApiError::conflict("已校验的集合文件不能覆盖"));
         }
         state
-            .artifact_meta
             .pending_set_file(job.build_id, job.id, job.attempt, &name)
             .await?
     } else {
@@ -770,9 +760,8 @@ pub async fn agent_upload(
     if let Some(expected) = &expected {
         enforce_transfer_limits(&state, &job, &name, expected.size as u64).await?;
     }
-    let meta = ArtifactPublication::new(&state.artifact_meta)
+    let meta = state
         .upload_local(
-            &state.artifacts,
             &upload_target(&job, &name),
             stream,
             expected
@@ -809,8 +798,8 @@ pub async fn agent_upload(
         (status = 422, description = "产物名非法或不在上传声明内", body = ErrorBody),
     )
 )]
-pub async fn agent_upload_url(
-    State(state): State<AppState>,
+pub(crate) async fn agent_upload_url(
+    State(state): State<TransferApplication>,
     Extension(agent): Extension<AgentAuth>,
     Path((job_id, name)): Path<(i64, String)>,
     body: axum::body::Bytes,
@@ -820,21 +809,20 @@ pub async fn agent_upload_url(
     if state.build_data_backend(job.build_id).await? != crate::config::BuildDataBackend::S3 {
         return Err(ApiError::conflict("本构建使用本地存储"));
     }
-    let s3 = state
+    state
         .s3
         .as_ref()
         .ok_or_else(|| ApiError::conflict("未配置 S3，无法签发直传 URL"))?;
     cleanup_expired_multipart_uploads(&state).await?;
+    let _guard = state.lock_artifact_upload(job.build_id).await?;
     ensure_declared_upload(&state, &job, &name).await?;
     ensure_no_set_collision(&state, &job, &name).await?;
     let request: ArtifactUploadGrantRequest = parse_body(&body)?;
     ensure_set_file_content(&state, &job, &name, request.size, None).await?;
     enforce_transfer_limits(&state, &job, &name, request.size).await?;
 
-    let grant = ArtifactPublication::new(&state.artifact_meta)
+    let grant = state
         .grant(
-            s3.as_ref(),
-            s3.prefix(),
             &upload_target(&job, &name),
             request.size,
             state.artifact_transfer_limits.into(),
@@ -862,8 +850,8 @@ pub async fn agent_upload_url(
         (status = 422, description = "校验失败", body = ErrorBody),
     )
 )]
-pub async fn agent_complete(
-    State(state): State<AppState>,
+pub(crate) async fn agent_complete(
+    State(state): State<TransferApplication>,
     Extension(agent): Extension<AgentAuth>,
     Path((job_id, name)): Path<(i64, String)>,
     body: axum::body::Bytes,
@@ -873,16 +861,16 @@ pub async fn agent_complete(
     if state.build_data_backend(job.build_id).await? != crate::config::BuildDataBackend::S3 {
         return Err(ApiError::conflict("本构建使用本地存储"));
     }
-    let s3 = state
+    state
         .s3
         .as_ref()
         .ok_or_else(|| ApiError::conflict("未配置 S3，无法完成直传"))?;
     cleanup_expired_multipart_uploads(&state).await?;
+    let _guard = state.lock_artifact_upload(job.build_id).await?;
     let req: ArtifactCompleteRequest = parse_body(&body)?;
     let sha = req.sha256.to_ascii_lowercase();
 
     let ready = state
-        .artifact_meta
         .find_including_pending_for_job(job.build_id, job.id, job.attempt, &name)
         .await?
         .is_some_and(|meta| {
@@ -898,10 +886,8 @@ pub async fn agent_complete(
         .iter()
         .map(|part| (part.part_number, part.etag.clone()))
         .collect::<Vec<_>>();
-    let (meta, published) = ArtifactPublication::new(&state.artifact_meta)
+    let (meta, published) = state
         .complete(
-            s3.as_ref(),
-            s3.prefix(),
             &upload_target(&job, &name),
             CompleteUpload {
                 size: req.size,
@@ -926,8 +912,10 @@ pub async fn agent_complete(
     ))
 }
 /// abort 并删除全部已过期 multipart 会话。失败行保留，供后台/下次请求重试。
-pub(crate) async fn cleanup_expired_multipart_uploads(state: &AppState) -> Result<(), ApiError> {
-    crate::server::cleanup_expired_multipart_uploads(state).await?;
+pub(crate) async fn cleanup_expired_multipart_uploads(
+    state: &TransferApplication,
+) -> Result<(), ApiError> {
+    state.cleanup_expired().await?;
     Ok(())
 }
 /// Agent 依赖产物下载（agent token 鉴权，票 #74）：拉取本次构建内其它
@@ -950,8 +938,8 @@ pub(crate) async fn cleanup_expired_multipart_uploads(state: &AppState) -> Resul
         (status = 409, description = "产物元数据存在但正文缺失或后端尚不可用", body = ErrorBody),
     )
 )]
-pub async fn agent_download(
-    State(state): State<AppState>,
+pub(crate) async fn agent_download(
+    State(state): State<TransferApplication>,
     Extension(agent): Extension<AgentAuth>,
     Path((job_id, source_job, name)): Path<(i64, String, String)>,
 ) -> Result<Response, ApiError> {
@@ -959,7 +947,7 @@ pub async fn agent_download(
     let build_id = job.build_id;
 
     // 来源任务名校验（清晰报错定位：声明错名与产物未上传是两种失败）。
-    let jobs = state.jobs.list_by_build(build_id).await?;
+    let jobs = state.list_jobs(build_id).await?;
     if !jobs.iter().any(|j| j.name == source_job) {
         return Err(ApiError::resource_not_found(format!(
             "来源任务 {source_job} 在本次构建内不存在"
@@ -967,7 +955,6 @@ pub async fn agent_download(
     }
 
     if let Some(set) = state
-        .artifact_meta
         .list_sets(build_id)
         .await?
         .into_iter()
@@ -979,7 +966,7 @@ pub async fn agent_download(
         })
         .max_by_key(|s| s.attempt)
     {
-        let entries = state.artifact_meta.set_entries(set.id).await?;
+        let entries = state.set_entries(set.id).await?;
         ensure_declared_download(&state, &job, &source_job, &name).await?;
         return Ok(Json(set_response(&state, set, entries).await?).into_response());
     }
@@ -997,7 +984,6 @@ pub async fn agent_download(
     let mut meta = None;
     for source in source_attempts {
         if let Some(found) = state
-            .artifact_meta
             .find_for_job(build_id, source.id, source.attempt, &name)
             .await?
             && found.state != ArtifactState::Pending
@@ -1009,7 +995,7 @@ pub async fn agent_download(
     // 迁移前的本地历史产物没有任务归属，只能按构建/名称兼容读取；新上传
     // 一旦带有归属就不会走此回退，避免跨任务同名串读。
     if meta.is_none()
-        && let Some(legacy) = state.artifact_meta.find(build_id, &name).await?
+        && let Some(legacy) = state.find(build_id, &name).await?
         && legacy.job_id.is_none()
     {
         meta = Some(legacy);
@@ -1050,14 +1036,13 @@ pub async fn agent_download(
         (status = 404, description = "项目不存在/不可见，或构建号不存在", body = ErrorBody),
     )
 )]
-pub async fn list(
-    State(state): State<AppState>,
+pub(crate) async fn list(
+    State(state): State<TransferApplication>,
     RequireViewer(access): RequireViewer,
     Path((_project, pipeline, number)): Path<(String, String, i64)>,
 ) -> Result<Json<BuildArtifactsResponse>, ApiError> {
     let build = load_build(&state, &access.project.id, &pipeline, number).await?;
     let entries = state
-        .artifact_meta
         .list_with_created_at(build.id)
         .await
         .map_err(|e| ApiError::internal("产物列表查询", &e))?;
@@ -1075,7 +1060,6 @@ pub async fn list(
             if observed != entry.meta.state {
                 if let (Some(job_id), Some(attempt)) = (entry.meta.job_id, entry.meta.attempt) {
                     state
-                        .artifact_meta
                         .set_state_for_job(
                             entry.meta.build_id,
                             job_id,
@@ -1086,7 +1070,6 @@ pub async fn list(
                         .await
                 } else {
                     state
-                        .artifact_meta
                         .set_state(entry.meta.build_id, &entry.meta.name, observed)
                         .await
                 }
@@ -1130,8 +1113,8 @@ pub async fn list(
         (status = 409, description = "产物元数据存在但正文缺失或后端尚不可用", body = ErrorBody),
     )
 )]
-pub async fn download(
-    State(state): State<AppState>,
+pub(crate) async fn download(
+    State(state): State<TransferApplication>,
     RequireViewer(access): RequireViewer,
     Path((_project, pipeline, number, artifact)): Path<(String, String, i64, String)>,
 ) -> Result<Response, ApiError> {
@@ -1140,7 +1123,6 @@ pub async fn download(
         return Err(ApiError::resource_not_found("产物不存在"));
     }
     let matches: Vec<_> = state
-        .artifact_meta
         .list_by_build(build.id)
         .await?
         .into_iter()
@@ -1169,35 +1151,25 @@ pub async fn download(
 /// 取任务行并校验归属：行存在且 `agent_id` 是认证 Agent（产物面只许
 /// 写/读自己承接的任务——他人任务 404 同形，不泄存在性）。
 async fn load_own_job(
-    state: &AppState,
+    state: &TransferApplication,
     agent: &AgentAuth,
     job_id: i64,
 ) -> Result<sisyphus_store::execution::JobRow, ApiError> {
     let job = state
-        .persistence
-        .jobs()
-        .get(job_id)
+        .agent_job(agent.agent_id, job_id)
         .await?
-        .filter(|j| j.agent_id == Some(agent.agent_id))
         .ok_or_else(|| ApiError::resource_not_found(format!("任务 {job_id} 不存在")))?;
-    let project_active = state.persistence.build_project_active(job.build_id).await?;
-    if !project_active {
-        return Err(ApiError::resource_not_found(format!(
-            "任务 {job_id} 不存在"
-        )));
-    }
     Ok(job)
 }
 
 /// 任务上传声明：优先 jobs.spec_json，缺省回落到构建快照。
 async fn ensure_declared_upload(
-    state: &AppState,
+    state: &TransferApplication,
     job: &sisyphus_store::execution::JobRow,
     name: &str,
 ) -> Result<(), ApiError> {
     if name.starts_with(".set-") {
         if state
-            .artifact_meta
             .pending_set_file(job.build_id, job.id, job.attempt, name)
             .await?
             .is_some()
@@ -1210,9 +1182,7 @@ async fn ensure_declared_upload(
         return Ok(());
     }
     let build = state
-        .persistence
-        .builds()
-        .get(job.build_id)
+        .get_build(job.build_id)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("构建 {} 不存在", job.build_id)))?;
     let snapshot: BuildSnapshot = serde_json::from_str(&build.snapshot)
@@ -1242,13 +1212,12 @@ async fn ensure_declared_upload(
 }
 
 async fn ensure_no_set_collision(
-    state: &AppState,
+    state: &TransferApplication,
     job: &sisyphus_store::execution::JobRow,
     name: &str,
 ) -> Result<(), ApiError> {
     if !name.starts_with(".set-")
         && state
-            .artifact_meta
             .set_by_name(job.id, job.attempt, name)
             .await?
             .is_some()
@@ -1259,7 +1228,7 @@ async fn ensure_no_set_collision(
 }
 
 async fn ensure_declared_download(
-    state: &AppState,
+    state: &TransferApplication,
     job: &sisyphus_store::execution::JobRow,
     source_job: &str,
     name: &str,
@@ -1284,9 +1253,7 @@ async fn ensure_declared_download(
         return Ok(());
     }
     let build = state
-        .persistence
-        .builds()
-        .get(job.build_id)
+        .get_build(job.build_id)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("构建 {} 不存在", job.build_id)))?;
     let snapshot: BuildSnapshot = serde_json::from_str(&build.snapshot)
@@ -1314,7 +1281,7 @@ async fn ensure_declared_download(
 }
 
 async fn ensure_set_file_content(
-    state: &AppState,
+    state: &TransferApplication,
     job: &sisyphus_store::execution::JobRow,
     name: &str,
     size: u64,
@@ -1324,7 +1291,6 @@ async fn ensure_set_file_content(
         return Ok(());
     }
     let entry = state
-        .artifact_meta
         .pending_set_file(job.build_id, job.id, job.attempt, name)
         .await?
         .ok_or_else(|| ApiError::resource_not_found("产物集文件不存在"))?;
@@ -1335,7 +1301,7 @@ async fn ensure_set_file_content(
 }
 
 async fn set_response(
-    state: &AppState,
+    state: &TransferApplication,
     set: ArtifactSetRow,
     entries: Vec<ArtifactSetEntry>,
 ) -> Result<ArtifactSetResponse, ApiError> {
@@ -1344,7 +1310,6 @@ async fn set_response(
     for entry in entries {
         let observed = if let Some(name) = entry.artifact_name.as_deref() {
             match state
-                .artifact_meta
                 .find_for_job(set.build_id, set.job_id, set.attempt, name)
                 .await?
             {
@@ -1396,15 +1361,14 @@ async fn set_response(
     responses((status = 200, description = "文件流", content_type = "application/octet-stream"),
         (status = 302, description = "短期 GET URL"), (status = 404, description = "集合或文件不存在", body = ErrorBody),
         (status = 409, description = "正文不可用", body = ErrorBody)))]
-pub async fn agent_set_file(
-    State(state): State<AppState>,
+pub(crate) async fn agent_set_file(
+    State(state): State<TransferApplication>,
     Extension(agent): Extension<AgentAuth>,
     Path((job_id, set_id)): Path<(i64, i64)>,
     Query(query): Query<SetFileQuery>,
 ) -> Result<Response, ApiError> {
     let job = load_own_job(&state, &agent, job_id).await?;
     let set = state
-        .artifact_meta
         .set(set_id)
         .await?
         .filter(|s| {
@@ -1413,14 +1377,11 @@ pub async fn agent_set_file(
         })
         .ok_or_else(|| ApiError::resource_not_found("产物集不存在"))?;
     let source = state
-        .persistence
-        .jobs()
-        .get(set.job_id)
+        .get_job(set.job_id)
         .await?
         .ok_or_else(|| ApiError::resource_not_found("来源任务不存在"))?;
     ensure_declared_download(&state, &job, &source.name, &set.name).await?;
     let entry = state
-        .artifact_meta
         .set_entries(set.id)
         .await?
         .into_iter()
@@ -1430,7 +1391,6 @@ pub async fn agent_set_file(
         })
         .ok_or_else(|| ApiError::resource_not_found("清单文件不存在"))?;
     let meta = state
-        .artifact_meta
         .find_for_job(
             set.build_id,
             set.job_id,
@@ -1503,7 +1463,7 @@ fn declared_uploads(job: &sisyphus_store::execution::JobRow) -> Vec<String> {
 }
 
 async fn enforce_transfer_limits(
-    state: &AppState,
+    state: &TransferApplication,
     job: &sisyphus_store::execution::JobRow,
     name: &str,
     size: u64,
@@ -1519,7 +1479,6 @@ async fn enforce_transfer_limits(
         ));
     }
     let existing = state
-        .artifact_meta
         .other_upload_bytes(job.id, job.attempt, name)
         .await
         .map_err(|e| ApiError::internal("计算任务产物大小", &e))?;
@@ -1536,7 +1495,7 @@ async fn enforce_transfer_limits(
     Ok(())
 }
 
-fn dto_state(state: &AppState, meta: &ArtifactMeta) -> ArtifactStateDto {
+fn dto_state(state: &TransferApplication, meta: &ArtifactMeta) -> ArtifactStateDto {
     if meta.backend == ArtifactBackend::S3 && state.s3.is_none() {
         ArtifactStateDto::Unavailable
     } else {
@@ -1559,7 +1518,10 @@ fn validate_name(name: &str) -> Result<(), ApiError> {
 
 /// 打开字节流并组装下载响应（Agent 面 / 用户面共用）：流式 body +
 /// Content-Length（大小）+ X-Sisyphus-Sha256（校验和）+ 附件文件名。
-async fn artifact_response(state: &AppState, meta: ArtifactMeta) -> Result<Response, ApiError> {
+async fn artifact_response(
+    state: &TransferApplication,
+    meta: ArtifactMeta,
+) -> Result<Response, ApiError> {
     if meta.state == ArtifactState::Missing {
         return Err(ApiError::conflict(format!("产物 {} 的正文缺失", meta.name)));
     }
@@ -1587,7 +1549,6 @@ async fn artifact_response(state: &AppState, meta: ArtifactMeta) -> Result<Respo
         Err(PublicationError::Missing(_)) => {
             if let (Some(job_id), Some(attempt)) = (meta.job_id, meta.attempt) {
                 state
-                    .artifact_meta
                     .set_state_for_job(
                         meta.build_id,
                         job_id,
@@ -1598,7 +1559,6 @@ async fn artifact_response(state: &AppState, meta: ArtifactMeta) -> Result<Respo
                     .await
             } else {
                 state
-                    .artifact_meta
                     .set_state(meta.build_id, &meta.name, ArtifactState::Missing)
                     .await
             }
@@ -1628,6 +1588,5 @@ async fn artifact_response(state: &AppState, meta: ArtifactMeta) -> Result<Respo
 }
 
 use sisyphus_store::artifacts::publication::{
-    ArtifactDownload, ArtifactPublication, CompleteUpload, PublicationError, UploadGrant,
-    UploadTarget,
+    ArtifactDownload, CompleteUpload, PublicationError, UploadGrant, UploadTarget,
 };

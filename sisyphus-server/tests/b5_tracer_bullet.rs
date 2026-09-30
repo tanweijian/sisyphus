@@ -7,7 +7,7 @@
 //! 失败任务 attempt+1）。
 //!
 //! 形态基准：`b2c_tracer_bullet`（REST router + 真实调度循环 + 真实 tonic
-//! gRPC 共享同一 AppState 的进程内组合根——B5 全链唯一把整条链缝进同一
+//! gRPC 共享同一 Server 的进程内组合根——B5 全链唯一把整条链缝进同一
 //! state 的 harness 形态）+ `logs_pipeline`（SSE 读）/ `artifacts_rest`
 //! （产物往返）/ `upgrade_roundtrip`（升级往返）/ `notify_smtp`（notifier
 //! 测试缝）/ `overview_metrics`（/metrics + 概览）/ `scm_rest`（本地裸仓库
@@ -147,9 +147,9 @@ impl MailSender for RecordingSender {
 
 /// 起一个带 RecordingSender 的 notifier，返回其接收端（spawn_notifier 同步订阅，
 /// 调用后再发事件即不漏）。
-fn spawn_recording(state: &sisyphus_server::api::AppState) -> mpsc::UnboundedReceiver<MailMessage> {
+fn spawn_recording(state: &sisyphus_server::Server) -> mpsc::UnboundedReceiver<MailMessage> {
     let (tx, rx) = mpsc::unbounded_channel::<MailMessage>();
-    let _notifier = spawn_notifier(state.bus.clone(), state.clone(), RecordingSender { tx });
+    let _notifier = spawn_notifier(state.bus.clone(), state.notifier(), RecordingSender { tx });
     rx
 }
 
@@ -256,7 +256,7 @@ async fn harness() -> Harness {
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = sisyphus_server::api::AppState::from_persistence(
+    let state = sisyphus_server::Server::from_persistence(
         sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
         ),
@@ -268,7 +268,7 @@ async fn harness() -> Harness {
         sisyphus_server::config::DEFAULT_METRICS_AUTH,
     )
     .await
-    .expect("装配 AppState");
+    .expect("装配 Server");
     // REST router 与 scheduler/gRPC/触发器共享同一 state（事件总线串起触发→下发）。
     let app = test_app_from_state(state.clone(), dir.path());
 
@@ -296,7 +296,11 @@ async fn harness() -> Harness {
     let grpc_scheduler = scheduler_handle;
     let grpc_handle = tokio::spawn(async move {
         tonic::transport::Server::builder()
-            .add_service(grpc::service(grpc_state, grpc_sessions, grpc_scheduler))
+            .add_service(grpc::service(
+                grpc_state.grpc_runtime(),
+                grpc_sessions,
+                grpc_scheduler,
+            ))
             .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
             .await
             .expect("serve");

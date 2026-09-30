@@ -23,7 +23,7 @@ use sisyphus_proto::agent::{
 };
 use sisyphus_server::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
 use sisyphus_server::events::Event;
-use sisyphus_server::{api, grpc, sched};
+use sisyphus_server::{grpc, sched};
 use sisyphus_store::agents::sqlite::NewAgent;
 use sisyphus_store::execution::builds::BuildRepo;
 use sisyphus_store::execution::builds::BuildRow;
@@ -54,7 +54,7 @@ struct Harness {
     _dir: tempfile::TempDir,
     /// 进程内 Router 组合根（SSE / 下载请求面；含同一 state）。
     app: common::TestApp,
-    state: api::AppState,
+    state: sisyphus_server::Server,
     grpc_addr: std::net::SocketAddr,
     /// cookie 值（setup admin 会话——全局 admin 视作项目 admin，viewer 档天然满足）。
     cookie: String,
@@ -73,7 +73,7 @@ async fn harness() -> Harness {
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
-    let state = api::AppState::from_persistence(
+    let state = sisyphus_server::Server::from_persistence(
         sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
         ),
@@ -85,7 +85,7 @@ async fn harness() -> Harness {
         sisyphus_server::config::DEFAULT_METRICS_AUTH,
     )
     .await
-    .expect("装配 AppState");
+    .expect("装配 Server");
 
     // REST Router（SSE / 下载消费面；与 gRPC/日志存储共享同一 state）。
     let app = common::test_app_from_state(state.clone(), dir.path());
@@ -100,7 +100,7 @@ async fn harness() -> Harness {
     tokio::spawn(async move {
         tonic::transport::Server::builder()
             .add_service(grpc::service(
-                grpc_state,
+                grpc_state.grpc_runtime(),
                 sessions,
                 sched::SchedulerHandle::discard(),
             ))

@@ -2,6 +2,8 @@
 
 > 2026-09-27 修订：存储实现已按 [ADR-0031](0031-storage-crate-boundary.md) 拆为 `sisyphus-storage`；下文的四 crate 拓扑与 server 内 `store/`、`storage/` 位置保留为当时决策记录。
 
+> 2026-10-01 修订：最终 store/storage 边界见 ADR-0032；Server 的进程组合根、application seam 与双后端唯一 HTTP Router 见 [ADR-0034](0034-server-application-seams.md)。继续保留同一 Server crate，不拆 HTTP package。
+
 日期：2026-08-15
 状态：已接受
 

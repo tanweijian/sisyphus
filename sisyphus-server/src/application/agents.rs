@@ -20,7 +20,24 @@ use sisyphus_store::{
     security::audit::AuditEvent,
 };
 
-use crate::grpc::{AwaitError, AwaitKind, SessionRegistry};
+/// 经通道往返的响应种类（工作区列表 / 缓存列表）。键入 `(agent_id, kind)`：
+/// 每 Agent 每种响应至多一个待满足请求（UI 一次查一种），免并发往返竞态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AwaitKind {
+    /// 工作区列表响应（`Kind::WorkspaceList`）。
+    WorkspaceList,
+    /// 缓存列表响应（`Kind::CacheList`）。
+    CacheList,
+}
+
+/// 经通道往返的错误（REST 映射 409/504）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AwaitError {
+    /// Agent 离线（无会话 / 会话断开）——REST 409。
+    Offline,
+    /// Agent 在线，但未在约定超时窗口内响应。
+    Timeout,
+}
 
 const TOKEN_ATTEMPTS: usize = 3;
 pub(crate) const REGISTER_CODE_TTL_MS: i64 = 24 * 60 * 60 * 1000;
@@ -109,24 +126,6 @@ pub(crate) trait AgentSessions: Send + Sync {
     ) -> Result<ChannelMessage, AwaitError>;
 }
 
-#[async_trait]
-impl AgentSessions for SessionRegistry {
-    async fn send(&self, agent_id: i64, message: ChannelMessage) -> Result<bool, String> {
-        SessionRegistry::send(self, agent_id, message)
-            .await
-            .map_err(|error| error.to_string())
-    }
-
-    async fn send_and_await(
-        &self,
-        agent_id: i64,
-        message: ChannelMessage,
-        kind: AwaitKind,
-    ) -> Result<ChannelMessage, AwaitError> {
-        SessionRegistry::send_and_await(self, agent_id, message, kind).await
-    }
-}
-
 #[derive(Clone)]
 enum Backend {
     Sqlite(SqliteStore),
@@ -168,7 +167,7 @@ impl Application {
     pub(crate) fn sqlite(
         persistence: SqliteStore,
         packages_root: PathBuf,
-        sessions: Arc<SessionRegistry>,
+        sessions: Arc<dyn AgentSessions>,
     ) -> Self {
         Self {
             backend: Backend::Sqlite(persistence),
@@ -973,20 +972,20 @@ fn validate_name_and_spec(
             message: "并发槽位须 >= 1".into(),
         });
     }
-    if let Some(labels) = labels {
-        if let Some(label) = labels.iter().find(|label| {
+    if let Some(labels) = labels
+        && let Some(label) = labels.iter().find(|label| {
             let Some((raw_key, raw_value)) = label.split_once('=') else {
                 return true;
             };
             raw_key.trim().is_empty()
                 || raw_value.trim().is_empty()
                 || raw_key.chars().any(char::is_whitespace)
-        }) {
-            issues.push(ValidationIssue {
-                path: "custom_labels".into(),
-                message: format!("标签须为 key=value 形态且键/值非空：{label:?}"),
-            });
-        }
+        })
+    {
+        issues.push(ValidationIssue {
+            path: "custom_labels".into(),
+            message: format!("标签须为 key=value 形态且键/值非空：{label:?}"),
+        });
     }
     issues
 }
@@ -994,6 +993,7 @@ fn validate_name_and_spec(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::grpc::SessionRegistry;
 
     #[tokio::test]
     async fn application_contract_covers_registration_patch_and_audit() {
