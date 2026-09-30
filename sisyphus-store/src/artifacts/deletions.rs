@@ -20,7 +20,7 @@ pub enum DeletionScope {
 }
 
 impl DeletionScope {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Set => "set",
             Self::Build => "build",
@@ -28,7 +28,7 @@ impl DeletionScope {
         }
     }
 
-    fn parse(value: &str) -> Result<Self, StoreError> {
+    pub(crate) fn parse(value: &str) -> Result<Self, StoreError> {
         match value {
             "set" => Ok(Self::Set),
             "build" => Ok(Self::Build),
@@ -53,7 +53,7 @@ pub enum DeletionState {
 }
 
 impl DeletionState {
-    fn parse(value: &str) -> Result<Self, StoreError> {
+    pub(crate) fn parse(value: &str) -> Result<Self, StoreError> {
         match value {
             "queued" => Ok(Self::Queued),
             "running" => Ok(Self::Running),

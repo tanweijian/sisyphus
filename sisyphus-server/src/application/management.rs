@@ -140,37 +140,6 @@ impl From<sisyphus_store::artifacts::deletions::DeletionJob> for DeletionJob {
     }
 }
 
-impl From<sisyphus_store::artifacts::postgres_deletions::DeletionJob> for DeletionJob {
-    fn from(row: sisyphus_store::artifacts::postgres_deletions::DeletionJob) -> Self {
-        use sisyphus_store::artifacts::postgres_deletions::{
-            DeletionScope as StoreDeletionScope, DeletionState as StoreDeletionState,
-        };
-        Self {
-            id: row.id,
-            project_id: row.project_id,
-            project_name: row.project_name,
-            scope: match row.scope {
-                StoreDeletionScope::Set => DeletionScope::Set,
-                StoreDeletionScope::Build => DeletionScope::Build,
-                StoreDeletionScope::Project => DeletionScope::Project,
-            },
-            state: match row.state {
-                StoreDeletionState::Queued => DeletionState::Queued,
-                StoreDeletionState::Running => DeletionState::Running,
-                StoreDeletionState::Failed => DeletionState::Failed,
-                StoreDeletionState::Completed => DeletionState::Completed,
-            },
-            pipeline_name: row.pipeline_name,
-            build_number: row.build_number,
-            set_id: row.set_id,
-            attempts: row.attempts,
-            last_error: row.last_error,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        }
-    }
-}
-
 #[derive(Clone)]
 enum Backend {
     Sqlite(SqliteStore),

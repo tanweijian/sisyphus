@@ -20,61 +20,10 @@ pub struct BuildWriteGuard {
     _lock: tokio::sync::OwnedMutexGuard<()>,
 }
 
-/// 列表条目（含上传时刻——[`ArtifactMeta`] 缝不含时间列，API 列表面消费）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArtifactMetaEntry {
-    /// 产物元数据（名/路径/大小/校验和）。
-    pub meta: ArtifactMeta,
-    /// 上传时刻（Unix 毫秒；重跑同名再传刷新）。
-    pub created_at: i64,
-}
-
-/// 一级制品库查询的扁平行。
-///
-/// 产物集的目录条目与旧式单文件产物统一成同一查询面，调用方再根据
-/// `kind` 组装下载链接。查询只返回 ready 的 S3 正文；历史本地产物由
-/// [`ArtifactMetadataRepo::count_local_artifacts`] 单独统计，用于 UI 的兼容提示。
-#[allow(missing_docs)]
-#[derive(Debug, Clone, sqlx::FromRow)]
-pub struct ArtifactRepositoryItemRow {
-    /// `artifact_sets.id` 或 `artifacts.id`。
-    pub item_id: i64,
-    /// `file`（旧式单文件）或 `set_entry`（目录产物集条目）。
-    pub kind: String,
-    pub project_id: i64,
-    pub project_name: String,
-    pub pipeline_name: String,
-    pub build_id: i64,
-    pub build_number: i64,
-    pub job_id: Option<i64>,
-    pub job_name: Option<String>,
-    pub attempt: Option<i32>,
-    /// 目录产物集名称；旧式单文件为空。
-    pub set_name: Option<String>,
-    /// 用户可见名称（单文件名或清单相对路径）。
-    pub name: String,
-    pub size: i64,
-    pub sha256: String,
-    pub executable: bool,
-    pub backend: String,
-    /// 正文可用状态；一级制品库当前只返回 ready 的 S3 条目。
-    pub availability: String,
-    pub created_at: i64,
-    /// 目录条目对应的内部对象名；目录本身为空。
-    pub artifact_name: Option<String>,
-}
-
-/// 一级制品库过滤条件。
-#[allow(missing_docs)]
-#[derive(Debug, Clone, Default)]
-pub struct ArtifactRepositoryFilter {
-    pub project: Option<String>,
-    pub pipeline: Option<String>,
-    pub build: Option<i64>,
-    pub job: Option<String>,
-    pub attempt: Option<i32>,
-    pub name: Option<String>,
-}
+pub use super::repository::{
+    ArtifactEntryKind, ArtifactMetaEntry, ArtifactRepositoryFilter, ArtifactRepositoryItemRow,
+    ArtifactSetEntry, ArtifactSetRow, ArtifactSetState,
+};
 
 fn append_repository_filter(query: &mut QueryBuilder<Postgres>, filter: &ArtifactRepositoryFilter) {
     if let Some(project) = filter.project.as_deref().filter(|value| !value.is_empty()) {
@@ -100,74 +49,6 @@ fn append_repository_filter(query: &mut QueryBuilder<Postgres>, filter: &Artifac
             .push_bind(format!("%{name}%"))
             .push(")");
     }
-}
-
-/// 目录清单条目的支持类型。
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    sqlx::Type,
-    serde::Serialize,
-    serde::Deserialize,
-    utoipa::ToSchema,
-)]
-#[sqlx(type_name = "text", rename_all = "lowercase")]
-#[serde(rename_all = "lowercase")]
-pub enum ArtifactEntryKind {
-    /// 普通文件。
-    File,
-    /// 普通目录。
-    Directory,
-}
-
-/// 完整清单的发布状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type, serde::Serialize, utoipa::ToSchema)]
-#[sqlx(type_name = "text", rename_all = "lowercase")]
-#[serde(rename_all = "lowercase")]
-pub enum ArtifactSetState {
-    /// 全部正文尚未核验完成。
-    Pending,
-    /// 全部正文核验完成，可以整体消费。
-    Ready,
-}
-
-/// 一次任务 attempt 的完整目录产物清单及发布状态。
-#[derive(Debug, Clone, sqlx::FromRow, serde::Serialize, utoipa::ToSchema)]
-pub struct ArtifactSetRow {
-    /// Server 分配的稳定集合 ID。
-    pub id: i64,
-    /// 所属构建。
-    pub build_id: i64,
-    /// 上传任务行 ID。
-    pub job_id: i64,
-    /// 上传 attempt。
-    pub attempt: i32,
-    /// 任务声明的产物名。
-    pub name: String,
-    /// 发布状态：pending 或 ready。
-    pub state: ArtifactSetState,
-    /// 创建时间（Unix 毫秒）。
-    pub created_at: i64,
-}
-
-/// 清单内的普通文件或目录；内部文件名不作为授权凭据。
-#[derive(Debug, Clone, sqlx::FromRow, serde::Serialize, utoipa::ToSchema)]
-pub struct ArtifactSetEntry {
-    /// 规范化的目录相对路径。
-    pub path: String,
-    /// file 或 directory。
-    pub kind: ArtifactEntryKind,
-    /// 字节数；目录为零。
-    pub size: i64,
-    /// 小写 SHA-256；目录为空。
-    pub sha256: String,
-    /// 是否保留 Unix 可执行位。
-    pub executable: bool,
-    /// Server 分配的私有字节对象名；目录为空。
-    pub artifact_name: Option<String>,
 }
 
 pub use super::repository::MultipartUploadRow;

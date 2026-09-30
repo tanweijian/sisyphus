@@ -27,6 +27,7 @@ use crate::api::web;
 use crate::application::agents::Application as AgentApplication;
 use crate::application::identity::Application as IdentityApplication;
 use crate::application::management::Application as ManagementApplication;
+use crate::application::objects::Application as ObjectApplication;
 use crate::application::setup::Application as SetupApplication;
 use crate::auth::SESSION_COOKIE_NAME;
 use crate::auth::session_id_hash;
@@ -67,6 +68,7 @@ struct Runtime {
     agent_app: AgentApplication,
     sessions: execution_grpc::PgSessions,
     s3: Option<Arc<S3Client>>,
+    object_app: ObjectApplication,
 }
 
 pub(super) fn auth_store(store: &PostgresStore) -> PostgresAuth {
@@ -169,8 +171,8 @@ impl Runtime {
             Arc::new(sessions.clone()),
         );
         Ok(Self {
-            config,
-            persistence,
+            config: config.clone(),
+            persistence: persistence.clone(),
             database_lock,
             setup_app,
             identity_app,
@@ -178,6 +180,7 @@ impl Runtime {
             agent_app,
             sessions,
             s3,
+            object_app: ObjectApplication::postgres(persistence.clone(), config.retention_days),
         })
     }
 

@@ -83,9 +83,8 @@ async fn list_deletions(
         Permission::Manage,
     )
     .await?;
-    let persistence = persistence(&runtime).await?;
     Ok(json_response(
-        json!({"items":persistence.deletions().list_by_project(project.id).await?}),
+        json!({"items":runtime.object_app.list_deletions(project.id).await?}),
     ))
 }
 
@@ -106,10 +105,9 @@ async fn retry_deletion(
     if !crate::api::csrf::cookie_write_allowed(&headers) {
         return Err(ApiError::csrf_rejected());
     }
-    let job = persistence(&runtime)
-        .await?
-        .deletions()
-        .retry(project.id, id)
+    let job = runtime
+        .object_app
+        .retry_deletion(project.id, id)
         .await?
         .ok_or_else(|| ApiError::resource_not_found("删除任务不存在"))?;
     Ok((StatusCode::ACCEPTED, Json(job)).into_response())
@@ -124,8 +122,8 @@ async fn consistency(
     if !user.is_admin {
         return Err(ApiError::forbidden("仅全局管理员可执行此操作"));
     }
-    let persistence = persistence(&runtime).await?;
-    let report = persistence
+    let report = runtime
+        .object_app
         .check_consistency(
             &runtime.config.data_dir.join("artifacts"),
             runtime.s3.as_deref(),
@@ -173,9 +171,6 @@ async fn repository_items(
         .into_iter()
         .map(|project| project.id)
         .collect::<Vec<_>>();
-    let repo = persistence(&runtime)
-        .await?
-        .artifacts(runtime.config.retention_days);
     let filter = ArtifactRepositoryFilter {
         project: query.project,
         pipeline: query.pipeline,
@@ -184,7 +179,10 @@ async fn repository_items(
         attempt: query.attempt,
         name: query.name,
     };
-    let rows = repo.list_repository_items(&ids, &filter).await?;
+    let rows = runtime
+        .object_app
+        .list_repository_items(&ids, &filter)
+        .await?;
     let total = rows.len() as i64;
     let offset = ((page - 1) * limit) as usize;
     let items = rows.into_iter().skip(offset).take(limit as usize).map(|row| {
@@ -203,7 +201,7 @@ async fn repository_items(
     }).collect::<Vec<_>>();
     Ok(json_response(
         json!({"items":items,"total":total,"page":page,"limit":limit,
-        "legacy_local_count":repo.count_local_artifacts(&ids).await?}),
+        "legacy_local_count":runtime.object_app.count_local_artifacts(&ids).await?}),
     ))
 }
 
@@ -214,26 +212,33 @@ pub(in crate::database_runtime) async fn run_deletion_once(
     let persistence = runtime.persistence.read().await.clone().ok_or_else(|| {
         sisyphus_store::database::StoreError::Conflict("PostgreSQL 持久化尚未就绪".into())
     })?;
-    let repo = persistence.deletions();
-    let Some(job) = repo
-        .claim_next(sisyphus_storage::database::now_ms())
+    let Some(job) = runtime
+        .object_app
+        .claim_deletion(sisyphus_storage::database::now_ms())
         .await?
     else {
         return Ok(false);
     };
     let result: Result<(), String> = async {
-        let keys = repo.object_keys(&job).await.map_err(|e| e.to_string())?;
-        let multipart = repo
-            .multipart_uploads(&job)
+        let keys = runtime
+            .object_app
+            .deletion_object_keys(&job)
             .await
             .map_err(|e| e.to_string())?;
-        let pending = repo
-            .pending_artifact_objects(&job)
+        let multipart = runtime
+            .object_app
+            .deletion_multipart_uploads(&job)
+            .await
+            .map_err(|e| e.to_string())?;
+        let pending = runtime
+            .object_app
+            .deletion_pending_objects(&job)
             .await
             .map_err(|e| e.to_string())?;
         if job.scope == DeletionScope::Project {
-            for id in repo
-                .project_build_ids(job.project_id)
+            for id in runtime
+                .object_app
+                .deletion_project_build_ids(job.project_id)
                 .await
                 .map_err(|e| e.to_string())?
             {
@@ -282,12 +287,16 @@ pub(in crate::database_runtime) async fn run_deletion_once(
                 s3.delete_object(&key).await.map_err(|e| e.to_string())?;
             }
         }
-        repo.complete(&job).await.map_err(|e| e.to_string())?;
+        runtime
+            .object_app
+            .complete_deletion(&job)
+            .await
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
     .await;
     if let Err(error) = result {
-        repo.fail(job.id, &error).await?;
+        runtime.object_app.fail_deletion(job.id, &error).await?;
     }
     Ok(true)
 }

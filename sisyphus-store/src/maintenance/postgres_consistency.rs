@@ -6,7 +6,6 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
@@ -15,51 +14,7 @@ use crate::object_store::{
     ObjectClass, ObjectPhase, S3Client, StorageError, artifact_blob_name, object_key,
 };
 
-#[allow(missing_docs)]
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-pub struct ConsistencyFinding {
-    /// ready_missing_object / size_mismatch / hash_mismatch / unregistered_object。
-    pub kind: String,
-    /// artifact 或 log_archive。
-    pub resource: String,
-    pub backend: String,
-    pub key: String,
-    pub expected_size: Option<u64>,
-    pub actual_size: Option<u64>,
-    pub detail: Option<String>,
-}
-
-#[allow(missing_docs)]
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-pub struct ConsistencyBacklog {
-    /// 尚未发布的单对象/产物集元数据。
-    pub pending_uploads: u64,
-    /// 尚未完成的 multipart 会话。
-    pub pending_multipart_uploads: u64,
-    /// 异步删除队列（queued/running/failed）。
-    pub pending_deletions: u64,
-    /// 待归档日志（Agent 仍需重试）。
-    pub pending_archives: u64,
-}
-
-#[allow(missing_docs)]
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
-pub struct ConsistencyReport {
-    pub checked_at: i64,
-    pub deep_hash: bool,
-    pub backend: String,
-    pub findings: Vec<ConsistencyFinding>,
-    pub backlog: ConsistencyBacklog,
-    /// S3 暂时不可达等非破坏性检查错误；存在时不把对象误报成缺失。
-    pub errors: Vec<String>,
-}
-
-impl ConsistencyReport {
-    /// 最近一次检查发现的问题数。
-    pub fn issue_count(&self) -> u64 {
-        self.findings.len() as u64
-    }
-}
+pub use super::consistency::{ConsistencyBacklog, ConsistencyFinding, ConsistencyReport};
 
 /// 执行一次完整的只读检查。
 pub async fn run(

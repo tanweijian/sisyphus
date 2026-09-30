@@ -7,5 +7,6 @@ pub(crate) mod agents;
 pub(crate) mod execution;
 pub(crate) mod identity;
 pub(crate) mod management;
+pub(crate) mod objects;
 pub(crate) mod pat;
 pub(crate) mod setup;

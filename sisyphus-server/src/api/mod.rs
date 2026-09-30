@@ -76,6 +76,7 @@ use crate::application::identity::Application as IdentityApplication;
 use crate::application::management::{
     Application as ManagementApplication, Error as ManagementError,
 };
+use crate::application::objects::Application as ObjectApplication;
 use crate::application::pat::Application as PatApplication;
 use crate::application::setup::Application as SetupApplication;
 pub use crate::config::ArtifactTransferLimits;
@@ -108,6 +109,9 @@ use sisyphus_store::smtp_config::SmtpConfigRepo;
 /// REST 层共享状态：从同一存储组合根注入业务能力。
 #[derive(Debug, Clone)]
 pub struct AppState {
+    /// Shared build-data application seam used by SQLite HTTP handlers and
+    /// mirrored by the PostgreSQL runtime.
+    pub(crate) object_app: ObjectApplication,
     /// Business persistence composition root.  Execution and trigger repos are
     /// obtained from here so API/Engine/Scheduler share one contract.
     pub persistence: SqliteStore,
@@ -297,6 +301,7 @@ impl AppState {
             agent_sessions.clone(),
         );
         Ok(Self {
+            object_app: ObjectApplication::sqlite(&persistence, retention_days),
             persistence: persistence.clone(),
             builds: persistence.builds(),
             jobs: persistence.jobs(),

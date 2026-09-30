@@ -1,131 +1,18 @@
 //! 产物删除生命周期的持久化模块（票 #128，ADR-0026）。
 
-use serde::Serialize;
 use sqlx::PgPool;
-use utoipa::ToSchema;
 
 use crate::artifacts::postgres::MultipartUploadRow;
 use crate::database::{StoreError, now_ms};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-/// 异步删除目标的粒度。
-pub enum DeletionScope {
-    /// 单个完整产物集。
-    Set,
-    /// 单次构建的 S3 产物空间。
-    Build,
-    /// 项目拥有的全部产物与日志。
-    Project,
-}
+pub use super::deletions::{
+    ClaimedDeletion, DeletionJob, DeletionScope, DeletionState, PendingArtifactObject,
+};
 
-impl DeletionScope {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Set => "set",
-            Self::Build => "build",
-            Self::Project => "project",
-        }
-    }
-
-    fn parse(value: &str) -> Result<Self, StoreError> {
-        match value {
-            "set" => Ok(Self::Set),
-            "build" => Ok(Self::Build),
-            "project" => Ok(Self::Project),
-            other => Err(StoreError::Invalid(format!("未知删除范围：{other}"))),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-/// 持久化删除任务状态。
-pub enum DeletionState {
-    /// 等待后台执行器认领。
-    Queued,
-    /// 已被后台执行器认领。
-    Running,
-    /// 最近一次执行失败，保留目标供自动或显式重试。
-    Failed,
-    /// 正文与正文元数据均已清理。
-    Completed,
-}
-
-impl DeletionState {
-    fn parse(value: &str) -> Result<Self, StoreError> {
-        match value {
-            "queued" => Ok(Self::Queued),
-            "running" => Ok(Self::Running),
-            "failed" => Ok(Self::Failed),
-            "completed" => Ok(Self::Completed),
-            other => Err(StoreError::Invalid(format!("未知删除状态：{other}"))),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema)]
-/// 可供 REST 与后台共用的删除任务视图。
-pub struct DeletionJob {
-    /// 删除任务 ID。
-    pub id: i64,
-    /// 归属项目 ID；项目墓碑保留该 ID。
-    pub project_id: i64,
-    /// 项目名快照；项目冻结后仍用于运维辨识。
-    pub project_name: String,
-    /// 删除粒度。
-    pub scope: DeletionScope,
-    /// 当前状态。
-    pub state: DeletionState,
-    /// 构建范围的流水线名。
-    pub pipeline_name: Option<String>,
-    /// 构建范围的构建号。
-    pub build_number: Option<i64>,
-    /// 产物集范围的稳定 ID。
-    pub set_id: Option<i64>,
-    /// 后台认领次数。
-    pub attempts: i64,
-    /// 最近一次失败信息。
-    pub last_error: Option<String>,
-    /// 创建时间（Unix 毫秒）。
-    pub created_at: i64,
-    /// 最近更新时间（Unix 毫秒）。
-    pub updated_at: i64,
-}
-
+/// PostgreSQL-backed asynchronous deletion queue.
 #[derive(Debug, Clone)]
-/// 异步删除队列的持久化仓储。
 pub struct DeletionRepo {
     pool: PgPool,
-}
-
-/// 后台执行器认领到的内部目标。
-#[derive(Debug, Clone)]
-pub struct ClaimedDeletion {
-    /// 删除任务 id。
-    pub id: i64,
-    /// 删除范围。
-    pub scope: DeletionScope,
-    /// 项目 id。
-    pub project_id: i64,
-    /// 构建 id（set/build 范围存在）。
-    pub build_id: Option<i64>,
-    /// 产物集 id（set 范围存在）。
-    pub set_id: Option<i64>,
-}
-
-/// 尚未发布的 S3 临时对象定位信息。完整对象键在执行器中结合当前后端
-/// prefix 生成，避免把部署配置写入持久化仓储。
-#[derive(Debug, Clone)]
-pub struct PendingArtifactObject {
-    /// 构建行 id。
-    pub build_id: i64,
-    /// 产生对象的任务行 id。
-    pub job_id: i64,
-    /// 任务重试序号。
-    pub attempt: i32,
-    /// 产物逻辑名。
-    pub name: String,
 }
 
 type DeletionRow = (

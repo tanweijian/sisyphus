@@ -35,7 +35,7 @@ pub async fn get(
     Query(query): Query<ConsistencyQuery>,
 ) -> Result<Json<ConsistencyReport>, ApiError> {
     let report = state
-        .persistence
+        .object_app
         .check_consistency(
             state.artifacts.root(),
             state.s3.as_deref(),

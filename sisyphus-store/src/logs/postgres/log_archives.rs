@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use rand_core::{OsRng, RngCore};
-use serde::{Deserialize, Serialize};
+
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tokio::io::AsyncReadExt;
@@ -17,66 +17,13 @@ use crate::object_store::{
 
 use crate::database::StoreError;
 
-/// 日志状态与最后可用信息，不暴露正文路径或签名 URL。
-#[derive(Debug, Clone, Serialize, utoipa::ToSchema, sqlx::FromRow)]
-pub struct ArchiveStatus {
-    /// 任务行。
-    pub job_id: i64,
-    /// 执行轮次。
-    pub attempt: i32,
-    /// pending / ready / lost。
-    pub state: String,
-    /// 后端。
-    pub backend: String,
-    /// 最后声明的归档大小。
-    pub size: i64,
-    /// 最后可用序号。
-    pub last_seq: Option<i64>,
-    /// 固定执行结束时刻。
-    pub execution_finished_at: Option<i64>,
-    /// 丢失或清理原因。
-    pub lost_reason: Option<String>,
-    /// 标记时刻。
-    pub lost_at: Option<i64>,
-    /// 负责的 Agent。
-    pub agent_name: Option<String>,
-    /// Agent 最后心跳。
-    pub last_seen_at: Option<i64>,
-    /// 任务名。
-    pub job_name: String,
-    /// 构建号。
-    pub build_number: i64,
-    /// Pipeline。
-    pub pipeline_name: String,
-}
+pub use crate::logs::log_archives::{ArchiveFrameIndex, ArchiveIndex, ArchiveStatus};
 
 const STATUS_QUERY: &str = "SELECT a.job_id, a.attempt, a.state, a.backend, a.size, a.last_seq,
     a.execution_finished_at, a.lost_reason, a.lost_at, g.name AS agent_name, g.last_seen_at,
     j.name AS job_name, b.number AS build_number, b.pipeline_name
     FROM log_archives a JOIN jobs j ON j.id=a.job_id JOIN builds b ON b.id=j.build_id
     LEFT JOIN agents g ON g.id=j.agent_id";
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ArchiveFrameIndex {
-    pub start_seq: u64,
-    pub end_seq: u64,
-    pub offset: u64,
-    pub compressed_len: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ArchiveIndex {
-    #[serde(default)]
-    pub execution_finished_at_ms: Option<i64>,
-    pub job_id: String,
-    pub attempt: i32,
-    pub first_seq: Option<u64>,
-    pub last_seq: Option<u64>,
-    pub raw_bytes: u64,
-    pub compressed_bytes: u64,
-    pub sha256: String,
-    pub frames: Vec<ArchiveFrameIndex>,
-}
 
 #[derive(Debug, Clone)]
 pub struct LocalLogArchiveStore {

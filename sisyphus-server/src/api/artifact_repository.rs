@@ -191,7 +191,7 @@ pub async fn list(
         name: query.name.clone(),
     };
     let rows = state
-        .artifact_meta
+        .object_app
         .list_repository_items(&project_ids, &filter)
         .await?;
     let total = rows.len() as i64;
@@ -202,10 +202,7 @@ pub async fn list(
         .take(limit as usize)
         .map(repository_item)
         .collect();
-    let legacy_local_count = state
-        .artifact_meta
-        .count_local_artifacts(&project_ids)
-        .await?;
+    let legacy_local_count = state.object_app.count_local_artifacts(&project_ids).await?;
     Ok(Json(ArtifactRepositoryResponse {
         items,
         total,
