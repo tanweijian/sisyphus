@@ -42,16 +42,17 @@ use tokio::sync::{RwLock, broadcast, mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming, metadata::MetadataMap};
 
-use crate::api::AppState;
 use crate::auth::token_hash;
 use crate::engine::{ResolvedJobSpec, ResolvedStep, Vcs};
-use crate::events::Event;
+use crate::events::{Event, EventBus};
 use crate::sched::{JobDispatcher, SchedError, SchedulerHandle};
+use crate::server::AgentLogBufferReports;
 use sisyphus_persistence::agents::sqlite::AgentDiskUsage;
+use sisyphus_persistence::agents::sqlite::AgentRepo;
 use sisyphus_persistence::agents::sqlite::VolumeUsage;
 use sisyphus_persistence::database::now_ms;
-use sisyphus_persistence::execution::JobRow;
-use sisyphus_persistence::logs::LogStore;
+use sisyphus_persistence::execution::{JobRepo, JobRow};
+use sisyphus_persistence::logs::{BuildLogStore, LocalLogArchiveStore, LogStore};
 
 /// 心跳间隔语义（ADR-0007）：Agent 15s 一报。
 pub const HEARTBEAT_INTERVAL_MS: i64 = 15_000;
@@ -70,6 +71,46 @@ const META_ARCH: &str = "x-sisyphus-arch";
 const META_CONTAINER: &str = "x-sisyphus-container";
 /// Agent 日志按需直播能力 metadata（旧 Agent 缺省不存在）。
 const META_LOG_SUBSCRIBE: &str = "x-sisyphus-log-subscribe";
+
+/// Agent gRPC adapter 与心跳扫描实际需要的进程能力。
+#[derive(Debug, Clone)]
+pub struct GrpcRuntime {
+    log_buffer_reports: AgentLogBufferReports,
+    agents: AgentRepo,
+    jobs: JobRepo,
+    logs: BuildLogStore,
+    log_archives: LocalLogArchiveStore,
+    bus: EventBus,
+    agent_sessions: Arc<SessionRegistry>,
+}
+
+impl GrpcRuntime {
+    pub(crate) fn new(
+        log_buffer_reports: AgentLogBufferReports,
+        agents: AgentRepo,
+        jobs: JobRepo,
+        logs: BuildLogStore,
+        log_archives: LocalLogArchiveStore,
+        bus: EventBus,
+        agent_sessions: Arc<SessionRegistry>,
+    ) -> Self {
+        Self {
+            log_buffer_reports,
+            agents,
+            jobs,
+            logs,
+            log_archives,
+            bus,
+            agent_sessions,
+        }
+    }
+}
+
+impl From<&GrpcRuntime> for GrpcRuntime {
+    fn from(runtime: &GrpcRuntime) -> Self {
+        runtime.clone()
+    }
+}
 
 /// 每会话下行发送通道容量（调度下发 burst：阶段并行任务同时入池）。缓冲
 /// 满即背压——session_loop 等待，不丢下行帧。
@@ -428,24 +469,14 @@ impl SessionRegistry {
 /// Agent 通道服务：持有组合根状态（认证面 + 心跳面 + 任务面共用 repo，与
 /// REST 同装配）。
 pub struct AgentChannelService {
-    state: AppState,
-    sessions: Arc<SessionRegistry>,
+    state: GrpcRuntime,
     scheduler: SchedulerHandle,
 }
 
 impl AgentChannelService {
-    /// 以组合根状态构造。`sessions` 为会话注册表（任务面下发目的地），
-    /// `scheduler` 为调度循环句柄（上行任务面帧转发）。
-    pub fn new(
-        state: AppState,
-        sessions: Arc<SessionRegistry>,
-        scheduler: SchedulerHandle,
-    ) -> Self {
-        Self {
-            state,
-            sessions,
-            scheduler,
-        }
+    /// 以组合根状态和调度句柄构造；会话注册表已包含在窄运行状态中。
+    pub fn new(state: GrpcRuntime, scheduler: SchedulerHandle) -> Self {
+        Self { state, scheduler }
     }
 }
 
@@ -620,11 +651,14 @@ pub fn job_spec_message(job: &JobRow, spec: &ResolvedJobSpec) -> sisyphus_proto:
 /// 把 AgentChannel 服务挂到 tonic 路由上（注入组合根状态 + 会话注册表 +
 /// 调度句柄）。
 pub fn service(
-    state: AppState,
+    state: impl Into<GrpcRuntime>,
     sessions: Arc<SessionRegistry>,
     scheduler: SchedulerHandle,
 ) -> AgentChannelServer<AgentChannelService> {
-    AgentChannelServer::new(AgentChannelService::new(state, sessions, scheduler))
+    let mut state = state.into();
+    // Expand 兼容入口保留旧参数形态，但运行状态只持有一个会话注册表。
+    state.agent_sessions = sessions;
+    AgentChannelServer::new(AgentChannelService::new(state, scheduler))
 }
 
 #[tonic::async_trait]
@@ -718,7 +752,8 @@ impl AgentChannel for AgentChannelService {
 
         let (tx, rx) = mpsc::channel(SESSION_TX_CAPACITY);
         // 会话注册：JobSpec/CancelBuild 的下发目的地（重连覆盖旧会话）。
-        self.sessions
+        self.state
+            .agent_sessions
             .register(agent.id, tx.clone(), supports_log_subscribe)
             .await;
         // 在线事件（sched 据此匹配等待中的任务）。
@@ -736,7 +771,6 @@ impl AgentChannel for AgentChannelService {
             agent.id,
             token_hash,
             labels_json,
-            self.sessions.clone(),
             self.scheduler.clone(),
             ChannelMessage {
                 kind: Some(Kind::Handshake(Handshake {
@@ -758,19 +792,18 @@ impl AgentChannel for AgentChannelService {
 /// Agent 下一请求即断开）。
 #[allow(clippy::too_many_arguments)]
 async fn session_loop(
-    state: AppState,
+    state: GrpcRuntime,
     agent: String,
     agent_id: i64,
     token_hash: String,
     labels_json: String,
-    sessions: Arc<SessionRegistry>,
     scheduler: SchedulerHandle,
     handshake_reply: ChannelMessage,
     mut inbound: Streaming<ChannelMessage>,
     tx: mpsc::Sender<Result<ChannelMessage, Status>>,
 ) {
     if tx.send(Ok(handshake_reply)).await.is_err() {
-        sessions.unregister(agent_id, &tx).await;
+        state.agent_sessions.unregister(agent_id, &tx).await;
         crate::metrics::record_grpc_disconnect("handshake_fail");
         return; // 对端已断开，会话无意义
     }
@@ -822,11 +855,7 @@ async fn session_loop(
                         last_error: (!usage.last_error.is_empty()).then_some(usage.last_error),
                         reported_at: now_ms(),
                     };
-                    if let Err(error) = state
-                        .persistence
-                        .report_agent_log_buffer(agent_id, &report)
-                        .await
-                    {
+                    if let Err(error) = state.log_buffer_reports.report(agent_id, &report).await {
                         tracing::warn!(agent_id, error = %error, "日志缓冲报告落库失败");
                     }
                 }
@@ -915,7 +944,8 @@ async fn session_loop(
             Some(Kind::WorkspaceList(list)) => {
                 // 工作区列表响应（REST 经 send_and_await 往返）：满足等待者；
                 // 无等待者（UI 已超时放弃）即丢弃——列表响应无离线补发，重发查询即可。
-                sessions
+                state
+                    .agent_sessions
                     .fulfill(
                         agent_id,
                         AwaitKind::WorkspaceList,
@@ -927,7 +957,8 @@ async fn session_loop(
             }
             Some(Kind::CacheList(list)) => {
                 // 缓存列表响应：同工作区列表。
-                sessions
+                state
+                    .agent_sessions
                     .fulfill(
                         agent_id,
                         AwaitKind::CacheList,
@@ -956,7 +987,7 @@ async fn session_loop(
             }
         }
     }
-    sessions.unregister(agent_id, &tx).await;
+    state.agent_sessions.unregister(agent_id, &tx).await;
 }
 
 /// proto `UpgradePhase` → 升级阶段字符串（落库 `agents.upgrade_phase`）。
@@ -994,18 +1025,20 @@ pub(crate) fn map_job_phase(phase: i32) -> Option<sisyphus_persistence::executio
 /// 进程内心跳超时扫描（ADR-0007/0008）：45s 无心跳判离线。由启动路径
 /// spawn（与 gRPC 服务同生命周期）；周期 15s，Agent 掉线后最迟 15s+45s
 /// 判离线并置 online=0（sched 批次据此不接新任务）。
-pub async fn heartbeat_sweep(state: AppState) {
+pub async fn heartbeat_sweep(state: impl Into<GrpcRuntime>) {
+    let state = state.into();
     let mut ticker = tokio::time::interval(SWEEP_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         ticker.tick().await;
-        heartbeat_sweep_once(&state).await;
+        heartbeat_sweep_once(state.clone()).await;
     }
 }
 
 /// 一轮超时扫描（`heartbeat_sweep` 的载荷；独立成函数供测试直接驱动，
 /// 不依赖真实时钟——proto 缝用例拨 old last_seen 后跑一轮即断言）。
-pub async fn heartbeat_sweep_once(state: &AppState) {
+pub async fn heartbeat_sweep_once(state: impl Into<GrpcRuntime>) {
+    let state = state.into();
     let now = now_ms();
     let online = match state.agents.list_online().await {
         Ok(rows) => rows,
@@ -1084,7 +1117,7 @@ pub(crate) fn system_labels_from_metadata(metadata: &MetadataMap) -> String {
 /// on_job_status 同纪律，不越权读取）→ 广播给当前观看者。新任务的直播正文
 /// 不写 SQLite；终态归档与旧 SQLite 读取分别由归档/兼容路径提供。
 async fn handle_log_batch(
-    state: &AppState,
+    state: &GrpcRuntime,
     agent_id: i64,
     batch: sisyphus_proto::agent::LogBatch,
 ) -> Result<(), sisyphus_persistence::database::StoreError> {

@@ -2,7 +2,7 @@
 //! 渲染，同一份计数喂两路——内部快照（REST 概览端点）+ `/metrics` 端点。
 //!
 //! - **安装**（[`install`]）：进程内全局 recorder 只装一次（`metrics` crate
-//!   全局 recorder 单次语义），由组合根装配点调用（[`crate::api::AppState::new`]）。
+//!   全局 recorder 单次语义），由组合根装配点调用（[`crate::Server`]）。
 //!   选 `metrics-exporter-prometheus` 的 [`PrometheusBuilder::build_recorder`]——
 //!   进程内 recorder + 按需 `handle().render()`，不 spawn 独立 HTTP 端口
 //!   （ADR-0019：`/metrics` 与业务路由同端口，鉴权与业务同缝）。
@@ -69,7 +69,7 @@ pub const STORAGE_CONSISTENCY_ISSUES: &str = "sisyphus_storage_consistency_issue
 pub const STORAGE_BACKLOG: &str = "sisyphus_storage_backlog";
 
 /// 安装全局 metrics recorder（幂等：进程内只装一次，后续调用返回既有句柄。
-/// 由 [`crate::api::AppState::new`] 在组合根装配点调用——测试多 AppState 共享
+/// 由 [`crate::Server`] 在组合根装配点调用——测试多 HTTP 状态共享
 /// 同一 recorder，埋点跨测试继续累积，属预期：prometheus 是进程级计数面）。
 pub fn install() -> PrometheusHandle {
     ONCE.call_once(|| {

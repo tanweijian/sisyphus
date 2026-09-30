@@ -928,12 +928,7 @@ pub async fn agent_complete(
 }
 /// abort 并删除全部已过期 multipart 会话。失败行保留，供后台/下次请求重试。
 pub(crate) async fn cleanup_expired_multipart_uploads(state: &AppState) -> Result<(), ApiError> {
-    let Some(s3) = state.s3.as_ref() else {
-        return Ok(());
-    };
-    ArtifactPublication::new(&state.artifact_meta)
-        .cleanup_expired(s3.as_ref())
-        .await?;
+    crate::server::cleanup_expired_multipart_uploads(state).await?;
     Ok(())
 }
 /// Agent 依赖产物下载（agent token 鉴权，票 #74）：拉取本次构建内其它

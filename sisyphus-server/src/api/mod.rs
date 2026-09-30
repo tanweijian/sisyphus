@@ -1,4 +1,4 @@
-//! REST API 组合根（ADR-0005/0010；票 B2a-T3/T4、B2b-T1/T2/T3/T4/T5）。
+//! REST HTTP adapter（ADR-0005/0010；票 B2a-T3/T4、B2b-T1/T2/T3/T4/T5）。
 //!
 //! - 业务端点全部挂 `/api/v1/` 前缀，统一 JSON 错误形态（[`error`]）。
 //! - `/api/v1` 受保护段全局面挂两层中间件：认证（[`auth::require_auth`]，
@@ -10,8 +10,8 @@
 //!   B2b-T4；矩阵本体在 [`crate::auth`]）。放行清单仅 login、register
 //!   （开关限定，票 B2b-T4）、setup（healthz 与静态资源面不在 `/api/v1`
 //!   下，天然不拦）。未匹配路由不走中间件，维持 JSON 404 兜底。
-//! - 存储依赖经 [`AppState`] 注入（池 → repo → handler，Spec B2a §6 组合根），
-//!   测试与二进制共用同一装配；登录限流器为进程内状态，随 [`AppState`]
+//! - handler 依赖经 [`AppState`] 注入；进程级能力由 [`crate::Server`] 组合根
+//!   装配，测试与二进制共用同一装配；登录限流器为进程内状态，随 [`AppState`]
 //!   存活（重启即清，票 B2b-T2）；注册开关（config `[auth]
 //!   registration_enabled`，默认关）随 [`AppState`] 注入 register 端点
 //!   （票 B2b-T4）。
@@ -206,10 +206,6 @@ pub struct AppState {
     /// 默认 5，ADR-0016）：新建 poll 触发器未显式给节奏时取此值，进触发器
     /// spec（票 B2c-T6）。
     pub poll_interval_minutes: i64,
-    /// 日志与产物共享的 per-build 保留期天数（config `[retention]
-    /// retention_days`，默认 30，ADR-0013）：产物元数据 record 的
-    /// `retention_until` 与每日清理扫描共用此值（票 #78）。
-    pub retention_days: i64,
     /// `/metrics` 端点鉴权开关（config `[metrics] auth`，默认开，ADR-0019）：
     /// true = 需认证（Bearer PAT 任意登录角色）；false = 公开（仅限可信
     /// 内网，config 文档注明）。
@@ -233,8 +229,35 @@ impl AppState {
         Ok(build.data_backend.unwrap_or(self.log_archive_backend))
     }
 
-    /// 由存储组合根装配；API 与 Engine 共享同一组仓储。
+    /// 迁移期兼容入口：由 Server 组合根装配后只返回 HTTP 状态。
+    ///
+    /// 新的进程启动路径应使用 [`crate::Server::from_config`]，避免让 HTTP
+    /// 状态成为 gRPC 或后台任务的依赖容器。
     pub async fn from_persistence(
+        persistence: SqlitePersistence,
+        data_dir: PathBuf,
+        registration_enabled: bool,
+        master_key: MasterKey,
+        poll_interval_minutes: i64,
+        retention_days: i64,
+        metrics_auth: bool,
+    ) -> Result<Self, sisyphus_persistence::database::StoreError> {
+        Ok(crate::Server::from_persistence(
+            persistence,
+            data_dir,
+            registration_enabled,
+            master_key,
+            poll_interval_minutes,
+            retention_days,
+            metrics_auth,
+        )
+        .await?
+        .into_http_state())
+    }
+
+    /// Server 组合根的内部 HTTP 状态装配步骤。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn assemble(
         persistence: SqlitePersistence,
         data_dir: PathBuf,
         registration_enabled: bool,
@@ -307,7 +330,6 @@ impl AppState {
             setup_completion: Arc::new(tokio::sync::Mutex::new(())),
             registration_enabled,
             poll_interval_minutes,
-            retention_days,
             metrics_auth,
             s3: None,
             artifact_transfer_limits: ArtifactTransferLimits::default(),
@@ -353,21 +375,7 @@ impl AppState {
     /// 启动 S3 multipart 过期会话清理循环。由生产组合根显式调用；测试
     /// 只注入客户端时不会意外生成常驻后台任务。
     pub fn start_multipart_cleanup(&self) {
-        if self.s3.is_some() && tokio::runtime::Handle::try_current().is_ok() {
-            let cleanup_state = self.clone();
-            tokio::spawn(async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
-                interval.tick().await;
-                loop {
-                    interval.tick().await;
-                    if let Err(error) =
-                        artifacts::cleanup_expired_multipart_uploads(&cleanup_state).await
-                    {
-                        tracing::warn!(error = ?error, "清理过期 multipart 上传失败，稍后重试");
-                    }
-                }
-            });
-        }
+        crate::server::start_multipart_cleanup_compat(self);
     }
 
     /// 覆盖产物传输限额/阈值（组合根配置注入；测试亦使用此缝）。

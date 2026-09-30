@@ -33,7 +33,7 @@ pub const NONCE_LEN: usize = 24;
 #[cfg(unix)]
 pub const KEY_FILE_PERMS: u32 = 0o600;
 
-/// 主密钥（32 字节）。`Copy` 便于随 Server 的 `AppState` 注入；
+/// 主密钥（32 字节）。`Copy` 便于由 Server 组合根向所需能力注入；
 /// `Debug` 手工实现打掩码——任何日志路径都不该出现密钥字节。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct MasterKey([u8; MASTER_KEY_LEN]);

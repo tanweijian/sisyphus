@@ -12,6 +12,8 @@ status: accepted
 
 Server 继续负责配置合并、目录策略、认证和安全原语（密码/token/session hash、主密钥生命周期、AEAD），persistence 只保存和返回 hash/ciphertext 等不透明值。数据库元数据与对象正文不使用伪跨系统事务；persistence 通过 pending/ready/deleting/lost 等状态、幂等操作和一致性修复任务处理部分成功。
 
+实现中的进程级组合根为 `sisyphus-server/src/server.rs` 的 `Server`。它在 HTTP 模块之外装配配置衍生值、安全材料、事件总线、Agent 会话、应用能力和后台协作者；HTTP `AppState` 只作为 handler 状态，gRPC、通知、删除与调度分别接收窄运行能力。迁移期间 `AppState::from_persistence` 保留为明确的兼容转发入口。
+
 迁移按阶段实施：先收缩 storage 到基础设施 API，再建立 persistence 并迁移业务仓储和迁移文件，随后把 Server 组合根切换为 `Storage → Persistence → API/Engine`，最后删除旧的 `store`、`storage`、`logs`、`secrets` 兼容重导出和 storage 内业务模块。现有 SQLite/PostgreSQL schema 与对象 key 必须保持可读，不做数据迁移；storage、persistence、Server 分别维护基础设施契约、业务双后端契约和集成测试。
 
 ## 取舍

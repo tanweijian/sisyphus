@@ -14,12 +14,12 @@
 
 use std::future::Future;
 
-use crate::api::AppState;
 use crate::engine;
 use crate::events::{Event, EventBus};
 use crate::security::MasterKey;
 use crate::security::decrypt;
-use sisyphus_persistence::execution::BuildStatus;
+use sisyphus_persistence::execution::{BuildRepo, BuildStatus};
+use sisyphus_persistence::smtp_config::SmtpConfigRepo;
 use sisyphus_persistence::smtp_config::SmtpConfigRow;
 use sisyphus_persistence::smtp_config::SmtpTls;
 
@@ -237,15 +237,32 @@ fn render_mail(
 // 通知后台任务
 // ---------------------------------------------------------------------------
 
+/// 构建终态通知任务实际需要的应用能力。
+#[derive(Clone)]
+pub struct Notifier {
+    builds: BuildRepo,
+    smtp_config: SmtpConfigRepo,
+}
+
+impl Notifier {
+    pub(crate) fn new(builds: BuildRepo, smtp_config: SmtpConfigRepo) -> Self {
+        Self {
+            builds,
+            smtp_config,
+        }
+    }
+}
+
 /// 订阅事件总线、按终态构建的 pipeline 级 `notification` 配置经全局 SMTP 配置
 /// 发邮件的后台任务。失败终态必发、成功按 `on_success`（ADR-0006）；收件人空 /
 /// SMTP 未配置 → 跳过并 trace；发送失败 = 告警日志不判败、不重试（一次终态
 /// 一次发送尝试）。`sender` 注入便于测试缝（生产传 [`SmtpSender`]）。
 pub fn spawn_notifier<S: MailSender + 'static>(
     bus: EventBus,
-    state: AppState,
+    state: impl Into<Notifier>,
     sender: S,
 ) -> tokio::task::JoinHandle<()> {
+    let state = state.into();
     // BuildRepo 供读构建快照（notification 配置）+ trigger_detail（触发者）；
     // engine 未暴露 get，此处自持一份共池 repo（与 engine 同池，零额外连接）。
     let builds = state.builds.clone();

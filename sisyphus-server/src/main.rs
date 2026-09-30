@@ -11,7 +11,7 @@ use clap::Parser;
 use sisyphus_persistence::SqlitePersistence;
 use sisyphus_server::config::{Config, LogFormat, Overrides, resolve_data_dir};
 use sisyphus_server::database_config::{DatabaseConfig, DatabaseOverrides};
-use sisyphus_server::{api, grpc, sched};
+use sisyphus_server::{Server, api, grpc};
 
 /// sisyphus Server
 #[derive(Parser, Debug)]
@@ -195,29 +195,16 @@ async fn main() {
             std::process::exit(2);
         }
     };
-    // REST 组合根（B2a-T4）：池注入 repo，端点面见 api::router；注册开关
-    // 随配置注入（票 B2b-T4）、主密钥随配置注入（票 B2b-T6）。日志存储
-    // 随组合根装配（票 #73：读路径独立连接，ADR-0004）。
-    let state = match api::AppState::from_persistence(
-        stores,
-        config.data_dir.clone(),
-        config.registration_enabled,
-        master_key,
-        config.poll_interval_minutes,
-        config.retention_days,
-        config.metrics_auth,
-    )
-    .await
-    {
-        Ok(state) => state
-            .with_artifact_transfer_limits(config.artifact_transfer_limits)
-            .with_setup_paths(&config),
+    // Server 级组合根：持有进程能力，并分别向 HTTP、gRPC 与后台任务提供
+    // 窄状态。HTTP 不再充当整个进程的依赖容器。
+    let server = match Server::from_config(stores, &config, master_key).await {
+        Ok(server) => server,
         Err(e) => {
             tracing::error!(error = %e, "组合根装配失败（日志读池）");
             std::process::exit(2);
         }
     };
-    let state = match state.persistence.prepare_s3(config.s3.as_ref()).await {
+    let server = match server.prepare_s3(config.s3.as_ref()).await {
         Ok(s3) => {
             if let Some(client) = s3.as_ref() {
                 let view = client.public_view();
@@ -229,7 +216,7 @@ async fn main() {
                     "S3 后端已启用"
                 );
             }
-            state
+            server
                 .with_s3(s3)
                 .with_log_archive_backend(config.build_data_backend)
         }
@@ -239,51 +226,42 @@ async fn main() {
         }
     };
     // Dedicated startup output: never pass this secret through tracing or an API response.
-    if let Some(token) = state
-        .setup_access
-        .as_ref()
-        .and_then(|access| access.take_startup_token())
-    {
+    if let Some(token) = server.take_setup_startup_token() {
         eprintln!("\nSisyphus Setup Token (本次启动有效): {token}\n");
     }
-    state.start_multipart_cleanup();
-    let deletion_state = state.clone();
+    server.start_multipart_cleanup();
+    let deletion_worker = server.deletion_worker();
     let deletion_task = tokio::spawn(async move {
-        sisyphus_server::deletion::run(deletion_state).await;
+        sisyphus_server::deletion::run(deletion_worker).await;
     });
     // 静态资源本地覆盖目录（B2a-T5）：数据目录 web/ 子目录，不存在即纯内嵌。
     let web_override_dir = config.data_dir.join(sisyphus_server::config::WEB_DIR);
 
     // 调度装配（票 B2c-T4，ADR-0008）：会话注册表（grpc 面 + REST 经通道查询
     // 共享，票 #76）→ 下发端口（真实通道）→ 调度循环（事件驱动，共享 engine
-    // + 事件总线）。会话注册表随 AppState 单例（main 与 grpc::service 同源）；
+    // + 事件总线）。会话注册表由 Server 组合根持有（REST 与 gRPC 同源）；
     // 调度循环与 gRPC 服务同生命周期（server 进程即调度进程，单实例纪律）。
-    let sessions = state.agent_sessions.clone();
+    let sessions = server.agent_sessions();
     let dispatcher = Arc::new(grpc::GrpcDispatcher::new(sessions.clone()));
-    let scheduler = sched::Scheduler::new(
-        state.engine.clone(),
-        &state.persistence,
-        dispatcher,
-        config.orphan_grace_minutes,
-    );
+    let scheduler = server.scheduler(dispatcher, config.orphan_grace_minutes);
     let scheduler_handle = scheduler.handle();
-    let scheduler_state = state.clone();
+    let scheduler_bus = server.event_bus();
     let sched_task = tokio::spawn(async move {
         // 启动从库重建（running/queued/unknown 任务、挂起取消与待补发升级指令
         // 补发）后进入事件驱动循环。
         if let Err(e) = scheduler.reconstruct().await {
             tracing::error!(error = %e, "调度状态重建失败");
         }
-        scheduler.run(scheduler_state.bus.clone()).await;
+        scheduler.run(scheduler_bus).await;
     });
     // 构建终态通知（票 B5-T5，ADR-0006/0014/0015）：终态构建按 pipeline 级
     // notification 配置经全局 SMTP 配置发邮件（失败必发、成功按 on_success）。
     // SmtpSender 持主密钥解密 SMTP 密码；未配置 / 收件人空 → 跳过并 trace，
     // 发送失败不判败不重试。生产 lettre 发送器注入（测试缝 trait 在 notify 模块）。
     let _notifier = sisyphus_server::notify::spawn_notifier(
-        state.bus.clone(),
-        state.clone(),
-        sisyphus_server::notify::SmtpSender::new(state.master_key),
+        server.event_bus(),
+        server.notifier(),
+        server.smtp_sender(),
     );
 
     // 触发器装配（票 B2c-T6，ADR-0016）：触发引擎共享 engine + 事件总线，
@@ -291,15 +269,7 @@ async fn main() {
     // trait 缝隔离——B5-T3 换入 [`scm::SystemScmProbe`]（真实 `git ls-remote` /
     // `svn info`，凭据解密后经 ASKPASS/递送、缺二进制清晰报错、错误不回显
     // 凭据），cron 不经探测照常工作。与 server 进程同生命周期（单实例纪律）。
-    let trigger_engine = sisyphus_server::trigger::TriggerEngine::from_persistence(
-        state.engine.clone(),
-        &state.persistence,
-        Arc::new(sisyphus_server::scm::SystemScmProbe::new(
-            state.scm_credentials.clone(),
-            state.master_key,
-            sisyphus_server::scm::ScmBins::default(),
-        )) as Arc<dyn sisyphus_server::scm::ScmProbe>,
-    );
+    let trigger_engine = server.trigger_engine();
     let trigger_task = tokio::spawn(async move {
         trigger_engine
             .run(sisyphus_server::trigger::TRIGGER_LOOP_INTERVAL)
@@ -311,21 +281,7 @@ async fn main() {
     // 过期构建的日志 chunk 与产物文件 + 元数据（空目录回收）；构建记录永久
     // 保留。删产物不碰 backups/（与迁移备份协同，ADR-0010）。与 trigger/心跳
     // 扫描同生命周期（server 进程即清理进程，单实例纪律）。
-    let cleanup_persistence = state.persistence.clone();
-    let cleanup_artifacts = config.data_dir.join(sisyphus_server::config::ARTIFACTS_DIR);
-    let cleanup_retention = config.retention_days;
-    let cleanup_log_retention = config.log_retention_days;
-    let cleanup_s3 = state.s3.clone();
-    let cleanup_task = tokio::spawn(async move {
-        cleanup_persistence
-            .run_daily_cleanup(
-                cleanup_artifacts,
-                cleanup_retention,
-                cleanup_log_retention,
-                cleanup_s3,
-            )
-            .await;
-    });
+    let cleanup_task = server.spawn_daily_cleanup(&config);
 
     // 双端口先绑定再 serve（ADR-0005 端口合并策略推迟，各自独立监听）：
     // 任一端口被占即启动失败，不带病运行半个服务。
@@ -349,8 +305,9 @@ async fn main() {
     // 进程，不带病运行半个服务。REST 侧带连接信息（login 限流的 per-IP
     // 键取直连地址，票 B2b-T2）。状态克隆给 gRPC/扫描共用（同一组合根，
     // 共享同一池）。
-    let grpc_state = state.clone();
-    let sweep_state = state.clone();
+    let state = server.http_state();
+    let grpc_state = server.grpc_runtime();
+    let sweep_state = grpc_state.clone();
     let grpc_sessions = sessions.clone();
     let grpc_scheduler = scheduler_handle.clone();
     let rest = async {

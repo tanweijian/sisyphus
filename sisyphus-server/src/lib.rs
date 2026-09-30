@@ -1,7 +1,8 @@
 //! sisyphus-server 库面：Server 全部模块与组合根（ADR-0009）。
 //!
 //! bin（`src/main.rs`）是薄壳：解析 CLI → 合并配置（ADR-0010）→ 初始化
-//! tracing（ADR-0019）→ 经 [`api::router`] 与 [`grpc::service`] 组装
+//! tracing（ADR-0019）→ 经 [`Server`] 装配进程能力，再由 [`api::router`] 与
+//! [`grpc::service`] 接收各自窄状态并行服务
 //! REST + gRPC 双服务并行 serve（ADR-0005 端口合并策略推迟，各自独立监听）。
 //!
 //! 集成测试与二进制走同一组合根：REST 端点经 `tower::ServiceExt::oneshot`
@@ -25,9 +26,12 @@ pub mod notify;
 pub mod sched;
 pub mod scm;
 pub mod security;
+mod server;
 pub mod setup_access;
 pub mod snapshot;
 #[cfg(test)]
 #[path = "../tests/common/sqlite.rs"]
 pub(crate) mod sqlite_fixture;
 pub mod trigger;
+
+pub use server::Server;
