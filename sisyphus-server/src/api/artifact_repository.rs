@@ -9,7 +9,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use super::auth::AuthContext;
 use super::error::ApiError;
-use crate::application::transfer::Application as TransferApplication;
+use crate::transfer::Application as TransferApplication;
 use sisyphus_store::artifacts::repository::ArtifactRepositoryFilter;
 use sisyphus_store::artifacts::repository::ArtifactRepositoryItemRow;
 

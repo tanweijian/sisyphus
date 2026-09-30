@@ -20,7 +20,7 @@ use super::auth::AuthContext;
 use super::builds::{BuildStatusDto, TriggerSourceDto};
 use super::error::{ApiError, ErrorBody, parse_body};
 use super::policy::{RequireAdmin, RequireViewer};
-use crate::application::execution::Application;
+use crate::execution::Application;
 use sisyphus_model::pipeline::Pipeline;
 use sisyphus_store::projects::pipelines::PipelineListItem;
 

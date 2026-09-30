@@ -14,7 +14,7 @@ use sisyphus_store::{
     },
 };
 
-use super::{Runtime, postgres_engine::PgEngine};
+use super::{Runtime, engine::PgEngine};
 use crate::engine::TriggerDetail;
 use crate::scm;
 use crate::scm::ScmBins;
@@ -208,7 +208,7 @@ pub(super) async fn run(runtime: Runtime) {
         let Some(store) = runtime.persistence.read().await.clone() else {
             continue;
         };
-        if crate::database_runtime::auth_store(&store)
+        if crate::postgres::auth_store(&store)
             .setup_needed()
             .await
             .unwrap_or(true)

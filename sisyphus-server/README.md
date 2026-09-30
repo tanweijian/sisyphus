@@ -8,7 +8,7 @@ sisyphus Server 二进制：单进程承载 web UI、REST API、编排调度与 
 
 ## 启动路径（`src/main.rs`）
 
-解析 CLI → 合并配置（ADR-0010）→ 初始化 tracing（ADR-0019）→ Storage 类型化数据库 → Store 业务仓储与迁移 → 主密钥文件（ADR-0015）→ 装配 `Server`（SQLite）或 `database_runtime::Runtime`（Setup/PostgreSQL）→ 调度循环 + 通知钩子 + 触发器装配 → 绑定双端口 → 共用 REST Router（axum）与 gRPC（tonic）并行 serve + 心跳超时扫描。任一端口被占即启动失败，不带病运行半个服务。
+解析 CLI → 合并配置（ADR-0010）→ 初始化 tracing（ADR-0019）→ Storage 类型化数据库 → Store 业务仓储与迁移 → 主密钥文件（ADR-0015）→ 装配 `Server`（SQLite）或 `postgres::Runtime`（Setup/PostgreSQL）→ 调度循环 + 通知钩子 + 触发器装配 → 绑定双端口 → 共用 REST Router（axum）与 gRPC（tonic）并行 serve + 心跳超时扫描。任一端口被占即启动失败，不带病运行半个服务。
 
 ## 模块结构
 
@@ -17,7 +17,7 @@ sisyphus Server 二进制：单进程承载 web UI、REST API、编排调度与 
 | 模块 | 说明 |
 | --- | --- |
 | `api` | REST API 组合根：router、`AppState`、业务端点、认证/CSRF/授权中间件 |
-| `application` | 后端中立的 Setup、身份、PAT、项目管理、执行、Agent 与对象传输应用能力（ADR-0034） |
+| `setup` / `identity` / `pat` / `management` / `execution` / `agents` / `objects` / `transfer` | 按能力平铺的内部业务模块，统一 SQLite 与 PostgreSQL 的应用逻辑（ADR-0034） |
 | `server` | SQLite 进程组合根；派生 HTTP、gRPC、通知及后台维护所需能力 |
 | `auth` / `credentials` | 登录限流与认证装配；密码、token、session 原语由 Server 实现，项目角色与动作档位来自 `sisyphus-model`（ADR-0014/0032） |
 | `config` | 启动配置：CLI flag > `SISYPHUS_` env > config.toml > 内置默认（ADR-0010） |
@@ -29,7 +29,7 @@ sisyphus Server 二进制：单进程承载 web UI、REST API、编排调度与 
 | `scm` | SCM 集成 trait 缝：poll 触发源探测隔离（真实 `git ls-remote`/`svn info` 随 scm 批次换入） |
 | `security` | Server 拥有的机密加密和主密钥接口（ADR-0015/0032） |
 | `log_events` | Server 合成的 SSE 任务终态事件；持久化日志编码归 store |
-| `database_runtime` | PostgreSQL/Setup 组合根，注入 `PostgresStore` |
+| `postgres` | PostgreSQL/Setup 组合根及其专属引擎、gRPC、触发器与维护任务，注入 `PostgresStore` |
 | `trigger` | cron + poll 触发源：cron 按表达式节奏扫表、poll 按项目节奏轮询（ADR-0016） |
 
 ### `api/` 子模块

@@ -158,7 +158,7 @@ async fn main() {
     }
 
     if !matches!(config.database, DatabaseConfig::Sqlite) {
-        if let Err(error) = sisyphus_server::database_runtime::serve(config).await {
+        if let Err(error) = sisyphus_server::postgres::serve(config).await {
             tracing::error!(%error, "Setup / PostgreSQL 认证服务启动失败");
             std::process::exit(2);
         }

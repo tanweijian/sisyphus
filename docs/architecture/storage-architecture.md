@@ -19,7 +19,7 @@ flowchart LR
 
 SQLite 进程组合根、Engine、调度器和触发器共享一个 `SqliteStore`；PostgreSQL Runtime 只有一个可切换的持久化就绪入口。连接池只在 storage/store 内装配仓储，Server 测试可以使用驱动夹具。旧 `StoreBundle`、`PgStore` 和 Server 根模块 `store/storage/logs/secrets` 兼容导出已删除。Server 的主密钥实现位于 `security`，SSE 终态事件位于 `log_events`，业务日志格式归 store。
 
-上图表示能力注入。Server 内部的代码依赖方向为 HTTP/gRPC/后台 adapter → application → store → storage；两个进程组合根装配同一 `api::router`，HTTP 状态只持应用能力，后台任务不依赖 HTTP 状态。最终组合根、应用 seam 与测试边界见 [ADR-0034](../adr/0034-server-application-seams.md)。
+上图表示能力注入。Server 内部的代码依赖方向为 HTTP/gRPC/后台 adapter → 应用能力模块 → store → storage；应用能力按业务名平铺在 `src/`，PostgreSQL 专属运行模块集中在 `postgres/`。两个进程组合根装配同一 `api::router`，HTTP 状态只持应用能力，后台任务不依赖 HTTP 状态。最终组合根、应用 seam 与测试边界见 [ADR-0034](../adr/0034-server-application-seams.md)。
 
 ## 数据兼容与部分成功
 

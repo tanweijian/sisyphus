@@ -16,7 +16,7 @@ use utoipa::ToSchema;
 
 use super::auth::AuthContext;
 use super::error::{ApiError, ErrorBody};
-use crate::application::execution::Application;
+use crate::execution::Application;
 
 /// `GET /api/v1/overview` 响应体（stat 卡 + 警示态 + 最近构建；ADR-0019）。
 #[derive(Debug, serde::Serialize, ToSchema)]

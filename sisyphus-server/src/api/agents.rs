@@ -40,10 +40,10 @@ use utoipa::ToSchema;
 
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::RequireGlobalAdmin;
-use crate::application::agents::{
+use crate::agents::{
     Application as AgentApplication, CreateInput, Error as AgentError, PatchInput, RegisterInput,
 };
-use crate::application::agents::{AwaitError, AwaitKind};
+use crate::agents::{AwaitError, AwaitKind};
 use sisyphus_store::agents::sqlite::AgentRow;
 use sisyphus_store::agents::sqlite::VolumeUsage;
 use sisyphus_store::database::StoreError;
@@ -770,7 +770,7 @@ async fn deliver_fire_and_forget(
 /// 占用解析（脏 JSON 视为库损坏），与升级面派生字段（版本/排空/升级阶段，
 /// ADR-0017 四态派生的真值面）。
 async fn to_response(app: &AgentApplication, row: AgentRow) -> Result<AgentResponse, ApiError> {
-    let crate::application::agents::Snapshot {
+    let crate::agents::Snapshot {
         row,
         active_jobs,
         log_buffer,

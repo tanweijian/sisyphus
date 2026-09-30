@@ -23,9 +23,9 @@ use axum::http::request::Parts;
 
 use super::auth::AuthContext;
 use super::error::ApiError;
-use crate::application::management::Application as ManagementApplication;
-use crate::application::transfer::Application as TransferApplication;
 use crate::auth::{Permission, Role};
+use crate::management::Application as ManagementApplication;
+use crate::transfer::Application as TransferApplication;
 use sisyphus_store::projects::repository::Project;
 
 /// 授权通过的产物：已解析的项目行（handler 免二次查询）+ 调用者在该项目的
@@ -192,33 +192,33 @@ fn permission_label(permission: Permission) -> &'static str {
     }
 }
 
-impl FromRequestParts<crate::application::execution::Application> for RequireViewer {
+impl FromRequestParts<crate::execution::Application> for RequireViewer {
     type Rejection = ApiError;
     async fn from_request_parts(
         parts: &mut Parts,
-        state: &crate::application::execution::Application,
+        state: &crate::execution::Application,
     ) -> Result<Self, ApiError> {
         resolve_execution(parts, state, Permission::View)
             .await
             .map(Self)
     }
 }
-impl FromRequestParts<crate::application::execution::Application> for RequireRunner {
+impl FromRequestParts<crate::execution::Application> for RequireRunner {
     type Rejection = ApiError;
     async fn from_request_parts(
         parts: &mut Parts,
-        state: &crate::application::execution::Application,
+        state: &crate::execution::Application,
     ) -> Result<Self, ApiError> {
         resolve_execution(parts, state, Permission::Run)
             .await
             .map(Self)
     }
 }
-impl FromRequestParts<crate::application::execution::Application> for RequireAdmin {
+impl FromRequestParts<crate::execution::Application> for RequireAdmin {
     type Rejection = ApiError;
     async fn from_request_parts(
         parts: &mut Parts,
-        state: &crate::application::execution::Application,
+        state: &crate::execution::Application,
     ) -> Result<Self, ApiError> {
         resolve_execution(parts, state, Permission::Manage)
             .await
@@ -228,7 +228,7 @@ impl FromRequestParts<crate::application::execution::Application> for RequireAdm
 
 async fn resolve_execution(
     parts: &mut Parts,
-    state: &crate::application::execution::Application,
+    state: &crate::execution::Application,
     permission: Permission,
 ) -> Result<ProjectAccess, ApiError> {
     let axum::Extension(auth) = axum::Extension::<AuthContext>::from_request_parts(parts, state)

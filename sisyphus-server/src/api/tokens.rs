@@ -15,7 +15,7 @@ use utoipa::ToSchema;
 
 use super::auth::AuthContext;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
-use crate::application::pat::{Application, CreateInput, Error as PatError, Listed};
+use crate::pat::{Application, CreateInput, Error as PatError, Listed};
 use sisyphus_store::database::now_ms;
 
 /// 创建 PAT 请求体。
@@ -180,12 +180,10 @@ mod tests {
 
     #[test]
     fn validate_create_enforces_name_and_future_expiry() {
-        let error = map_pat_error(PatError::Validation(vec![
-            crate::application::pat::ValidationIssue {
-                path: "name".into(),
-                message: "令牌名不能为空".into(),
-            },
-        ]));
+        let error = map_pat_error(PatError::Validation(vec![crate::pat::ValidationIssue {
+            path: "name".into(),
+            message: "令牌名不能为空".into(),
+        }]));
         assert_eq!(error.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 }

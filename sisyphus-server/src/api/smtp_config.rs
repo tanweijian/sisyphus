@@ -19,9 +19,7 @@ use utoipa::ToSchema;
 use super::auth::map_identity_error;
 use super::error::{ApiError, ErrorBody, parse_body};
 use super::policy::RequireGlobalAdmin;
-use crate::application::identity::{
-    Application as IdentityApplication, PutSmtpInput, SmtpConfigView,
-};
+use crate::identity::{Application as IdentityApplication, PutSmtpInput, SmtpConfigView};
 use sisyphus_store::database::now_ms;
 use sisyphus_store::smtp_config::SmtpTls;
 

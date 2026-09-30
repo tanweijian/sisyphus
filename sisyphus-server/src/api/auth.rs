@@ -36,13 +36,13 @@ use std::net::SocketAddr;
 use utoipa::ToSchema;
 
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
-use crate::application::identity::{
-    Application as IdentityApplication, Error as IdentityError, LoginInput, ValidationKind,
-};
-use crate::application::setup::{Application as SetupApplication, Error as SetupError};
 #[cfg(test)]
 use crate::auth::MIN_PASSWORD_LEN;
 use crate::auth::{REMEMBER_ME_MAX_AGE_SECS, SESSION_COOKIE_NAME};
+use crate::identity::{
+    Application as IdentityApplication, Error as IdentityError, LoginInput, ValidationKind,
+};
+use crate::setup::{Application as SetupApplication, Error as SetupError};
 use crate::setup_access::{COOKIE_NAME as SETUP_COOKIE_NAME, TTL_SECS, VerifyResult};
 use sisyphus_store::database::now_ms;
 
@@ -338,8 +338,8 @@ pub struct SetupConfigResponse {
     pub restart_required: bool,
 }
 
-impl From<crate::application::setup::ConfigView> for SetupConfigResponse {
-    fn from(view: crate::application::setup::ConfigView) -> Self {
+impl From<crate::setup::ConfigView> for SetupConfigResponse {
+    fn from(view: crate::setup::ConfigView) -> Self {
         Self {
             database: view.database.map(Into::into),
             data_dir: SetupPathResponse::from_value(view.data_dir),
@@ -373,8 +373,8 @@ pub struct SetupDatabaseResponse {
     pub postgres: SetupPostgresResponse,
 }
 
-impl From<crate::application::setup::DatabaseView> for SetupDatabaseResponse {
-    fn from(view: crate::application::setup::DatabaseView) -> Self {
+impl From<crate::setup::DatabaseView> for SetupDatabaseResponse {
+    fn from(view: crate::setup::DatabaseView) -> Self {
         Self {
             backend: SetupTextResponse::from_value(view.backend),
             postgres: SetupPostgresResponse {
@@ -421,7 +421,7 @@ pub struct SetupTextResponse {
 }
 
 impl SetupTextResponse {
-    fn from_value(value: crate::application::setup::Value<String>) -> Self {
+    fn from_value(value: crate::setup::Value<String>) -> Self {
         Self {
             value: value.value,
             source: value.source.as_str().into(),
@@ -442,7 +442,7 @@ pub struct SetupNumberResponse {
 }
 
 impl SetupNumberResponse {
-    fn from_value(value: crate::application::setup::Value<u16>) -> Self {
+    fn from_value(value: crate::setup::Value<u16>) -> Self {
         Self {
             value: value.value,
             source: value.source.as_str().into(),
@@ -463,7 +463,7 @@ pub struct SetupBoolResponse {
 }
 
 impl SetupBoolResponse {
-    fn from_value(value: crate::application::setup::Value<bool>) -> Self {
+    fn from_value(value: crate::setup::Value<bool>) -> Self {
         Self {
             value: value.value,
             source: value.source.as_str().into(),
@@ -484,7 +484,7 @@ pub struct SetupSecretResponse {
 }
 
 impl SetupSecretResponse {
-    fn from_value(value: crate::application::setup::Secret) -> Self {
+    fn from_value(value: crate::setup::Secret) -> Self {
         Self {
             configured: value.configured,
             source: value.source.as_str().into(),
@@ -528,7 +528,7 @@ pub struct SetupPathResponse {
 }
 
 impl SetupPathResponse {
-    fn from_value(value: crate::application::setup::Value<std::path::PathBuf>) -> Self {
+    fn from_value(value: crate::setup::Value<std::path::PathBuf>) -> Self {
         Self {
             value: value.value.display().to_string(),
             source: value.source.as_str().into(),
@@ -553,7 +553,7 @@ pub struct SetupRetentionResponse {
 }
 
 impl SetupRetentionResponse {
-    fn from_value(value: crate::application::setup::Value<i64>) -> Self {
+    fn from_value(value: crate::setup::Value<i64>) -> Self {
         Self {
             value: value.value,
             source: value.source.as_str().into(),
@@ -611,26 +611,24 @@ pub(crate) async fn setup_complete(
     Ok(response)
 }
 
-fn setup_complete_input(req: SetupCompleteRequest) -> crate::application::setup::CompleteInput {
-    crate::application::setup::CompleteInput {
+fn setup_complete_input(req: SetupCompleteRequest) -> crate::setup::CompleteInput {
+    crate::setup::CompleteInput {
         username: req.username,
         password: req.password,
         database_backend: req.database_backend,
-        postgres: req
-            .postgres
-            .map(|postgres| crate::application::setup::PostgresInput {
-                host: postgres.host,
-                port: postgres.port,
-                database: postgres.database,
-                username: postgres.username,
-                password: postgres.password,
-                tls: postgres.tls,
-                ca_path: postgres.ca_path,
-            }),
+        postgres: req.postgres.map(|postgres| crate::setup::PostgresInput {
+            host: postgres.host,
+            port: postgres.port,
+            database: postgres.database,
+            username: postgres.username,
+            password: postgres.password,
+            tls: postgres.tls,
+            ca_path: postgres.ca_path,
+        }),
         retention_days: req.retention_days,
         log_retention_days: req.log_retention_days,
         build_data_backend: req.build_data_backend,
-        s3: req.s3.map(|s3| crate::application::setup::S3Input {
+        s3: req.s3.map(|s3| crate::setup::S3Input {
             endpoint: s3.endpoint,
             region: s3.region,
             bucket: s3.bucket,

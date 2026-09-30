@@ -9,30 +9,37 @@
 //! 进程内驱动 [`api::router`]，不起 socket、不 spawn 进程（Spec B2a）。
 
 mod agent_protocol;
+mod agents;
 pub mod api;
-mod application;
 pub mod auth;
 pub(crate) mod build_transition;
 pub mod config;
 pub mod credentials;
 pub mod database_config;
-pub mod database_runtime;
 pub mod deletion;
 pub mod engine;
 pub mod events;
+mod execution;
 pub mod grpc;
+mod identity;
 pub mod log_events;
+mod management;
 pub mod metrics;
 pub mod notify;
+mod objects;
+mod pat;
+pub mod postgres;
 pub mod sched;
 pub mod scm;
 pub mod security;
 mod server;
+mod setup;
 pub mod setup_access;
 pub mod snapshot;
 #[cfg(test)]
 #[path = "../tests/common/sqlite.rs"]
 pub(crate) mod sqlite_fixture;
+mod transfer;
 pub mod trigger;
 
 pub use server::Server;

@@ -99,14 +99,14 @@ pub(super) async fn run_deletion_once(
     Ok(true)
 }
 
-pub(in crate::database_runtime) async fn run(runtime: Runtime) {
+pub(in crate::postgres) async fn run(runtime: Runtime) {
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
     loop {
         ticker.tick().await;
         let Some(store) = runtime.persistence.read().await.clone() else {
             continue;
         };
-        if crate::database_runtime::auth_store(&store)
+        if crate::postgres::auth_store(&store)
             .setup_needed()
             .await
             .unwrap_or(true)

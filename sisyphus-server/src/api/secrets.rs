@@ -23,7 +23,7 @@ use utoipa::ToSchema;
 
 use super::error::{ApiError, ErrorBody, parse_body};
 use super::policy::RequireAdmin;
-use crate::application::management::Application as ManagementApplication;
+use crate::management::Application as ManagementApplication;
 
 /// 机密名请求体：值只写不读——value 出现在请求里，此后任何响应不再出现。
 #[derive(Debug, Deserialize, ToSchema)]

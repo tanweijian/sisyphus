@@ -26,7 +26,7 @@ use super::agents::VersionDto;
 use super::auth::bearer_token;
 use super::error::{ApiError, ErrorBody, ValidationIssue};
 use super::policy::RequireGlobalAdmin;
-use crate::application::agents::Application as AgentApplication;
+use crate::agents::Application as AgentApplication;
 use sisyphus_store::agents::AgentVersion;
 use sisyphus_store::agents::upgrade_packages::NewUpgradePackage;
 use sisyphus_store::agents::upgrade_packages::TargetArch;
@@ -196,7 +196,7 @@ pub(crate) async fn delete(
 /// 模块（[`download`]），升级指令下发端点（`api/agents`）经此函数构造
 /// `download_url`，避免两处字符串各写一份漂移。
 pub fn agent_download_path(package_name: &str) -> String {
-    crate::application::agents::agent_upgrade_download_path(package_name)
+    crate::agents::agent_upgrade_download_path(package_name)
 }
 
 /// 下载升级包（Agent token 鉴权；Agent 侧拉取后校验 sha256、原子换入）。

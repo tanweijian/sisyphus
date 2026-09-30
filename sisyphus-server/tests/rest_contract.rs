@@ -26,7 +26,7 @@ use sisyphus_server::{
     api,
     config::{Config, Overrides},
     database_config::DatabaseConfig,
-    database_runtime,
+    postgres,
 };
 use sisyphus_store::object_store::{S3Client, S3Config};
 use tempfile::TempDir;
@@ -156,7 +156,7 @@ impl ContractApp {
         )
         .expect("unselected test config");
         assert!(matches!(config.database, DatabaseConfig::Unselected));
-        let (router, setup_token) = database_runtime::test_router(config)
+        let (router, setup_token) = postgres::test_router(config)
             .await
             .expect("unselected router");
         Self {
@@ -199,7 +199,7 @@ impl ContractApp {
         .expect("postgres test config");
         assert!(matches!(config.database, DatabaseConfig::Postgres(_)));
         let (router, setup_token) =
-            database_runtime::test_router_with_s3(config, Some(contract_s3_client()))
+            postgres::test_router_with_s3(config, Some(contract_s3_client()))
                 .await
                 .expect("postgres router");
         Some(Self {

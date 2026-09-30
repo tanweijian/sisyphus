@@ -10,7 +10,7 @@ use super::artifact_repository::S3BackendDto;
 use super::auth::map_identity_error;
 use super::error::{ApiError, ErrorBody};
 use super::policy::RequireGlobalAdmin;
-use crate::application::identity::Application as IdentityApplication;
+use crate::identity::Application as IdentityApplication;
 
 /// 脱敏的 S3 配置态。
 #[derive(Debug, Serialize, ToSchema)]

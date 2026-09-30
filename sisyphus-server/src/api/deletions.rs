@@ -1,6 +1,6 @@
 //! 项目管理员可观察的异步删除任务（票 #128）。
 
-use crate::application::transfer::Application as TransferApplication;
+use crate::transfer::Application as TransferApplication;
 
 use axum::{
     Json,
@@ -14,7 +14,7 @@ use super::{
     error::ApiError,
     policy::{RequireAdmin, RequireGlobalAdmin},
 };
-use crate::application::management::{
+use crate::management::{
     Application as ManagementApplication, DeletionJob as ApplicationDeletionJob,
     DeletionScope as ApplicationDeletionScope, DeletionState as ApplicationDeletionState,
 };

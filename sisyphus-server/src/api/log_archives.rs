@@ -1,6 +1,6 @@
 //! 独立日志状态与管理员待归档/丢失管理面（#132）。
 
-use crate::application::transfer::Application as TransferApplication;
+use crate::transfer::Application as TransferApplication;
 
 use axum::{
     Json,

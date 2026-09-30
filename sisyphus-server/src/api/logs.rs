@@ -31,11 +31,11 @@ use super::builds::load_build;
 use super::error::{ApiError, ErrorBody, ValidationIssue};
 use super::policy::RequireViewer;
 use crate::api::artifacts::AgentAuth;
-use crate::application::transfer::Application as TransferApplication;
 use crate::config::LogArchiveBackend;
 use crate::events::Event;
 use crate::log_events::JobEndEvent;
 use crate::log_events::log_events_from_proto;
+use crate::transfer::Application as TransferApplication;
 use futures::StreamExt;
 use sisyphus_proto::agent::LogBatch;
 use sisyphus_store::execution::BuildRow;
@@ -78,7 +78,7 @@ struct LogTail {
 
 /// SSE 状态机销毁时退订 Agent；正常终态与浏览器主动关闭都会触发 Drop。
 struct LogSubscriptionGuard {
-    sessions: std::sync::Arc<dyn crate::application::transfer::LogSessions>,
+    sessions: std::sync::Arc<dyn crate::transfer::LogSessions>,
     agent_id: i64,
     job_id: String,
     attempt: i32,

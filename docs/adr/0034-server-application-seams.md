@@ -4,6 +4,11 @@
 
 已接受；#193–#199 已完成双后端垂直切片与 Router 收口（父票 #189）。
 
+2026-10-01 目录简化：应用能力按业务名平铺在 `src/`，删除只声明子模块的
+`application/mod.rs`；`database_runtime.rs` 与其子目录合为 `postgres/`，内部文件
+使用 `engine.rs`、`grpc.rs`、`trigger.rs`、`maintenance.rs`。能力接口、后端选择与
+依赖方向沿用本 ADR；目录层级不承担额外职责。下文路径已同步为当前结构。
+
 ## 决策
 
 Server 在 HTTP 传输 adapter 与 `sisyphus-store` 业务仓储之间按垂直能力
@@ -11,12 +16,12 @@ Server 在 HTTP 传输 adapter 与 `sisyphus-store` 业务仓储之间按垂直�
 HTTP 状态码、SQLx 驱动类型或连接池。SQLite 与 PostgreSQL 的差异留在应用模块内
 的后端适配器中；不为全部仓储建立通用 trait。
 
-PAT 管理的 seam 位于 `sisyphus-server/src/application/pat.rs`：它统一令牌生成、
+PAT 管理的 seam 位于 `sisyphus-server/src/pat.rs`：它统一令牌生成、
 哈希、名称/过期校验、唯一冲突重试、持久化和审计副作用。`api::tokens` 只负责
 请求/响应 DTO 与 `ApiError` 映射。两个组合根注入同一 PAT 应用能力，共用认证与
 CSRF 中间件，不保留 PostgreSQL 专属 PAT 路由或转发 handler。
 
-项目管理 seam 位于 `sisyphus-server/src/application/management.rs`：Project 元数据、
+项目管理 seam 位于 `sisyphus-server/src/management.rs`：Project 元数据、
 成员与权限、个人收藏、任务机密、SCM 凭据以及项目异步删除在此统一双后端 dispatch、
 校验、加密与审计。`api` 下对应模块继续拥有 HTTP DTO、认证上下文、授权 extractor
 和协议错误映射；PostgreSQL runtime 不再保留这些端点的第二套 handler。Pipeline 与
@@ -26,7 +31,7 @@ Trigger 属于下述 execution seam，复用 management 的项目权限能力。
 
 后续垂直切片应复制以下形态：
 
-1. 在 `application/<capability>.rs` 定义窄业务输入/输出和错误。
+1. 在 `src/<capability>.rs` 定义窄业务输入/输出和错误，应用模块保持 crate 内可见。
 2. 在同一模块内装配实际后端仓储适配器，保留后端专属 SQL、锁和事务语义。
 3. HTTP 模块保留 DTO、认证/授权/CSRF、协议错误映射和 OpenAPI 描述。
 4. 先以应用测试覆盖非 HTTP 规则，再用同一 Router 契约覆盖 SQLite 与 PostgreSQL
@@ -38,7 +43,7 @@ Trigger 属于下述 execution seam，复用 management 的项目权限能力。
 
 ## Pipeline、Trigger、Build 与 Overview 切片（#196）
 
-`application/execution.rs` 统一定义读写、修订版本、构建查询与统计、手动触发、
+`src/execution.rs` 统一定义读写、修订版本、构建查询与统计、手动触发、
 取消、两种重跑、触发器配置和概览快照。后端选择隐藏在应用能力中；SQLite
 复用已有 `Engine` 与事件总线，PostgreSQL 复用 `PgEngine`，不将编排状态机复制到
 HTTP 模块。从失败任务重跑在两个后端均在仓储迁移后调用引擎推进，并读回构建。
@@ -56,19 +61,19 @@ PostgreSQL 应用 adapter 读取初始化后可用的持久化能力，不为 Se
 ## 双后端 Router 与组合根收口（#199）
 
 `Server` 是 SQLite 的进程组合根，拥有仓储、引擎、调度、会话和配置，并派生
-`GrpcRuntime`、通知器、删除执行器与 HTTP 所需的窄状态。`database_runtime::Runtime`
+`GrpcRuntime`、通知器、删除执行器与 HTTP 所需的窄状态。`postgres::Runtime`
 负责未选择数据库时的 Setup 与 PostgreSQL 启动；Setup 完成后发布持久化就绪入口，
 应用能力从同一入口读取仓储。两者都通过 `http_state()` 注入 `api::AppState`，由
 唯一 `api::router` 装配所有 REST、SSE、metrics、health、开发期文档及静态 web。
 `AppState` 只持有应用能力和 metrics 鉴权开关；后台任务与 gRPC 不再从 HTTP 状态派生。
 旧 PostgreSQL Router、management/object HTTP 适配器及 `From<AppState>` 兼容入口已删除。
 
-依赖方向为 adapter → application → store → storage；组合根负责配置和注入。
+依赖方向为 adapter → 应用能力模块 → store → storage；组合根负责配置和注入。
 HTTP adapter 拥有 DTO、OpenAPI、extractor、协议错误和中间件，不能反向成为应用、
 gRPC、通知或维护任务的依赖。数据库 SQL、驱动、事务、业务迁移和对象持久状态仍归
 store/storage；应用接口不暴露 Axum、HTTP 状态码或 SQLx 连接池。
 
-`application/transfer.rs` 统一 Artifact / Log Archive 传输的后端仓储调用、上传锁、
+`src/transfer.rs` 统一 Artifact / Log Archive 传输的后端仓储调用、上传锁、
 发布与删除流程，并接入 `objects` 的维护能力。SSE 使用窄 `LogSessions` 接口，SQLite
 与 PostgreSQL 的通道适配器实现订阅、取消订阅及重放；PostgreSQL 历史 Agent 的持久
 日志轮询留在应用 seam。它保留现有日志、归档、Local/S3 key 与状态机，不创建全仓储 trait。

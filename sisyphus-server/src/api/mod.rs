@@ -53,15 +53,13 @@ pub mod users;
 
 pub(crate) mod web;
 
+use crate::agents::Application as AgentApplication;
 use crate::api::error::ApiError;
-use crate::application::agents::Application as AgentApplication;
-use crate::application::identity::Application as IdentityApplication;
-use crate::application::management::{
-    Application as ManagementApplication, Error as ManagementError,
-};
-use crate::application::pat::Application as PatApplication;
-use crate::application::setup::Application as SetupApplication;
 pub use crate::config::ArtifactTransferLimits;
+use crate::identity::Application as IdentityApplication;
+use crate::management::{Application as ManagementApplication, Error as ManagementError};
+use crate::pat::Application as PatApplication;
+use crate::setup::Application as SetupApplication;
 use axum::extract::State;
 use axum::http::Uri;
 use axum::middleware::{from_fn, from_fn_with_state};
@@ -80,8 +78,8 @@ pub struct AppState {
     pub(crate) management_app: ManagementApplication,
     pub(crate) agent_app: AgentApplication,
     pub(crate) pat_app: PatApplication,
-    pub(crate) execution_app: crate::application::execution::Application,
-    pub(crate) transfer_app: crate::application::transfer::Application,
+    pub(crate) execution_app: crate::execution::Application,
+    pub(crate) transfer_app: crate::transfer::Application,
     pub(crate) metrics_auth: bool,
 }
 
@@ -263,9 +261,7 @@ pub(crate) fn map_management_error(
 }
 
 /// Pipeline、Trigger、Build 与 Overview 共用同一组 handler 和认证层。
-pub(crate) fn execution_routes<S>(
-    application: crate::application::execution::Application,
-) -> Router<S>
+pub(crate) fn execution_routes<S>(application: crate::execution::Application) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
@@ -417,11 +413,11 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
         )
         .route("/artifact-repository", get(artifact_repository::status))
         .route("/storage/consistency", get(consistency::get))
-        .merge(upgrade_package_protected_routes::<crate::application::transfer::Application>(
+        .merge(upgrade_package_protected_routes::<crate::transfer::Application>(
             state.agent_app.clone(),
         ))
         // 全量升级（静态段置于 /agents/{name} 前，免被动态段捕获）。
-        .merge(agent_protected_routes::<crate::application::transfer::Application>(state.agent_app.clone()))
+        .merge(agent_protected_routes::<crate::transfer::Application>(state.agent_app.clone()))
         // 日志归档状态与维护端点由各 handler 的授权 extractor 裁决。
         .route("/log-archives", get(log_archives::backlog))
         .route("/log-archives/{job_id}/{attempt}/lost", post(log_archives::mark_lost))

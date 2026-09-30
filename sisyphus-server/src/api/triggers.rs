@@ -27,7 +27,7 @@ use utoipa::ToSchema;
 
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::RequireAdmin;
-use crate::application::execution::{Application, TriggerSpecInput};
+use crate::execution::{Application, TriggerSpecInput};
 use sisyphus_store::triggers::{TriggerKind, TriggerRow};
 
 // ---------------------------------------------------------------------------

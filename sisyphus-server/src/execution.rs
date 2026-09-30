@@ -2,7 +2,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use crate::database_runtime::postgres_engine::PgEngine;
+use crate::postgres::engine::PgEngine;
 use crate::{
     config::LogArchiveBackend,
     engine::{Engine, StartBuildInput, TriggerDetail},

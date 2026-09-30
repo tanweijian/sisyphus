@@ -25,7 +25,7 @@ use tokio::sync::{RwLock, mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
 
-use super::{Runtime, postgres_engine::PgEngine};
+use super::{Runtime, engine::PgEngine};
 use crate::{
     auth::token_hash,
     engine::ResolvedJobSpec,
@@ -113,7 +113,7 @@ impl PgSessions {
 }
 
 #[async_trait::async_trait]
-impl crate::application::agents::AgentSessions for PgSessions {
+impl crate::agents::AgentSessions for PgSessions {
     async fn send(&self, agent_id: i64, message: ChannelMessage) -> Result<bool, String> {
         Ok(PgSessions::send(self, agent_id, message).await)
     }
@@ -182,7 +182,7 @@ impl AgentChannel for PgAgentChannel {
             .await
             .clone()
             .ok_or_else(|| Status::unavailable("PostgreSQL Setup 尚未完成"))?;
-        if crate::database_runtime::auth_store(&store)
+        if crate::postgres::auth_store(&store)
             .setup_needed()
             .await
             .map_err(|error| Status::internal(error.to_string()))?
@@ -293,7 +293,7 @@ fn cancel_message(job: &sisyphus_store::execution::jobs::JobRow) -> ChannelMessa
 
 struct Session {
     execution: ExecutionStore,
-    agents: crate::application::agents::Application,
+    agents: crate::agents::Application,
     engine: PgEngine,
     sessions: PgSessions,
     agent_id: i64,
@@ -510,7 +510,7 @@ pub(super) async fn scheduler_loop(runtime: Runtime, sessions: PgSessions) {
         let Some(store) = runtime.persistence.read().await.clone() else {
             continue;
         };
-        if crate::database_runtime::auth_store(&store)
+        if crate::postgres::auth_store(&store)
             .setup_needed()
             .await
             .unwrap_or(true)
@@ -540,7 +540,7 @@ pub(super) async fn scheduler_loop(runtime: Runtime, sessions: PgSessions) {
 
 pub(super) async fn scheduler_pass(
     execution: &ExecutionStore,
-    agents: &crate::application::agents::Application,
+    agents: &crate::agents::Application,
     engine: &PgEngine,
     sessions: &PgSessions,
     orphan_grace_ms: i64,
@@ -639,7 +639,7 @@ pub(super) async fn scheduler_pass(
 }
 
 #[async_trait::async_trait]
-impl crate::application::transfer::LogSessions for PgSessions {
+impl crate::transfer::LogSessions for PgSessions {
     async fn subscribe_log(
         &self,
         agent: i64,

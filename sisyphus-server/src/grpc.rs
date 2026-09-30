@@ -42,7 +42,7 @@ use tokio::sync::{RwLock, broadcast, mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming, metadata::MetadataMap};
 
-pub use crate::application::agents::{AwaitError, AwaitKind};
+pub use crate::agents::{AwaitError, AwaitKind};
 use crate::auth::token_hash;
 use crate::engine::{ResolvedJobSpec, ResolvedStep, Vcs};
 use crate::events::{Event, EventBus};
@@ -75,7 +75,7 @@ const META_LOG_SUBSCRIBE: &str = "x-sisyphus-log-subscribe";
 /// Agent gRPC adapter 与心跳扫描实际需要的进程能力。
 #[derive(Debug, Clone)]
 pub struct GrpcRuntime {
-    agents: crate::application::agents::Application,
+    agents: crate::agents::Application,
     jobs: JobRepo,
     logs: BuildLogStore,
     log_archives: LocalLogArchiveStore,
@@ -85,7 +85,7 @@ pub struct GrpcRuntime {
 
 impl GrpcRuntime {
     pub(crate) fn new(
-        agents: crate::application::agents::Application,
+        agents: crate::agents::Application,
         jobs: JobRepo,
         logs: BuildLogStore,
         log_archives: LocalLogArchiveStore,
@@ -1380,7 +1380,7 @@ mod tests {
 }
 
 #[async_trait::async_trait]
-impl crate::application::transfer::LogSessions for SessionRegistry {
+impl crate::transfer::LogSessions for SessionRegistry {
     async fn subscribe_log(
         &self,
         agent: i64,
@@ -1403,7 +1403,7 @@ impl crate::application::transfer::LogSessions for SessionRegistry {
 }
 
 #[async_trait::async_trait]
-impl crate::application::agents::AgentSessions for SessionRegistry {
+impl crate::agents::AgentSessions for SessionRegistry {
     async fn send(&self, agent_id: i64, message: ChannelMessage) -> Result<bool, String> {
         SessionRegistry::send(self, agent_id, message)
             .await

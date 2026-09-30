@@ -14,23 +14,23 @@ use sisyphus_store::{
     postgres::{Connection, InstanceLock, PgError},
 };
 
-use crate::application::agents::Application as AgentApplication;
-use crate::application::identity::Application as IdentityApplication;
-use crate::application::management::Application as ManagementApplication;
-use crate::application::objects::Application as ObjectApplication;
-use crate::application::setup::Application as SetupApplication;
+use crate::agents::Application as AgentApplication;
 use crate::config::Config;
 use crate::config::WEB_DIR;
 use crate::database_config::DatabaseConfig;
 use crate::database_config::PostgresSettings;
 use crate::database_config::PostgresTls;
+use crate::identity::Application as IdentityApplication;
+use crate::management::Application as ManagementApplication;
+use crate::objects::Application as ObjectApplication;
+use crate::setup::Application as SetupApplication;
 use crate::setup_access::SetupAccess;
 use sisyphus_store::database::now_ms;
 
-mod execution_grpc;
+pub(crate) mod engine;
+mod grpc;
 mod maintenance;
-pub(crate) mod postgres_engine;
-mod postgres_trigger;
+mod trigger;
 
 const INSTALLATION_ID_FILE: &str = "installation.id";
 const INSTALLATION_COMPLETE_FILE: &str = "installation.complete";
@@ -53,7 +53,7 @@ struct Runtime {
     identity_app: IdentityApplication,
     management_app: ManagementApplication,
     agent_app: AgentApplication,
-    sessions: execution_grpc::PgSessions,
+    sessions: grpc::PgSessions,
     s3: Option<Arc<S3Client>>,
     object_app: ObjectApplication,
     bus: crate::events::EventBus,
@@ -71,18 +71,18 @@ impl Runtime {
             identity_app: self.identity_app.clone(),
             management_app: self.management_app.clone(),
             agent_app: self.agent_app.clone(),
-            pat_app: crate::application::pat::Application::postgres(self.persistence.clone()),
-            execution_app: crate::application::execution::Application::postgres(
+            pat_app: crate::pat::Application::postgres(self.persistence.clone()),
+            execution_app: crate::execution::Application::postgres(
                 self.persistence.clone(),
                 self.config.master_key_path.clone(),
                 self.config.build_data_backend,
                 self.config.poll_interval_minutes,
             ),
-            transfer_app: crate::application::transfer::Application::postgres(
+            transfer_app: crate::transfer::Application::postgres(
                 self.persistence.clone(),
                 Arc::new(self.sessions.clone()),
                 self.bus.clone(),
-                crate::application::transfer::Settings {
+                crate::transfer::Settings {
                     data_dir: self.config.data_dir.clone(),
                     retention_days: self.config.retention_days,
                     s3: self.s3.clone(),
@@ -179,7 +179,7 @@ impl Runtime {
         );
         let management_app =
             ManagementApplication::postgres(persistence.clone(), config.master_key_path.clone());
-        let sessions = execution_grpc::PgSessions::default();
+        let sessions = grpc::PgSessions::default();
         let agent_app = AgentApplication::postgres(
             persistence.clone(),
             config.data_dir.join(crate::config::UPGRADE_PACKAGES_DIR),
@@ -201,7 +201,7 @@ impl Runtime {
     }
 
     #[cfg(test)]
-    async fn setup_needed(&self) -> Result<bool, crate::application::setup::Error> {
+    async fn setup_needed(&self) -> Result<bool, crate::setup::Error> {
         self.setup_app.setup_needed().await
     }
 }
@@ -245,11 +245,8 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let grpc_addr: SocketAddr = runtime.config.grpc_addr.parse()?;
     let sessions = runtime.sessions.clone();
-    tokio::spawn(execution_grpc::scheduler_loop(
-        runtime.clone(),
-        sessions.clone(),
-    ));
-    tokio::spawn(postgres_trigger::run(runtime.clone()));
+    tokio::spawn(grpc::scheduler_loop(runtime.clone(), sessions.clone()));
+    tokio::spawn(trigger::run(runtime.clone()));
     tokio::spawn(maintenance::run(runtime.clone()));
     let retention_runtime = runtime.clone();
     tokio::spawn(async move {
@@ -283,7 +280,7 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
             .into_make_service_with_connect_info::<SocketAddr>(),
     );
     let grpc = tonic::transport::Server::builder()
-        .add_service(execution_grpc::PgAgentChannel::service(runtime, sessions))
+        .add_service(grpc::PgAgentChannel::service(runtime, sessions))
         .serve(grpc_addr);
     let result: Result<(), Box<dyn std::error::Error + Send + Sync>> = tokio::select! {
         result = rest => result.map_err(Into::into),
@@ -1374,7 +1371,7 @@ mod tests {
         let sessions = runtime.sessions.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let service = execution_grpc::PgAgentChannel::service(runtime.clone(), sessions.clone());
+        let service = grpc::PgAgentChannel::service(runtime.clone(), sessions.clone());
         let server = tokio::spawn(async move {
             tonic::transport::Server::builder()
                 .add_service(service)
@@ -1430,13 +1427,13 @@ mod tests {
         assert_eq!(started.status(), StatusCode::ACCEPTED);
         let store = runtime.persistence.read().await.as_ref().unwrap().clone();
         let execution = store.execution();
-        let engine = postgres_engine::PgEngine::new(
+        let engine = engine::PgEngine::new(
             store.clone(),
             runtime.config.master_key_path.clone(),
             runtime.config.build_data_backend,
         );
         let agents = runtime.agent_app.clone();
-        execution_grpc::scheduler_pass(&execution, &agents, &engine, &sessions, 60_000)
+        grpc::scheduler_pass(&execution, &agents, &engine, &sessions, 60_000)
             .await
             .unwrap();
         let dispatched = tokio::time::timeout(Duration::from_secs(5), inbound.message())
@@ -1797,7 +1794,7 @@ mod tests {
             .await
             .unwrap();
         let probe = std::sync::Arc::new(crate::scm::FakeProbe::new());
-        let triggers = postgres_trigger::PgTriggerEngine::new(
+        let triggers = trigger::PgTriggerEngine::new(
             store.clone(),
             runtime.config.master_key_path.clone(),
             runtime.config.build_data_backend,

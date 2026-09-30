@@ -24,7 +24,7 @@ use utoipa::ToSchema;
 
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::{RequireAdmin, RequireGlobalAdmin};
-use crate::application::management::Application as ManagementApplication;
+use crate::management::Application as ManagementApplication;
 use crate::scm::{self, PlainScmCred, ProbeError, ScmBins};
 use sisyphus_store::projects::repository::ScmType;
 

@@ -9,12 +9,8 @@ use sisyphus_store::{
     triggers::TriggerRepo as PersistenceTriggerRepo,
 };
 
+use crate::agents::Application as AgentApplication;
 use crate::api::AppState;
-use crate::application::agents::Application as AgentApplication;
-use crate::application::identity::Application as IdentityApplication;
-use crate::application::management::Application as ManagementApplication;
-use crate::application::pat::Application as PatApplication;
-use crate::application::setup::Application as SetupApplication;
 use crate::config::ArtifactTransferLimits;
 use crate::config::Config;
 use crate::config::LogArchiveBackend;
@@ -23,10 +19,14 @@ use crate::engine::Engine;
 use crate::events::EventBus;
 use crate::grpc::GrpcRuntime;
 use crate::grpc::SessionRegistry;
+use crate::identity::Application as IdentityApplication;
+use crate::management::Application as ManagementApplication;
 use crate::notify::{Notifier, SmtpSender};
+use crate::pat::Application as PatApplication;
 use crate::sched::{JobDispatcher, Scheduler};
 use crate::scm::{ScmBins, ScmProbe, SystemScmProbe};
 use crate::security::MasterKey;
+use crate::setup::Application as SetupApplication;
 use crate::setup_access::SetupAccess;
 use crate::trigger::TriggerEngine;
 use sisyphus_storage::object_store::LocalObjectStore;
@@ -363,18 +363,18 @@ impl Server {
             management_app: self.management_app.clone(),
             agent_app: self.agent_app.clone(),
             pat_app: self.pat_app.clone(),
-            execution_app: crate::application::execution::Application::sqlite(
+            execution_app: crate::execution::Application::sqlite(
                 self.persistence.clone(),
                 self.engine.clone(),
                 self.poll_interval_minutes,
             ),
-            transfer_app: crate::application::transfer::Application::sqlite(
+            transfer_app: crate::transfer::Application::sqlite(
                 self.persistence.clone(),
                 self.logs.clone(),
                 self.log_archives.clone(),
                 self.agent_sessions.clone(),
                 self.bus.clone(),
-                crate::application::transfer::Settings {
+                crate::transfer::Settings {
                     data_dir: self.data_dir.clone(),
                     retention_days: self.retention_days,
                     s3: self.s3.clone(),

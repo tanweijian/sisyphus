@@ -17,7 +17,7 @@ use utoipa::{IntoParams, ToSchema};
 use super::auth::map_identity_error;
 use super::error::{ApiError, ErrorBody, ValidationIssue};
 use super::policy::RequireGlobalAdmin;
-use crate::application::identity::Application as IdentityApplication;
+use crate::identity::Application as IdentityApplication;
 use sisyphus_store::security::audit::AuditEvent;
 use sisyphus_store::security::audit::AuditQuery;
 

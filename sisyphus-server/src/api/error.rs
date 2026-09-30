@@ -183,9 +183,9 @@ impl From<StoreError> for ApiError {
     }
 }
 
-impl From<crate::application::execution::Error> for ApiError {
-    fn from(error: crate::application::execution::Error) -> Self {
-        use crate::application::execution::Error;
+impl From<crate::execution::Error> for ApiError {
+    fn from(error: crate::execution::Error) -> Self {
+        use crate::execution::Error;
         match error {
             Error::Definition(errors) => Self::validation(
                 "Pipeline 定义校验失败",

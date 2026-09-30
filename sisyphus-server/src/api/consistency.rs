@@ -1,6 +1,6 @@
 //! 管理员只读的 SQLite / 对象存储一致性检查（#133）。
 
-use crate::application::transfer::Application as TransferApplication;
+use crate::transfer::Application as TransferApplication;
 
 use axum::{
     Json,

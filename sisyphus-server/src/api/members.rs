@@ -13,10 +13,10 @@ use utoipa::ToSchema;
 
 use super::error::{ApiError, ErrorBody, parse_body};
 use super::policy::RequireAdmin;
-use crate::application::management::{
+use crate::auth::Role;
+use crate::management::{
     Application as ManagementApplication, MemberAssignment as ManagementMemberAssignment,
 };
-use crate::auth::Role;
 use sisyphus_store::projects::members::MemberRow;
 
 /// 角色的 API 形态（`viewer` / `runner` / `admin`；域类型 [`Role`] 落库文本

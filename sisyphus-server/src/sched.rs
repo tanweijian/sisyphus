@@ -39,7 +39,7 @@ use std::{collections::HashSet, path::PathBuf};
 use sisyphus_store::SqliteStore;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::application::agents::Application as AgentApplication;
+use crate::agents::Application as AgentApplication;
 use crate::engine::Engine;
 use crate::events::{Event, EventBus};
 use crate::grpc::SessionRegistry;

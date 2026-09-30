@@ -25,7 +25,7 @@ use super::auth::AuthContext;
 use super::auth::map_identity_error;
 use super::error::{ApiError, ErrorBody, parse_body};
 use super::policy::RequireGlobalAdmin;
-use crate::application::identity::{Application as IdentityApplication, CreateUserInput};
+use crate::identity::{Application as IdentityApplication, CreateUserInput};
 use sisyphus_store::security::users::User;
 
 /// 用户管理视图（密码哈希永不出现；含 disabled——禁用行仍可见可管理）。

@@ -16,7 +16,7 @@ use utoipa::ToSchema;
 use super::auth::AuthContext;
 use super::error::{ApiError, ErrorBody, parse_body};
 use super::policy::{RequireAdmin, RequireGlobalAdmin, RequireViewer};
-use crate::application::management::{
+use crate::management::{
     Application as ManagementApplication, CreateProjectInput, UpdateProjectInput,
 };
 use sisyphus_store::projects::repository::Project;
