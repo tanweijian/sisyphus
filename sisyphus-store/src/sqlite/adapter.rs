@@ -18,7 +18,7 @@ use crate::snapshot;
 use crate::snapshot::RecentBuild;
 use crate::snapshot::Snapshot;
 
-/// 单个 SQLite 后端持有的池。业务调用方只通过 `SqlitePersistence` 使用这些能力。
+/// 单个 SQLite 后端持有的池。业务调用方只通过 `SqliteStore` 使用这些能力。
 #[derive(Debug, Clone)]
 pub(crate) struct SqliteAdapter {
     pool: SqlitePool,

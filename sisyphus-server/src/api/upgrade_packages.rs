@@ -27,15 +27,15 @@ use super::agents::VersionDto;
 use super::artifacts::AgentAuth;
 use super::error::{ApiError, ErrorBody, ValidationIssue};
 use super::policy::RequireGlobalAdmin;
-use sisyphus_persistence::agents::sqlite::AgentVersion;
-use sisyphus_persistence::agents::upgrade_packages::NewUpgradePackage;
-use sisyphus_persistence::agents::upgrade_packages::TargetArch;
-use sisyphus_persistence::agents::upgrade_packages::TargetOs;
-use sisyphus_persistence::agents::upgrade_packages::validate_package_name;
-use sisyphus_persistence::database::now_ms;
-use sisyphus_persistence::security::audit::AuditEvent;
+use sisyphus_store::agents::sqlite::AgentVersion;
+use sisyphus_store::agents::upgrade_packages::NewUpgradePackage;
+use sisyphus_store::agents::upgrade_packages::TargetArch;
+use sisyphus_store::agents::upgrade_packages::TargetOs;
+use sisyphus_store::agents::upgrade_packages::validate_package_name;
+use sisyphus_store::database::now_ms;
+use sisyphus_store::security::audit::AuditEvent;
 
-/// 升级包视图（与 [`sisyphus_persistence::agents::upgrade_packages::UpgradePackageMeta`] 同构）。
+/// 升级包视图（与 [`sisyphus_store::agents::upgrade_packages::UpgradePackageMeta`] 同构）。
 #[derive(Debug, Serialize, ToSchema, PartialEq, Eq)]
 pub struct UpgradePackageResponse {
     /// 包名（ADR-0010 规范 `sisyphus-agent-<ver>-<os>-<arch>`）。
@@ -43,9 +43,9 @@ pub struct UpgradePackageResponse {
     /// 解析自文件名的版本。
     pub version: VersionDto,
     /// 目标 OS。
-    pub target_os: sisyphus_persistence::agents::upgrade_packages::TargetOs,
+    pub target_os: sisyphus_store::agents::upgrade_packages::TargetOs,
     /// 目标架构。
-    pub target_arch: sisyphus_persistence::agents::upgrade_packages::TargetArch,
+    pub target_arch: sisyphus_store::agents::upgrade_packages::TargetArch,
     /// 字节数。
     pub size: u64,
     /// SHA-256 校验和（十六进制小写）。
@@ -249,7 +249,7 @@ pub async fn download(
 
 /// `UpgradePackageMeta` → 响应 DTO。
 pub(crate) fn to_response(
-    meta: sisyphus_persistence::agents::upgrade_packages::UpgradePackageMeta,
+    meta: sisyphus_store::agents::upgrade_packages::UpgradePackageMeta,
 ) -> UpgradePackageResponse {
     UpgradePackageResponse {
         package_name: meta.package_name,
@@ -378,7 +378,7 @@ fn filename_issue(message: &str) -> ApiError {
 }
 
 /// store 包名校验失败 → 422。
-pub(crate) fn name_invalid(e: sisyphus_persistence::database::StoreError) -> ApiError {
+pub(crate) fn name_invalid(e: sisyphus_store::database::StoreError) -> ApiError {
     ApiError::validation(
         "升级包名非法",
         vec![ValidationIssue {
@@ -394,8 +394,8 @@ mod tests {
 
     #[test]
     fn parses_tar_gz_zip_and_tar_extensions() {
-        use sisyphus_persistence::agents::upgrade_packages::TargetArch;
-        use sisyphus_persistence::agents::upgrade_packages::TargetOs;
+        use sisyphus_store::agents::upgrade_packages::TargetArch;
+        use sisyphus_store::agents::upgrade_packages::TargetOs;
         let (v, os, arch) =
             parse_package_filename("sisyphus-agent-0.1.0-linux-x86_64.tar.gz").expect("tar.gz");
         assert_eq!(

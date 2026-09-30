@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use utoipa::ToSchema;
 
-use sisyphus_persistence::database::StoreError;
+use sisyphus_store::database::StoreError;
 
 /// 统一错误响应体。
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -183,9 +183,9 @@ impl From<StoreError> for ApiError {
     }
 }
 
-impl From<sisyphus_persistence::artifacts::publication::PublicationError> for ApiError {
-    fn from(error: sisyphus_persistence::artifacts::publication::PublicationError) -> Self {
-        use sisyphus_persistence::artifacts::publication::PublicationError;
+impl From<sisyphus_store::artifacts::publication::PublicationError> for ApiError {
+    fn from(error: sisyphus_store::artifacts::publication::PublicationError) -> Self {
+        use sisyphus_store::artifacts::publication::PublicationError;
         match error {
             PublicationError::Validation(message) => Self::validation(message, vec![]),
             PublicationError::Conflict(message) | PublicationError::Missing(message) => {

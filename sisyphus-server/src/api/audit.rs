@@ -18,8 +18,8 @@ use super::auth::map_identity_error;
 use super::error::{ApiError, ErrorBody, ValidationIssue};
 use super::policy::RequireGlobalAdmin;
 use crate::application::identity::Application as IdentityApplication;
-use sisyphus_persistence::security::audit::AuditEvent;
-use sisyphus_persistence::security::audit::AuditQuery;
+use sisyphus_store::security::audit::AuditEvent;
+use sisyphus_store::security::audit::AuditQuery;
 
 /// 分页上限：单页最大条数（防拖全表；页大小由调用侧在 limit 内自选）。
 pub const AUDIT_PAGE_MAX: i64 = 200;

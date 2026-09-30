@@ -35,7 +35,7 @@ use crate::sqlite::adapter::SqliteAdapter;
 
 /// 一组来自同一后端的存储能力。业务仓储由本层装配。
 #[derive(Debug, Clone)]
-pub struct SqlitePersistence {
+pub struct SqliteStore {
     sqlite: SqliteAdapter,
     users: crate::security::users::UserRepo,
     sessions: crate::security::sessions::SessionRepo,
@@ -67,7 +67,7 @@ pub struct SqlitePersistence {
     s3_identity: S3IdentityRepo,
 }
 
-impl SqlitePersistence {
+impl SqliteStore {
     /// 打开并迁移 SQLite，然后用同一连接池装配全部能力。
     pub async fn open(data_dir: &Path) -> Result<Self, StoreError> {
         Ok(Self::from_database(
@@ -329,7 +329,7 @@ impl SqlitePersistence {
     }
 }
 
-impl SqlitePersistence {
+impl SqliteStore {
     /// Serialize local artifact publication with retention and deletion work.
     pub async fn lock_artifact_upload(&self, build_id: i64) -> tokio::sync::OwnedMutexGuard<()> {
         crate::object_lock::lock_object_scope(build_id).await

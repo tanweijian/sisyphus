@@ -1,4 +1,4 @@
-//! Agent 注册与心跳的共享行模型（ADR-0008）；仓储实现位于 `sisyphus-persistence`。
+//! Agent 注册与心跳的共享行模型（ADR-0008）；仓储实现位于 `sisyphus-store`。
 //!
 //! 双层标签（ADR-0008 能力声明）：system_labels 为系统事实标签（sisyphus/os、
 //! sisyphus/arch、sisyphus/container 由注册/心跳上报，不可手编）；custom_labels

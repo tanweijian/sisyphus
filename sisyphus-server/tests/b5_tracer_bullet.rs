@@ -25,9 +25,6 @@ use std::time::Duration;
 use futures::StreamExt;
 use http_body_util::BodyExt;
 use sisyphus_model::pipeline::{EnvVar, Job, Pipeline, Stage, Step};
-use sisyphus_persistence::execution::builds::BuildRepo;
-use sisyphus_persistence::execution::builds::BuildStatus;
-use sisyphus_persistence::execution::builds::TriggerSource;
 use sisyphus_proto::agent::{
     ChannelMessage, Handshake, JobAck, JobPhase, JobStatus as ProtoJobStatus, LogBatch, LogEvent,
     OutputChunk, StepEvent, Stream, UpgradePhase, UpgradeStatus, Version,
@@ -39,6 +36,9 @@ use sisyphus_server::notify::{
 use sisyphus_server::scm::{FakeProbe, ScmProbe};
 use sisyphus_server::trigger::TriggerEngine;
 use sisyphus_server::{grpc, sched};
+use sisyphus_store::execution::builds::BuildRepo;
+use sisyphus_store::execution::builds::BuildStatus;
+use sisyphus_store::execution::builds::TriggerSource;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::metadata::MetadataValue;
@@ -257,7 +257,7 @@ async fn harness() -> Harness {
     )
     .expect("测试主密钥");
     let state = sisyphus_server::api::AppState::from_persistence(
-        sisyphus_persistence::SqlitePersistence::from_database(
+        sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
         ),
         dir.path().to_path_buf(),

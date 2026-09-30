@@ -1,21 +1,19 @@
 //! The same artifact publication contract on real SQLite and PostgreSQL schemas.
 
 use futures::{StreamExt, stream};
-use sisyphus_persistence::artifacts::publication::{
+use sisyphus_storage::database::{PostgresDatabase, SqliteDatabase};
+use sisyphus_store::artifacts::publication::{
     ArtifactDownload, ArtifactPublication, PublicationRepository, UploadTarget, download,
 };
-use sisyphus_persistence::artifacts::{ArtifactBackend, ArtifactState, LocalDiskArtifactStore};
-use sisyphus_persistence::artifacts::{postgres as pg_models, repository as sqlite_models};
-use sisyphus_persistence::database::StoreError;
-use sisyphus_persistence::object_store::{S3BackendIdentity, S3Client, S3Config};
-use sisyphus_persistence::{
-    POSTGRES_MIGRATIONS, PostgresPersistence, SQLITE_MIGRATIONS, SqlitePersistence,
-};
-use sisyphus_persistence::{
+use sisyphus_store::artifacts::{ArtifactBackend, ArtifactState, LocalDiskArtifactStore};
+use sisyphus_store::artifacts::{postgres as pg_models, repository as sqlite_models};
+use sisyphus_store::database::StoreError;
+use sisyphus_store::object_store::{S3BackendIdentity, S3Client, S3Config};
+use sisyphus_store::{POSTGRES_MIGRATIONS, PostgresStore, SQLITE_MIGRATIONS, SqliteStore};
+use sisyphus_store::{
     object_store::{LocalObjectStore, ObjectStore},
     postgres::Connection,
 };
-use sisyphus_storage::database::{PostgresDatabase, SqliteDatabase};
 use sqlx::migrate::Migrator;
 
 trait ArtifactContract: PublicationRepository {
@@ -276,7 +274,7 @@ async fn sqlite_prior_artifact_schema_and_keys_survive_publication() {
         .await
         .unwrap();
     database.pool().close().await;
-    let persistence = SqlitePersistence::open(dir.path()).await.unwrap();
+    let persistence = SqliteStore::open(dir.path()).await.unwrap();
     let pool = persistence.pool();
     assert_artifact_contract(&persistence.artifact_metadata(30), dir.path(), |seed| async move {
         if seed {
@@ -333,10 +331,9 @@ async fn postgres_prior_artifact_schema_and_keys_survive_publication() {
         .await
         .unwrap();
     database.pool().close().await;
-    let persistence =
-        PostgresPersistence::open(&connection, &dir.path().join("installation.id"), false)
-            .await
-            .unwrap();
+    let persistence = PostgresStore::open(&connection, &dir.path().join("installation.id"), false)
+        .await
+        .unwrap();
     let store = persistence;
     let pool = store.pool();
     assert_artifact_contract(&store.artifacts(30), dir.path(), |seed| async move {

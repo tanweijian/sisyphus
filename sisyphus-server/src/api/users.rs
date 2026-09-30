@@ -26,7 +26,7 @@ use super::auth::map_identity_error;
 use super::error::{ApiError, ErrorBody, parse_body};
 use super::policy::RequireGlobalAdmin;
 use crate::application::identity::{Application as IdentityApplication, CreateUserInput};
-use sisyphus_persistence::security::users::User;
+use sisyphus_store::security::users::User;
 
 /// 用户管理视图（密码哈希永不出现；含 disabled——禁用行仍可见可管理）。
 #[derive(Debug, Serialize, ToSchema)]
@@ -131,7 +131,7 @@ pub(crate) async fn create(
                 username: req.username,
                 password: req.password,
                 is_admin: req.is_admin.unwrap_or(false),
-                now: sisyphus_persistence::database::now_ms(),
+                now: sisyphus_store::database::now_ms(),
             },
         )
         .await
@@ -169,7 +169,7 @@ pub(crate) async fn patch(
             &auth.username,
             &name,
             req.disabled,
-            sisyphus_persistence::database::now_ms(),
+            sisyphus_store::database::now_ms(),
         )
         .await
         .map_err(map_identity_error)?;
@@ -203,7 +203,7 @@ pub(crate) async fn reset_password(
         &auth.username,
         &name,
         &req.new_password,
-        sisyphus_persistence::database::now_ms(),
+        sisyphus_store::database::now_ms(),
     )
     .await
     .map_err(map_identity_error)?;

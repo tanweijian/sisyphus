@@ -16,19 +16,6 @@ use common::{DEFAULT_PEER, custom_req};
 use futures::StreamExt;
 use sisyphus_model::pipeline::{Job, Pipeline, Revision, Stage};
 use sisyphus_model::validate::BuildSnapshot;
-use sisyphus_persistence::agents::sqlite::NewAgent;
-use sisyphus_persistence::execution::builds::BuildRepo;
-use sisyphus_persistence::execution::builds::BuildRow;
-use sisyphus_persistence::execution::builds::StartBuild;
-use sisyphus_persistence::execution::builds::TriggerSource;
-use sisyphus_persistence::execution::jobs::JobRepo;
-use sisyphus_persistence::execution::jobs::JobStatus;
-use sisyphus_persistence::execution::jobs::NewJob;
-use sisyphus_persistence::logs::LogLocation;
-use sisyphus_persistence::logs::LogStore;
-use sisyphus_persistence::projects::repository::NewProject;
-use sisyphus_persistence::projects::repository::ProjectRepo;
-use sisyphus_persistence::projects::repository::ScmType;
 use sisyphus_proto::agent::log_event::Kind as EventKind;
 use sisyphus_proto::agent::{
     ChannelMessage, Handshake, LogBatch, LogEvent, OutputChunk, StepEvent, Stream, Version,
@@ -37,6 +24,19 @@ use sisyphus_proto::agent::{
 use sisyphus_server::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
 use sisyphus_server::events::Event;
 use sisyphus_server::{api, grpc, sched};
+use sisyphus_store::agents::sqlite::NewAgent;
+use sisyphus_store::execution::builds::BuildRepo;
+use sisyphus_store::execution::builds::BuildRow;
+use sisyphus_store::execution::builds::StartBuild;
+use sisyphus_store::execution::builds::TriggerSource;
+use sisyphus_store::execution::jobs::JobRepo;
+use sisyphus_store::execution::jobs::JobStatus;
+use sisyphus_store::execution::jobs::NewJob;
+use sisyphus_store::logs::LogLocation;
+use sisyphus_store::logs::LogStore;
+use sisyphus_store::projects::repository::NewProject;
+use sisyphus_store::projects::repository::ProjectRepo;
+use sisyphus_store::projects::repository::ScmType;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::metadata::MetadataValue;
@@ -74,7 +74,7 @@ async fn harness() -> Harness {
     )
     .expect("测试主密钥");
     let state = api::AppState::from_persistence(
-        sisyphus_persistence::SqlitePersistence::from_database(
+        sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
         ),
         dir.path().to_path_buf(),
@@ -174,7 +174,7 @@ async fn harness() -> Harness {
             pipeline_name: "release".into(),
             trigger: TriggerSource::Manual,
             trigger_detail: "{}".into(),
-            data_backend: sisyphus_persistence::execution::BuildDataBackend::Local,
+            data_backend: sisyphus_store::execution::BuildDataBackend::Local,
             snapshot,
         })
         .await
@@ -375,11 +375,7 @@ async fn stored_events(h: &Harness) -> usize {
         .await
         .expect("读日志")
         .iter()
-        .map(|c| {
-            sisyphus_persistence::logs::decode_chunk(c)
-                .expect("解码")
-                .len()
-        })
+        .map(|c| sisyphus_store::logs::decode_chunk(c).expect("解码").len())
         .sum()
 }
 

@@ -24,7 +24,7 @@ use utoipa::ToSchema;
 use super::AppState;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::RequireAdmin;
-use sisyphus_persistence::database::now_ms;
+use sisyphus_store::database::now_ms;
 
 /// 机密名请求体：值只写不读——value 出现在请求里，此后任何响应不再出现。
 #[derive(Debug, Deserialize, ToSchema)]
@@ -95,9 +95,9 @@ pub async fn put_secret(
             now,
             &access.operator,
             if existed {
-                sisyphus_persistence::security::audit::AuditEvent::SecretOverwritten
+                sisyphus_store::security::audit::AuditEvent::SecretOverwritten
             } else {
-                sisyphus_persistence::security::audit::AuditEvent::SecretCreated
+                sisyphus_store::security::audit::AuditEvent::SecretCreated
             },
             Some(&access.project.name),
             Some(&serde_json::json!({ "secret": secret }).to_string()),
@@ -166,7 +166,7 @@ pub async fn delete_secret(
         .insert(
             now_ms(),
             &access.operator,
-            sisyphus_persistence::security::audit::AuditEvent::SecretDeleted,
+            sisyphus_store::security::audit::AuditEvent::SecretDeleted,
             Some(&access.project.name),
             Some(&serde_json::json!({ "secret": secret }).to_string()),
         )

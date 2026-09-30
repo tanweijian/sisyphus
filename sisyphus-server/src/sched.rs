@@ -36,18 +36,18 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use sisyphus_persistence::SqlitePersistence;
+use sisyphus_store::SqliteStore;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::engine::Engine;
 use crate::events::{Event, EventBus};
-use sisyphus_persistence::agents::sqlite::AgentRepo;
-use sisyphus_persistence::agents::sqlite::AgentRow;
-use sisyphus_persistence::database::StoreError;
-use sisyphus_persistence::database::now_ms;
-use sisyphus_persistence::execution::{BuildRepo, BuildStatus};
-use sisyphus_persistence::execution::{DependencyState, JobRepo, JobRow, JobStatus};
-use sisyphus_persistence::projects::repository::ProjectRepo;
+use sisyphus_store::agents::sqlite::AgentRepo;
+use sisyphus_store::agents::sqlite::AgentRow;
+use sisyphus_store::database::StoreError;
+use sisyphus_store::database::now_ms;
+use sisyphus_store::execution::{BuildRepo, BuildStatus};
+use sisyphus_store::execution::{DependencyState, JobRepo, JobRow, JobStatus};
+use sisyphus_store::projects::repository::ProjectRepo;
 
 /// 调度循环周期 tick（超时/宽限/匹配兜底唤醒；秒级整秒，sleep 用）。
 const LOOP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
@@ -218,7 +218,7 @@ pub struct Scheduler {
     agents: AgentRepo,
     projects: ProjectRepo,
     /// 同一组合根提供调度所需的仓储和指标快照。
-    persistence: SqlitePersistence,
+    persistence: SqliteStore,
     dispatcher: Arc<dyn JobDispatcher>,
     /// orphan 宽限时长（毫秒）。
     orphan_grace_ms: i64,
@@ -232,7 +232,7 @@ impl Scheduler {
     /// sharing the same persistence root for snapshot and maintenance operations.
     pub fn new(
         engine: Engine,
-        persistence: &SqlitePersistence,
+        persistence: &SqliteStore,
         dispatcher: Arc<dyn JobDispatcher>,
         orphan_grace_minutes: i64,
     ) -> Self {
@@ -814,12 +814,12 @@ mod tests {
     use super::*;
     use crate::engine::{StartBuildInput, TriggerDetail};
     use sisyphus_model::pipeline::{Job, Pipeline, Shell, Stage, Step};
-    use sisyphus_persistence::agents::sqlite::PendingUpgrade;
-    use sisyphus_persistence::execution::TriggerSource;
-    use sisyphus_persistence::projects::pipelines::PipelineRepo;
-    use sisyphus_persistence::projects::repository::NewProject;
-    use sisyphus_persistence::projects::repository::ProjectRepo;
-    use sisyphus_persistence::projects::repository::ScmType;
+    use sisyphus_store::agents::sqlite::PendingUpgrade;
+    use sisyphus_store::execution::TriggerSource;
+    use sisyphus_store::projects::pipelines::PipelineRepo;
+    use sisyphus_store::projects::repository::NewProject;
+    use sisyphus_store::projects::repository::ProjectRepo;
+    use sisyphus_store::projects::repository::ScmType;
     use std::sync::atomic::{AtomicI64, Ordering};
 
     /// 内存 fake 下发端口：记录下发/取消/升级；`online=false` 模拟「Agent 无
@@ -941,7 +941,7 @@ mod tests {
 
         let dispatcher = Arc::new(FakeDispatcher::default());
         dispatcher.online.store(true, Ordering::SeqCst);
-        let stores = sisyphus_persistence::SqlitePersistence::from_database(
+        let stores = sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
         );
         let engine = crate::engine::Engine::from_persistence(
@@ -953,9 +953,9 @@ mod tests {
 
         if !agent_labels.is_empty() {
             let agent_json = serde_json::to_string(&agent_labels).expect("json");
-            let agents = sisyphus_persistence::agents::sqlite::AgentRepo::new(pool.clone());
+            let agents = sisyphus_store::agents::sqlite::AgentRepo::new(pool.clone());
             let row = agents
-                .create(sisyphus_persistence::agents::sqlite::NewAgent {
+                .create(sisyphus_store::agents::sqlite::NewAgent {
                     name: "linux-1".into(),
                     token_hash: "sisa-hash-sched-test".into(),
                     system_labels: agent_json.clone(),
@@ -982,7 +982,7 @@ mod tests {
     }
 
     /// 触发一条构建（手动）→ 返回构建行。
-    async fn start_build(t: &T) -> sisyphus_persistence::execution::BuildRow {
+    async fn start_build(t: &T) -> sisyphus_store::execution::BuildRow {
         t.sched
             .engine
             .start_build(StartBuildInput {
@@ -1053,7 +1053,7 @@ mod tests {
         let producer = t
             .sched
             .jobs
-            .insert(sisyphus_persistence::execution::NewJob {
+            .insert(sisyphus_store::execution::NewJob {
                 build_id: build.id,
                 stage_index: 0,
                 name: "producer".into(),
@@ -1070,7 +1070,7 @@ mod tests {
         let consumer = t
             .sched
             .jobs
-            .insert(sisyphus_persistence::execution::NewJob {
+            .insert(sisyphus_store::execution::NewJob {
                 build_id: build.id,
                 stage_index: 0,
                 name: "compile".into(),
@@ -1176,9 +1176,9 @@ mod tests {
             .expect("清单");
         let job_id = jobs[0].id;
         // 建 Agent 并下发（agent_offline_to_unknown 按 agent_id 匹配）。
-        let agents = sisyphus_persistence::agents::sqlite::AgentRepo::new(t.pool.clone());
+        let agents = sisyphus_store::agents::sqlite::AgentRepo::new(t.pool.clone());
         let agent = agents
-            .create(sisyphus_persistence::agents::sqlite::NewAgent {
+            .create(sisyphus_store::agents::sqlite::NewAgent {
                 name: "linux-2".into(),
                 token_hash: "sisa-hash-sched-orphan".into(),
                 system_labels: "[\"x=y\"]".into(),
@@ -1240,7 +1240,7 @@ mod tests {
             1,
             "CancelBuild 下发"
         );
-        let build_row = sisyphus_persistence::execution::BuildRepo::new(t.pool.clone())
+        let build_row = sisyphus_store::execution::BuildRepo::new(t.pool.clone())
             .get(build.id)
             .await
             .expect("查")
@@ -1266,9 +1266,9 @@ mod tests {
             .expect("清单");
         let job_id = jobs[0].id;
         // 建 Agent 并下发（by_agent 查询依赖 agent_id）。
-        let agents = sisyphus_persistence::agents::sqlite::AgentRepo::new(t.pool.clone());
+        let agents = sisyphus_store::agents::sqlite::AgentRepo::new(t.pool.clone());
         let agent = agents
-            .create(sisyphus_persistence::agents::sqlite::NewAgent {
+            .create(sisyphus_store::agents::sqlite::NewAgent {
                 name: "linux-2".into(),
                 token_hash: "sisa-hash-sched-recon".into(),
                 system_labels: "[]".into(),
@@ -1330,7 +1330,7 @@ mod tests {
     async fn reconstruct_drives_non_terminal_builds_and_assembles_spec() {
         let t = fixture(vec![], vec![]).await;
         let build = start_build(&t).await;
-        let build_row = sisyphus_persistence::execution::BuildRepo::new(t.pool.clone())
+        let build_row = sisyphus_store::execution::BuildRepo::new(t.pool.clone())
             .get(build.id)
             .await
             .expect("查")
@@ -1346,7 +1346,7 @@ mod tests {
         assert_eq!(jobs.len(), 1, "重建后阶段任务已组装");
         assert_eq!(jobs[0].status, JobStatus::Queued);
         assert!(jobs[0].spec_json.is_some(), "spec 快照已组装");
-        let build_row = sisyphus_persistence::execution::BuildRepo::new(t.pool.clone())
+        let build_row = sisyphus_store::execution::BuildRepo::new(t.pool.clone())
             .get(build.id)
             .await
             .expect("查")

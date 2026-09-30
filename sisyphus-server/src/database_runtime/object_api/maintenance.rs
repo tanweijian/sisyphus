@@ -8,9 +8,7 @@ use axum::{
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::json;
 use sisyphus_model::role::Permission;
-use sisyphus_persistence::object_store::{
-    ObjectClass, ObjectPhase, artifact_blob_name, object_key,
-};
+use sisyphus_store::object_store::{ObjectClass, ObjectPhase, artifact_blob_name, object_key};
 
 use super::{Runtime, authenticated, build_access, json_response, persistence};
 use crate::api::{
@@ -212,9 +210,9 @@ async fn repository_items(
 /// Process one durable deletion job; object deletion is safe to repeat after restart.
 pub(in crate::database_runtime) async fn run_deletion_once(
     runtime: &Runtime,
-) -> Result<bool, sisyphus_persistence::database::StoreError> {
+) -> Result<bool, sisyphus_store::database::StoreError> {
     let persistence = runtime.persistence.read().await.clone().ok_or_else(|| {
-        sisyphus_persistence::database::StoreError::Conflict("PostgreSQL 持久化尚未就绪".into())
+        sisyphus_store::database::StoreError::Conflict("PostgreSQL 持久化尚未就绪".into())
     })?;
     let repo = persistence.deletions();
     let Some(job) = repo
@@ -324,19 +322,17 @@ pub(in crate::database_runtime) async fn run(runtime: Runtime) {
     }
 }
 
-async fn cleanup_multipart(
-    runtime: &Runtime,
-) -> Result<(), sisyphus_persistence::database::StoreError> {
+async fn cleanup_multipart(runtime: &Runtime) -> Result<(), sisyphus_store::database::StoreError> {
     let Some(s3) = &runtime.s3 else { return Ok(()) };
     let persistence = runtime.persistence.read().await.clone().ok_or_else(|| {
-        sisyphus_persistence::database::StoreError::Conflict("PostgreSQL 持久化尚未就绪".into())
+        sisyphus_store::database::StoreError::Conflict("PostgreSQL 持久化尚未就绪".into())
     })?;
     let repo = persistence.artifacts(runtime.config.retention_days);
-    sisyphus_persistence::artifacts::publication::ArtifactPublication::new(&repo)
+    sisyphus_store::artifacts::publication::ArtifactPublication::new(&repo)
         .cleanup_expired_postgres(s3.as_ref())
         .await
 }
 
-use sisyphus_persistence::artifacts::{
+use sisyphus_store::artifacts::{
     postgres::ArtifactRepositoryFilter, postgres_deletions::DeletionScope,
 };

@@ -22,25 +22,25 @@ use http_body_util::BodyExt;
 use sha2::{Digest, Sha256};
 use sisyphus_model::pipeline::{Job, Pipeline, Revision, Stage};
 use sisyphus_model::validate::BuildSnapshot;
-use sisyphus_persistence::agents::sqlite::NewAgent;
-use sisyphus_persistence::execution::builds::BuildRepo;
-use sisyphus_persistence::execution::builds::BuildRow;
-use sisyphus_persistence::execution::builds::StartBuild;
-use sisyphus_persistence::execution::builds::TriggerSource;
-use sisyphus_persistence::execution::jobs::JobRepo;
-use sisyphus_persistence::execution::jobs::NewJob;
-use sisyphus_persistence::object_store::MultipartObjectStore;
-use sisyphus_persistence::object_store::ObjectError;
-use sisyphus_persistence::object_store::ObjectInfo;
-use sisyphus_persistence::object_store::ObjectStore;
-use sisyphus_persistence::object_store::PresignedObjectStore;
-use sisyphus_persistence::object_store::S3Client;
-use sisyphus_persistence::projects::repository::NewProject;
-use sisyphus_persistence::projects::repository::ProjectRepo;
-use sisyphus_persistence::projects::repository::ScmType;
 use sisyphus_server::api;
 use sisyphus_server::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
 use sisyphus_server::config::S3Config;
+use sisyphus_store::agents::sqlite::NewAgent;
+use sisyphus_store::execution::builds::BuildRepo;
+use sisyphus_store::execution::builds::BuildRow;
+use sisyphus_store::execution::builds::StartBuild;
+use sisyphus_store::execution::builds::TriggerSource;
+use sisyphus_store::execution::jobs::JobRepo;
+use sisyphus_store::execution::jobs::NewJob;
+use sisyphus_store::object_store::MultipartObjectStore;
+use sisyphus_store::object_store::ObjectError;
+use sisyphus_store::object_store::ObjectInfo;
+use sisyphus_store::object_store::ObjectStore;
+use sisyphus_store::object_store::PresignedObjectStore;
+use sisyphus_store::object_store::S3Client;
+use sisyphus_store::projects::repository::NewProject;
+use sisyphus_store::projects::repository::ProjectRepo;
+use sisyphus_store::projects::repository::ScmType;
 use std::io::Write;
 use tower::ServiceExt;
 
@@ -415,7 +415,7 @@ async fn harness_with_setup_mode(
         )
         .unwrap();
         let initial_state = api::AppState::from_persistence(
-            sisyphus_persistence::SqlitePersistence::from_database(
+            sisyphus_store::SqliteStore::from_database(
                 sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
             ),
             dir.path().to_path_buf(),
@@ -460,7 +460,7 @@ async fn harness_with_setup_mode(
     } else {
         None
     };
-    let client = sisyphus_persistence::SqlitePersistence::from_database(
+    let client = sisyphus_store::SqliteStore::from_database(
         sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
     )
     .prepare_s3(
@@ -473,7 +473,7 @@ async fn harness_with_setup_mode(
     .expect("S3 启动校验")
     .expect("已配置");
     let mut state = api::AppState::from_persistence(
-        sisyphus_persistence::SqlitePersistence::from_database(
+        sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
         ),
         dir.path().to_path_buf(),
@@ -591,7 +591,7 @@ async fn harness_with_setup_mode(
             pipeline_name: "release".into(),
             trigger: TriggerSource::Manual,
             trigger_detail: "{}".into(),
-            data_backend: backend.unwrap_or(sisyphus_persistence::execution::BuildDataBackend::S3),
+            data_backend: backend.unwrap_or(sisyphus_store::execution::BuildDataBackend::S3),
             snapshot,
         })
         .await
@@ -807,7 +807,7 @@ async fn local_log_grant_preserves_last_information_when_body_never_arrives() {
     JobRepo::new(h.app.pool.clone())
         .transition(
             h.job_a,
-            sisyphus_persistence::execution::jobs::JobStatus::Succeeded,
+            sisyphus_store::execution::jobs::JobStatus::Succeeded,
             Some(0),
             None,
             1700000000000,
@@ -842,7 +842,7 @@ async fn administrator_marks_pending_logs_lost_with_audit_and_no_execution_chang
     JobRepo::new(h.app.pool.clone())
         .transition(
             h.job_a,
-            sisyphus_persistence::execution::jobs::JobStatus::Succeeded,
+            sisyphus_store::execution::jobs::JobStatus::Succeeded,
             Some(0),
             None,
             1700000000000,
@@ -884,7 +884,7 @@ async fn administrator_marks_pending_logs_lost_with_audit_and_no_execution_chang
             .unwrap()
             .unwrap()
             .status,
-        sisyphus_persistence::execution::jobs::JobStatus::Succeeded
+        sisyphus_store::execution::jobs::JobStatus::Succeeded
     );
     let response = common::req_with_cookie(
         &h.app,
@@ -928,7 +928,7 @@ async fn log_retention_starts_at_execution_end_and_retries_do_not_extend_it() {
     let body = serde_json::json!({"index":index}).to_string();
     assert_eq!(agent_post_json(&h, &path, &body).await.status(), 200);
     assert_eq!(agent_post_json(&h, &path, &body).await.status(), 200);
-    sisyphus_persistence::maintenance::cleanup::sweep_with_log_retention(
+    sisyphus_store::maintenance::cleanup::sweep_with_log_retention(
         &h.app.pool,
         &h._dir.path().join("artifacts"),
         now,
@@ -975,7 +975,7 @@ async fn artifact_cleanup_cannot_remove_a_log_with_a_longer_independent_retentio
     .execute(&h.app.pool)
     .await
     .unwrap();
-    sisyphus_persistence::maintenance::cleanup::sweep_with_log_retention(
+    sisyphus_store::maintenance::cleanup::sweep_with_log_retention(
         &h.app.pool,
         &h._dir.path().join("artifacts"),
         now,
@@ -996,7 +996,7 @@ async fn artifact_cleanup_cannot_remove_a_log_with_a_longer_independent_retentio
         .execute(&h.app.pool)
         .await
         .unwrap();
-    sisyphus_persistence::maintenance::delete_build_data_with_s3(
+    sisyphus_store::maintenance::delete_build_data_with_s3(
         &h.app.pool,
         &h._dir.path().join("artifacts"),
         h.build.id,
@@ -1455,7 +1455,7 @@ async fn interrupted_log_publish_candidate_is_reclaimed_after_switch_to_local() 
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64;
-    sisyphus_persistence::maintenance::cleanup::sweep_with_s3(
+    sisyphus_store::maintenance::cleanup::sweep_with_s3(
         &h.app.pool,
         &h._dir.path().join("artifacts"),
         now + 31 * 24 * 60 * 60 * 1000,
@@ -1524,7 +1524,7 @@ async fn late_log_copy_after_retention_is_reclaimed_on_next_sweep() {
         .unwrap()
         .as_millis() as i64;
     let future = now + 31 * 24 * 60 * 60 * 1000;
-    sisyphus_persistence::maintenance::cleanup::sweep_with_s3(
+    sisyphus_store::maintenance::cleanup::sweep_with_s3(
         &h.app.pool,
         &h._dir.path().join("artifacts"),
         future,
@@ -1548,7 +1548,7 @@ async fn late_log_copy_after_retention_is_reclaimed_on_next_sweep() {
         .unwrap()
         .insert(key.clone(), b"late copy".to_vec());
     assert!(h.mock.objects.lock().unwrap().contains_key(&key));
-    sisyphus_persistence::maintenance::cleanup::sweep_with_s3(
+    sisyphus_store::maintenance::cleanup::sweep_with_s3(
         &h.app.pool,
         &h._dir.path().join("artifacts"),
         future,
@@ -2049,7 +2049,7 @@ async fn queued_build_deletion_reports_failure_and_retries_idempotently() {
         builds
             .transition(
                 h.build.id,
-                sisyphus_persistence::execution::builds::BuildStatus::Running,
+                sisyphus_store::execution::builds::BuildStatus::Running,
                 2
             )
             .await
@@ -2059,7 +2059,7 @@ async fn queued_build_deletion_reports_failure_and_retries_idempotently() {
         builds
             .transition(
                 h.build.id,
-                sisyphus_persistence::execution::builds::BuildStatus::Succeeded,
+                sisyphus_store::execution::builds::BuildStatus::Succeeded,
                 3
             )
             .await
@@ -2158,7 +2158,7 @@ async fn build_deletion_aborts_pending_multipart_uploads() {
         builds
             .transition(
                 h.build.id,
-                sisyphus_persistence::execution::builds::BuildStatus::Running,
+                sisyphus_store::execution::builds::BuildStatus::Running,
                 2
             )
             .await
@@ -2168,7 +2168,7 @@ async fn build_deletion_aborts_pending_multipart_uploads() {
         builds
             .transition(
                 h.build.id,
-                sisyphus_persistence::execution::builds::BuildStatus::Failed,
+                sisyphus_store::execution::builds::BuildStatus::Failed,
                 3
             )
             .await
@@ -2242,7 +2242,7 @@ async fn build_deletion_removes_pending_single_upload_object() {
         builds
             .transition(
                 h.build.id,
-                sisyphus_persistence::execution::builds::BuildStatus::Running,
+                sisyphus_store::execution::builds::BuildStatus::Running,
                 2
             )
             .await
@@ -2252,7 +2252,7 @@ async fn build_deletion_removes_pending_single_upload_object() {
         builds
             .transition(
                 h.build.id,
-                sisyphus_persistence::execution::builds::BuildStatus::Failed,
+                sisyphus_store::execution::builds::BuildStatus::Failed,
                 3
             )
             .await
@@ -2310,7 +2310,7 @@ async fn deletion_target_lookup_error_is_recorded_as_failed() {
         .expect("删除状态");
     assert_eq!(
         jobs[0].state,
-        sisyphus_persistence::artifacts::deletions::DeletionState::Failed
+        sisyphus_store::artifacts::deletions::DeletionState::Failed
     );
     assert!(jobs[0].last_error.as_deref().is_some_and(|e| !e.is_empty()));
 }
@@ -2366,7 +2366,7 @@ async fn deletion_completion_error_is_recorded_as_failed() {
         .expect("删除状态");
     assert_eq!(
         jobs[0].state,
-        sisyphus_persistence::artifacts::deletions::DeletionState::Failed
+        sisyphus_store::artifacts::deletions::DeletionState::Failed
     );
     assert!(
         jobs[0]
@@ -2435,7 +2435,7 @@ async fn artifact_set_delete_is_whole_set_only_and_rejects_live_build() {
         builds
             .transition(
                 h.build.id,
-                sisyphus_persistence::execution::builds::BuildStatus::Running,
+                sisyphus_store::execution::builds::BuildStatus::Running,
                 2
             )
             .await
@@ -2445,7 +2445,7 @@ async fn artifact_set_delete_is_whole_set_only_and_rejects_live_build() {
         builds
             .transition(
                 h.build.id,
-                sisyphus_persistence::execution::builds::BuildStatus::Succeeded,
+                sisyphus_store::execution::builds::BuildStatus::Succeeded,
                 3
             )
             .await
@@ -2545,7 +2545,7 @@ async fn project_delete_freezes_access_and_cleans_all_owned_data() {
         builds
             .transition(
                 h.build.id,
-                sisyphus_persistence::execution::builds::BuildStatus::Running,
+                sisyphus_store::execution::builds::BuildStatus::Running,
                 2
             )
             .await
@@ -2555,7 +2555,7 @@ async fn project_delete_freezes_access_and_cleans_all_owned_data() {
         builds
             .transition(
                 h.build.id,
-                sisyphus_persistence::execution::builds::BuildStatus::Succeeded,
+                sisyphus_store::execution::builds::BuildStatus::Succeeded,
                 3
             )
             .await
@@ -2701,7 +2701,7 @@ async fn project_delete_without_s3_completes_local_cleanup() {
         builds
             .transition(
                 h.build.id,
-                sisyphus_persistence::execution::builds::BuildStatus::Running,
+                sisyphus_store::execution::builds::BuildStatus::Running,
                 2
             )
             .await
@@ -2711,7 +2711,7 @@ async fn project_delete_without_s3_completes_local_cleanup() {
         builds
             .transition(
                 h.build.id,
-                sisyphus_persistence::execution::builds::BuildStatus::Succeeded,
+                sisyphus_store::execution::builds::BuildStatus::Succeeded,
                 3
             )
             .await
@@ -2738,7 +2738,7 @@ async fn project_delete_without_s3_completes_local_cleanup() {
         .expect("删除状态");
     assert_eq!(
         state[0].state,
-        sisyphus_persistence::artifacts::deletions::DeletionState::Completed
+        sisyphus_store::artifacts::deletions::DeletionState::Completed
     );
 }
 
@@ -3326,7 +3326,7 @@ async fn s3_artifact_survives_local_retention_sweep() {
     .expect("retention");
     assert_eq!(until, i64::MAX, "S3 默认永久保留");
 
-    let report = sisyphus_persistence::maintenance::sweep(
+    let report = sisyphus_store::maintenance::sweep(
         &h.app.pool,
         &h._dir.path().join("artifacts"),
         crate_now_far_future(),

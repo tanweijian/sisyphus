@@ -11,7 +11,7 @@
 
 技术栈：Rust（axum：REST + SSE；tonic：gRPC 通道；sqlx + SQLite / PostgreSQL；rust-embed 内嵌前端）+ Vue 3 + Naive UI；proto 为 Agent/Server 间唯一共享契约。
 
-存储 package 边界、业务组合根与测试门槛见 [存储架构](docs/architecture/storage-architecture.md)。
+`sisyphus-storage` 提供通用存储基础设施，`sisyphus-store` 提供业务仓储、迁移与一致性流程。各 package 的职责、业务组合根与测试门槛见 [存储架构](docs/architecture/storage-architecture.md)。
 
 ## Get Started
 

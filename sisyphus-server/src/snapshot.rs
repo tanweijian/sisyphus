@@ -1,12 +1,12 @@
-//! 概览快照的业务持久化实现由 sisyphus-persistence 提供。
-pub use sisyphus_persistence::snapshot::*;
+//! 概览快照的业务持久化实现由 sisyphus-store 提供。
+pub use sisyphus_store::snapshot::*;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sisyphus_persistence::projects::repository::NewProject;
-    use sisyphus_persistence::projects::repository::ProjectRepo;
-    use sisyphus_persistence::projects::repository::ScmType;
+    use sisyphus_store::projects::repository::NewProject;
+    use sisyphus_store::projects::repository::ProjectRepo;
+    use sisyphus_store::projects::repository::ScmType;
     use sqlx::SqlitePool;
 
     /// 临时库 + 项目行（store 缝测试形态）。
@@ -34,9 +34,9 @@ mod tests {
     }
 
     async fn snapshot(pool: &SqlitePool) -> Snapshot {
-        let agents = sisyphus_persistence::agents::sqlite::AgentRepo::new(pool.clone());
+        let agents = sisyphus_store::agents::sqlite::AgentRepo::new(pool.clone());
         let stats = agents.snapshot_stats().await.expect("Agent 统计");
-        sisyphus_persistence::SqlitePersistence::from_database(
+        sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
         )
         .snapshot(stats)
@@ -130,10 +130,10 @@ mod tests {
     #[tokio::test]
     async fn compute_detects_offline_and_draining_alerts() {
         let (_dir, pool) = fixture().await;
-        let agents = sisyphus_persistence::agents::sqlite::AgentRepo::new(pool.clone());
+        let agents = sisyphus_store::agents::sqlite::AgentRepo::new(pool.clone());
         // 启用但离线 → has_offline_agent。
         let offline = agents
-            .create(sisyphus_persistence::agents::sqlite::NewAgent {
+            .create(sisyphus_store::agents::sqlite::NewAgent {
                 name: "linux-offline".into(),
                 token_hash: "sisa-hash-offline".into(),
                 system_labels: "[]".into(),
@@ -164,7 +164,7 @@ mod tests {
         agents
             .set_pending_upgrade(
                 offline.id,
-                &sisyphus_persistence::agents::sqlite::PendingUpgrade {
+                &sisyphus_store::agents::sqlite::PendingUpgrade {
                     package_name: "sisyphus-agent-0.1.0-linux-x86_64.tar.gz".into(),
                     sha256: "abc".into(),
                     download_url: "/api/v1/agent/upgrade-packages/x".into(),

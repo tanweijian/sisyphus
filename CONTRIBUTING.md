@@ -10,7 +10,7 @@ sisyphus 是自托管 CI 平台（单二进制 Server + 全平台 Agent），完
 
 | 组件 | 版本 | 用途 |
 | --- | --- | --- |
-| Rust | 见 `Cargo.toml` 的 `rust-version`（当前 1.97+，edition 2024） | 全 workspace（proto/model/server/agent/codegen） |
+| Rust | 见 `Cargo.toml` 的 `rust-version`（当前 1.97+，edition 2024） | 全 workspace（proto/model/storage/store/server/agent/codegen） |
 | sqlx-cli | 任意稳定版 | 仅改编译期 `sqlx::query!` 查询时生成 `.sqlx/` 离线校验 |
 | Node + npm | 见 `sisyphus-web/package.json` 的 `engines.node`（Node 24+） | 仅改 `sisyphus-web/` 前端 |
 

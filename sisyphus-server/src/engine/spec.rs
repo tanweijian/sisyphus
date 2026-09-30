@@ -26,9 +26,9 @@ use sisyphus_model::variables::{Resolver, UndefinedPolicy};
 use sisyphus_model::when;
 
 use crate::security::MasterKey;
-use sisyphus_persistence::execution::BuildRow;
-use sisyphus_persistence::projects::repository::Project;
-use sisyphus_persistence::projects::repository::ScmType;
+use sisyphus_store::execution::BuildRow;
+use sisyphus_store::projects::repository::Project;
+use sisyphus_store::projects::repository::ScmType;
 
 use super::TriggerDetail;
 
@@ -430,7 +430,7 @@ mod tests {
     use sisyphus_model::pipeline::{
         Parameter, ParameterType, ParameterValue, Revision, Shell, Step,
     };
-    use sisyphus_persistence::projects::repository::ScmType;
+    use sisyphus_store::projects::repository::ScmType;
 
     fn project() -> Project {
         Project {
@@ -451,8 +451,8 @@ mod tests {
             project_id: 1,
             pipeline_name: "release".into(),
             number: 7,
-            status: sisyphus_persistence::execution::BuildStatus::Running,
-            trigger: sisyphus_persistence::execution::TriggerSource::Manual,
+            status: sisyphus_store::execution::BuildStatus::Running,
+            trigger: sisyphus_store::execution::TriggerSource::Manual,
             trigger_detail: "{}".into(),
             attempt: 1,
             snapshot: String::new(),

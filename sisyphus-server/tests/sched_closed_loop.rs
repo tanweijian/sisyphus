@@ -20,13 +20,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sisyphus_model::pipeline::{EnvVar, ExecutionEnv, Job, Pipeline, Shell, Stage, Step};
-use sisyphus_persistence::agents::sqlite::NewAgent;
-use sisyphus_persistence::execution::builds::BuildStatus;
-use sisyphus_persistence::execution::builds::TriggerSource;
-use sisyphus_persistence::execution::jobs::JobRepo;
-use sisyphus_persistence::projects::repository::NewProject;
-use sisyphus_persistence::projects::repository::ProjectRepo;
-use sisyphus_persistence::projects::repository::ScmType;
 use sisyphus_proto::agent::{
     ChannelMessage, Handshake, JobAck, JobStatus as ProtoJobStatus, Version,
     agent_channel_client::AgentChannelClient, channel_message::Kind,
@@ -34,6 +27,13 @@ use sisyphus_proto::agent::{
 use sisyphus_server::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
 use sisyphus_server::engine::{StartBuildInput, TriggerDetail};
 use sisyphus_server::{api, grpc, sched};
+use sisyphus_store::agents::sqlite::NewAgent;
+use sisyphus_store::execution::builds::BuildStatus;
+use sisyphus_store::execution::builds::TriggerSource;
+use sisyphus_store::execution::jobs::JobRepo;
+use sisyphus_store::projects::repository::NewProject;
+use sisyphus_store::projects::repository::ProjectRepo;
+use sisyphus_store::projects::repository::ScmType;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::metadata::MetadataValue;
@@ -68,7 +68,7 @@ async fn harness() -> Harness {
     )
     .expect("测试主密钥");
     let state = api::AppState::from_persistence(
-        sisyphus_persistence::SqlitePersistence::from_database(
+        sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
         ),
         dir.path().to_path_buf(),
@@ -330,7 +330,7 @@ async fn full_duplex_dispatch_and_terminal() {
 
     // 构建推进到 succeeded。
     let builds =
-        sisyphus_persistence::execution::builds::BuildRepo::new(h.state.persistence.pool().clone());
+        sisyphus_store::execution::builds::BuildRepo::new(h.state.persistence.pool().clone());
     wait_until(|| async {
         let row = builds.get(build.id).await.expect("查").expect("应存在");
         row.status == BuildStatus::Succeeded

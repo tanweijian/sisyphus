@@ -33,20 +33,20 @@ use std::collections::HashMap;
 use sisyphus_model::pipeline::{Job, Pipeline, Revision, Stage};
 pub use sisyphus_model::trigger::{ParameterOverride, TriggerDetail, trigger_by};
 use sisyphus_model::validate::BuildSnapshot;
-use sisyphus_persistence::SqlitePersistence;
+use sisyphus_store::SqliteStore;
 
 use crate::events::{Event, EventBus};
 use crate::security::MasterKey;
-use sisyphus_persistence::database::StoreError;
-use sisyphus_persistence::database::now_ms;
-use sisyphus_persistence::execution::{
+use sisyphus_store::database::StoreError;
+use sisyphus_store::database::now_ms;
+use sisyphus_store::execution::{
     BuildDataBackend, BuildRepo, BuildRow, BuildStatus, StartBuild, TriggerSource,
 };
-use sisyphus_persistence::execution::{JobRepo, JobRow, JobStatus, NewJob};
-use sisyphus_persistence::projects::pipelines::PipelineRepo;
-use sisyphus_persistence::projects::repository::Project;
-use sisyphus_persistence::projects::repository::ProjectRepo;
-use sisyphus_persistence::projects::secrets::SecretRepo;
+use sisyphus_store::execution::{JobRepo, JobRow, JobStatus, NewJob};
+use sisyphus_store::projects::pipelines::PipelineRepo;
+use sisyphus_store::projects::repository::Project;
+use sisyphus_store::projects::repository::ProjectRepo;
+use sisyphus_store::projects::secrets::SecretRepo;
 
 /// `start_build` 统一入口的输入。
 #[derive(Debug, Clone)]
@@ -61,7 +61,7 @@ pub struct StartBuildInput {
     pub detail: TriggerDetail,
 }
 
-/// 构建编排状态机（组合根装配：SqlitePersistence → repo → engine，API/sched/grpc 共享）。
+/// 构建编排状态机（组合根装配：SqliteStore → repo → engine，API/sched/grpc 共享）。
 #[derive(Debug, Clone)]
 pub struct Engine {
     build_data_backend: BuildDataBackend,
@@ -78,7 +78,7 @@ impl Engine {
     /// Assemble the execution state machine from the business persistence
     /// composition root shared with API and Scheduler.
     pub fn from_persistence(
-        persistence: &SqlitePersistence,
+        persistence: &SqliteStore,
         master_key: MasterKey,
         bus: EventBus,
     ) -> Self {
@@ -665,8 +665,8 @@ impl Engine {
         // 终态计数/时长指标不在事件面记（ADR-0019，票 B5-T7）：事件广播
         // 对已终态构建可能重复发布（如 fail-fast 同阶段双任务并发失败各自
         // 级联重发），会重复计数。改为在 store 层条件更新唯一命中时记
-        // （[`sisyphus_persistence::execution::BuildRepo::transition`] /
-        // [`sisyphus_persistence::execution::BuildRepo::fail_fast_cascade`]）。
+        // （[`sisyphus_store::execution::BuildRepo::transition`] /
+        // [`sisyphus_store::execution::BuildRepo::fail_fast_cascade`]）。
         self.bus.publish(Event::BuildStatus {
             build_id: build.id,
             project_name: project_name.to_string(),
@@ -744,8 +744,8 @@ mod tests {
     use sisyphus_model::pipeline::{
         EnvVar, ExecutionEnv, Parameter, ParameterType, ParameterValue, Shell, Step,
     };
-    use sisyphus_persistence::projects::repository::NewProject;
-    use sisyphus_persistence::projects::repository::ScmType;
+    use sisyphus_store::projects::repository::NewProject;
+    use sisyphus_store::projects::repository::ScmType;
     use sqlx::SqlitePool;
 
     /// 独立临时目录 + 已迁移库 + 项目 demo（engine 缝测试形态）。
@@ -770,7 +770,7 @@ mod tests {
             .await
             .expect("建项目");
         let engine = Engine::from_persistence(
-            &sisyphus_persistence::SqlitePersistence::from_database(
+            &sisyphus_store::SqliteStore::from_database(
                 sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
             ),
             MasterKey::generate(),
@@ -1329,7 +1329,7 @@ mod tests {
         let key_path = _dir.path().join("master.key");
         let key = crate::security::ensure_master_key(&key_path).expect("密钥");
         let engine_with_key = Engine::from_persistence(
-            &sisyphus_persistence::SqlitePersistence::from_database(
+            &sisyphus_store::SqliteStore::from_database(
                 sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
             ),
             key,

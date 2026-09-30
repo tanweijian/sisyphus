@@ -1,16 +1,16 @@
 //! Public Agent persistence behavior shared with Server callers.
 
-use sisyphus_persistence::{
-    PostgresPersistence, SqlitePersistence,
+use sisyphus_storage::postgres::Connection;
+use sisyphus_store::{
+    PostgresStore, SqliteStore,
     agents::{AgentVersion, NewAgent, UpgradePackageMeta},
 };
-use sisyphus_storage::postgres::Connection;
 
 #[tokio::test]
 async fn registration_code_is_redeemed_once_and_disabled_agent_cannot_reconnect() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     let dir = tempfile::tempdir_in(root).expect("data dir");
-    let persistence = SqlitePersistence::open(dir.path()).await.expect("open");
+    let persistence = SqliteStore::open(dir.path()).await.expect("open");
     let agents = persistence.agents();
     let agent = agents
         .create(NewAgent {
@@ -56,7 +56,7 @@ async fn registration_code_is_redeemed_once_and_disabled_agent_cannot_reconnect(
         agents.match_candidates(None, &[]).await.expect("eligible"),
         vec![agent.id]
     );
-    let command = sisyphus_persistence::agents::PendingUpgrade {
+    let command = sisyphus_store::agents::PendingUpgrade {
         package_name: "package".into(),
         sha256: "digest".into(),
         download_url: "/download".into(),
@@ -123,7 +123,7 @@ async fn registration_code_is_redeemed_once_and_disabled_agent_cannot_reconnect(
 async fn upgrade_package_metadata_replaces_same_name_and_can_be_deleted() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     let dir = tempfile::tempdir_in(root).expect("data dir");
-    let persistence = SqlitePersistence::open(dir.path()).await.expect("open");
+    let persistence = SqliteStore::open(dir.path()).await.expect("open");
     let packages = persistence.upgrade_packages();
     let mut meta = UpgradePackageMeta {
         package_name: "sisyphus-agent-0.1.0-linux-x86_64.tar.gz".into(),
@@ -132,8 +132,8 @@ async fn upgrade_package_metadata_replaces_same_name_and_can_be_deleted() {
             minor: 1,
             patch: 0,
         },
-        target_os: sisyphus_persistence::agents::TargetOs::Linux,
-        target_arch: sisyphus_persistence::agents::TargetArch::X86_64,
+        target_os: sisyphus_store::agents::TargetOs::Linux,
+        target_arch: sisyphus_store::agents::TargetArch::X86_64,
         size: 5,
         sha256: "first".into(),
         created_at: 1,
@@ -176,7 +176,7 @@ async fn postgres_registration_and_pending_upgrade_follow_same_contract() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     let dir = tempfile::tempdir_in(root).expect("data dir");
     let identity = dir.path().join("installation.id");
-    let persistence = PostgresPersistence::open(&connection, &identity, false)
+    let persistence = PostgresStore::open(&connection, &identity, false)
         .await
         .expect("open");
     let agents = persistence.agents();
@@ -205,7 +205,7 @@ async fn postgres_registration_and_pending_upgrade_follow_same_contract() {
             .await
             .expect("replay")
     );
-    let command = sisyphus_persistence::agents::PendingUpgrade {
+    let command = sisyphus_store::agents::PendingUpgrade {
         package_name: "package".into(),
         sha256: "digest".into(),
         download_url: "/download".into(),

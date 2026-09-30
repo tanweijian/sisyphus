@@ -22,8 +22,8 @@ use super::policy::RequireGlobalAdmin;
 use crate::application::identity::{
     Application as IdentityApplication, PutSmtpInput, SmtpConfigView,
 };
-use sisyphus_persistence::database::now_ms;
-use sisyphus_persistence::smtp_config::SmtpTls;
+use sisyphus_store::database::now_ms;
+use sisyphus_store::smtp_config::SmtpTls;
 
 // ---------------------------------------------------------------------------
 // DTO

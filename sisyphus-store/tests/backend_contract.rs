@@ -9,9 +9,9 @@ use sisyphus_model::{
     pipeline::{Job, Pipeline, Revision, Shell, Stage, Step},
     validate::BuildSnapshot,
 };
-use sisyphus_persistence::{PostgresPersistence, SqlitePersistence};
+use sisyphus_store::{PostgresStore, SqliteStore};
 
-use sisyphus_persistence::{
+use sisyphus_store::{
     execution::builds::{BuildDataBackend, BuildStatus, StartBuild, TriggerSource},
     postgres::Connection,
     projects::repository::{NewProject, ScmType},
@@ -80,17 +80,17 @@ fn start_input(project_id: i64, snapshot: BuildSnapshot) -> StartBuild {
         pipeline_name: "build".into(),
         trigger: TriggerSource::Manual,
         trigger_detail: "{}".into(),
-        data_backend: sisyphus_persistence::execution::BuildDataBackend::Local,
+        data_backend: sisyphus_store::execution::BuildDataBackend::Local,
         snapshot,
     }
 }
 
 struct SqliteBackend {
-    stores: SqlitePersistence,
+    stores: SqliteStore,
 }
 
 impl BusinessBackend for SqliteBackend {
-    type Error = sisyphus_persistence::database::StoreError;
+    type Error = sisyphus_store::database::StoreError;
 
     async fn create_project_and_pipeline(&self, pipeline: &Pipeline) -> Result<i64, Self::Error> {
         let project = self.stores.projects().create(project_input()).await?;
@@ -152,7 +152,7 @@ impl BusinessBackend for SqliteBackend {
 }
 
 struct PostgresBackend {
-    store: PostgresPersistence,
+    store: PostgresStore,
 }
 
 impl BusinessBackend for PostgresBackend {
@@ -227,7 +227,7 @@ impl BusinessBackend for PostgresBackend {
 }
 
 fn pg_store_error(
-    error: sisyphus_persistence::database::StoreError,
+    error: sisyphus_store::database::StoreError,
 ) -> sisyphus_storage::postgres::PgError {
     sisyphus_storage::postgres::PgError::Query(error.to_string())
 }
@@ -308,11 +308,9 @@ async fn run_business_contract<B: BusinessBackend>(backend: &B) -> i64 {
 #[tokio::test]
 async fn sqlite_backend_business_contract() {
     let dir = test_data_dir();
-    let stores = SqlitePersistence::open(dir.path()).await.expect("sqlite");
+    let stores = SqliteStore::open(dir.path()).await.expect("sqlite");
     let project_id = run_business_contract(&SqliteBackend { stores }).await;
-    let reopened = SqlitePersistence::open(dir.path())
-        .await
-        .expect("reopen sqlite");
+    let reopened = SqliteStore::open(dir.path()).await.expect("reopen sqlite");
     assert_eq!(
         reopened
             .builds()
@@ -328,11 +326,9 @@ async fn sqlite_backend_business_contract() {
 #[tokio::test]
 async fn sqlite_upgrade_pins_legacy_builds_from_existing_metadata() {
     let dir = test_data_dir();
-    let stores = SqlitePersistence::open(dir.path()).await.expect("sqlite");
+    let stores = SqliteStore::open(dir.path()).await.expect("sqlite");
     let project_id = run_business_contract(&SqliteBackend { stores }).await;
-    let reopened = SqlitePersistence::open(dir.path())
-        .await
-        .expect("reopen sqlite");
+    let reopened = SqliteStore::open(dir.path()).await.expect("reopen sqlite");
     let local_id = reopened
         .builds()
         .get_by_number(project_id, "build", 1)
@@ -413,11 +409,11 @@ async fn postgres_backend_business_contract() {
     let connection = postgres_test_connection();
     let identity = dir.path().join("installation.id");
     std::fs::write(&identity, "contract-installation").expect("local identity");
-    let store = PostgresPersistence::open(&connection, &identity, false)
+    let store = PostgresStore::open(&connection, &identity, false)
         .await
         .expect("postgres");
     let project_id = run_business_contract(&PostgresBackend { store }).await;
-    let reopened = PostgresPersistence::open(&connection, &identity, false)
+    let reopened = PostgresStore::open(&connection, &identity, false)
         .await
         .expect("reopen postgres");
     assert_eq!(

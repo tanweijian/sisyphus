@@ -1,12 +1,12 @@
 //! Upgrade packages are observed through the persistence object workflow.
 
 use futures::{StreamExt, stream};
-use sisyphus_persistence::{
-    SqlitePersistence,
+use sisyphus_store::{
+    SqliteStore,
     agents::AgentVersion,
     agents::upgrade_packages::{NewUpgradePackage, TargetArch, TargetOs},
 };
-use sisyphus_persistence::{
+use sisyphus_store::{
     database::StoreError,
     object_store::{LocalObjectStore, ObjectError, ObjectStore, ObjectStream},
 };
@@ -43,7 +43,7 @@ async fn read(mut stream: ObjectStream) -> Vec<u8> {
 async fn uploaded_package_is_listed_and_downloaded_with_measured_metadata() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     let dir = tempfile::tempdir_in(root).expect("data dir");
-    let persistence = SqlitePersistence::open(dir.path()).await.expect("open");
+    let persistence = SqliteStore::open(dir.path()).await.expect("open");
     let packages = persistence
         .upgrade_package_store(LocalObjectStore::new(dir.path().join("upgrade-packages")));
 
@@ -63,7 +63,7 @@ async fn uploaded_package_is_listed_and_downloaded_with_measured_metadata() {
 async fn interrupted_upload_keeps_existing_package_and_never_publishes_new_metadata() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     let dir = tempfile::tempdir_in(root).expect("data dir");
-    let persistence = SqlitePersistence::open(dir.path()).await.expect("open");
+    let persistence = SqliteStore::open(dir.path()).await.expect("open");
     let objects = LocalObjectStore::new(dir.path().join("upgrade-packages"));
     let packages = persistence.upgrade_package_store(objects.clone());
     let original = packages
@@ -90,7 +90,7 @@ async fn interrupted_upload_keeps_existing_package_and_never_publishes_new_metad
 }
 
 async fn replacement_and_deletion_contract(
-    packages: sisyphus_persistence::agents::upgrade_packages::UpgradePackageStore,
+    packages: sisyphus_store::agents::upgrade_packages::UpgradePackageStore,
     objects: LocalObjectStore,
 ) {
     packages
@@ -126,7 +126,7 @@ async fn replacement_and_deletion_contract(
 async fn replacement_and_deletion_remove_metadata_and_body() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     let dir = tempfile::tempdir_in(root).expect("data dir");
-    let persistence = SqlitePersistence::open(dir.path()).await.expect("open");
+    let persistence = SqliteStore::open(dir.path()).await.expect("open");
     let objects = LocalObjectStore::new(dir.path().join("upgrade-packages"));
     replacement_and_deletion_contract(persistence.upgrade_package_store(objects.clone()), objects)
         .await;
@@ -136,7 +136,7 @@ async fn replacement_and_deletion_remove_metadata_and_body() {
 async fn unsafe_package_names_never_publish_metadata_or_objects() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     let dir = tempfile::tempdir_in(root).expect("data dir");
-    let persistence = SqlitePersistence::open(dir.path()).await.expect("open");
+    let persistence = SqliteStore::open(dir.path()).await.expect("open");
     let objects = LocalObjectStore::new(dir.path().join("upgrade-packages"));
     let packages = persistence.upgrade_package_store(objects.clone());
     for name in ["", " ", ".", "..", "a/b", "a\\b", "na\0me"] {
@@ -170,7 +170,7 @@ async fn postgres_replacement_and_deletion_follow_same_object_contract() {
     };
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     let dir = tempfile::tempdir_in(root).expect("data dir");
-    let persistence = sisyphus_persistence::PostgresPersistence::open(
+    let persistence = sisyphus_store::PostgresStore::open(
         &connection,
         &dir.path().join("installation.id"),
         false,

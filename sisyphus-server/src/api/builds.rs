@@ -36,9 +36,9 @@ use super::AppState;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::{RequireAdmin, RequireRunner, RequireViewer};
 use crate::engine::{ParameterOverride, StartBuildInput, TriggerDetail};
-use sisyphus_persistence::database::now_ms;
-use sisyphus_persistence::execution::JobStatus;
-use sisyphus_persistence::execution::{BuildRow, BuildStatus, TriggerSource};
+use sisyphus_store::database::now_ms;
+use sisyphus_store::execution::JobStatus;
+use sisyphus_store::execution::{BuildRow, BuildStatus, TriggerSource};
 
 /// 列表单页条数上限（防拖全表；页大小由调用侧在 limit 内自选）。
 pub const BUILDS_PAGE_MAX: i64 = 100;
@@ -656,7 +656,7 @@ pub async fn detail(
     ),
     responses(
         (status = 204, description = "已删除该构建的日志与本地产物（其它后端和构建记录保留）"),
-        (status = 202, description = "本地数据已清理，S3 产物已进入异步删除", body = sisyphus_persistence::artifacts::deletions::DeletionJob),
+        (status = 202, description = "本地数据已清理，S3 产物已进入异步删除", body = sisyphus_store::artifacts::deletions::DeletionJob),
         (status = 401, description = "未认证", body = ErrorBody),
         (status = 403, description = "viewer/runner 档不足（删构建需项目 admin 档）", body = ErrorBody),
         (status = 404, description = "项目不存在/不可见，或构建号不存在", body = ErrorBody),
@@ -766,7 +766,7 @@ pub(crate) fn elapsed(row: &BuildRow, now: i64) -> Option<i64> {
 /// 阶段视图：按构建快照的阶段序，逐阶段挂其任务行（含 attempt 历史）。
 pub(crate) fn stage_views(
     build: &BuildRow,
-    jobs: &[sisyphus_persistence::execution::JobRow],
+    jobs: &[sisyphus_store::execution::JobRow],
 ) -> Vec<StageViewDto> {
     let snapshot: BuildSnapshot = match serde_json::from_str(&build.snapshot) {
         Ok(s) => s,
@@ -793,7 +793,7 @@ pub(crate) fn stage_views(
 }
 
 /// 快照损坏时的退化聚合：按 stage_index 分组、阶段名空。
-fn stages_by_index(jobs: &[sisyphus_persistence::execution::JobRow]) -> Vec<StageViewDto> {
+fn stages_by_index(jobs: &[sisyphus_store::execution::JobRow]) -> Vec<StageViewDto> {
     let mut indices: Vec<i32> = jobs.iter().map(|j| j.stage_index).collect();
     indices.sort_unstable();
     indices.dedup();
@@ -812,7 +812,7 @@ fn stages_by_index(jobs: &[sisyphus_persistence::execution::JobRow]) -> Vec<Stag
 }
 
 /// 任务行 → 任务视图。
-fn job_view(j: &sisyphus_persistence::execution::JobRow) -> JobViewDto {
+fn job_view(j: &sisyphus_store::execution::JobRow) -> JobViewDto {
     JobViewDto {
         id: j.id,
         name: j.name.clone(),

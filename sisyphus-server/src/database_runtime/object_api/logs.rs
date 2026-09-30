@@ -13,7 +13,7 @@ use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::json;
 use sisyphus_model::role::Permission;
-use sisyphus_persistence::logs::{self, LogStore, postgres::log_archives::ArchiveIndex};
+use sisyphus_store::logs::{self, LogStore, postgres::log_archives::ArchiveIndex};
 use tokio::io::AsyncWriteExt;
 
 use super::{
@@ -51,8 +51,8 @@ async fn own_archive(
     attempt: i32,
 ) -> Result<
     (
-        sisyphus_persistence::PostgresPersistence,
-        sisyphus_persistence::execution::jobs::JobRow,
+        sisyphus_store::PostgresStore,
+        sisyphus_store::execution::jobs::JobRow,
     ),
     ApiError,
 > {
@@ -245,8 +245,8 @@ async fn user_job(
     attempt: i32,
 ) -> Result<
     (
-        sisyphus_persistence::PostgresPersistence,
-        sisyphus_persistence::execution::jobs::JobRow,
+        sisyphus_store::PostgresStore,
+        sisyphus_store::execution::jobs::JobRow,
     ),
     ApiError,
 > {
@@ -343,7 +343,7 @@ impl Drop for LogSubscription {
 }
 
 struct Tail {
-    store: sisyphus_persistence::PostgresPersistence,
+    store: sisyphus_store::PostgresStore,
     data_dir: std::path::PathBuf,
     s3: Option<std::sync::Arc<sisyphus_storage::object_store::S3Client>>,
     loc: logs::LogLocation,

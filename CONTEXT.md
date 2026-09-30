@@ -18,7 +18,7 @@ _避免_: 持久化实现集合、业务仓储集合、领域存储。
 
 _避免_: 把业务仓储直接称为存储基础设施。
 
-本项目该层的 package 名称确定为 `sisyphus-persistence`。
+本项目该层的 package 名称为 `sisyphus-store`；`store` 表示业务仓储及持久化流程，`storage` 表示通用存储基础设施。
 
 ### 跨后端一致性状态机（Cross-backend Consistency State Machine）
 

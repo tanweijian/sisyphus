@@ -13,10 +13,10 @@ use axum::response::Response;
 mod common;
 
 use common::{TestApp, body_json, body_text, cookie_of, drive_build, req_with_cookie};
-use sisyphus_persistence::execution::builds::BuildRepo;
-use sisyphus_persistence::execution::builds::BuildStatus;
-use sisyphus_persistence::execution::jobs::JobRepo;
 use sisyphus_server::engine::TriggerDetail;
+use sisyphus_store::execution::builds::BuildRepo;
+use sisyphus_store::execution::builds::BuildStatus;
+use sisyphus_store::execution::jobs::JobRepo;
 
 /// 测试用户共用密码（与 authorization.rs 同形）。
 const USER_PASSWORD: &str = "user-password-1";

@@ -7,11 +7,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use sisyphus_persistence::artifacts::deletions::DeletionRepo;
-use sisyphus_persistence::artifacts::deletions::DeletionScope;
-use sisyphus_persistence::database::StoreError;
-use sisyphus_persistence::database::now_ms;
-use sisyphus_persistence::object_store::S3Client;
+use sisyphus_store::artifacts::deletions::DeletionRepo;
+use sisyphus_store::artifacts::deletions::DeletionScope;
+use sisyphus_store::database::StoreError;
+use sisyphus_store::database::now_ms;
+use sisyphus_store::object_store::S3Client;
 
 use crate::server::BuildDataCleanup;
 
@@ -99,16 +99,16 @@ pub async fn run_once(state: impl Into<DeletionWorker>) -> Result<bool, StoreErr
                     .map_err(|error| error.to_string())?;
             }
             for artifact in pending {
-                let blob = sisyphus_persistence::object_store::artifact_blob_name(
+                let blob = sisyphus_store::object_store::artifact_blob_name(
                     artifact.build_id,
                     artifact.job_id,
                     artifact.attempt,
                     &artifact.name,
                 );
-                let key = sisyphus_persistence::object_store::object_key(
+                let key = sisyphus_store::object_store::object_key(
                     s3.prefix(),
-                    sisyphus_persistence::object_store::ObjectClass::Artifacts,
-                    sisyphus_persistence::object_store::ObjectPhase::Temporary,
+                    sisyphus_store::object_store::ObjectClass::Artifacts,
+                    sisyphus_store::object_store::ObjectPhase::Temporary,
                     &blob,
                 );
                 s3.delete_object(&key)

@@ -5,8 +5,9 @@
 
 use std::{path::PathBuf, sync::Arc, sync::OnceLock};
 
-use sisyphus_persistence::{
-    PostgresPersistence, SqlitePersistence,
+use sisyphus_storage::object_store::s3::S3Client;
+use sisyphus_store::{
+    PostgresStore, SqliteStore,
     database::StoreError,
     security::{
         audit::{AuditEntry, AuditEvent, AuditQuery},
@@ -14,7 +15,6 @@ use sisyphus_persistence::{
     },
     smtp_config::{SmtpConfigRow, SmtpTls},
 };
-use sisyphus_storage::object_store::s3::S3Client;
 
 use crate::{
     auth::{
@@ -169,8 +169,8 @@ pub(crate) struct S3TestReport {
 
 #[derive(Clone)]
 enum Backend {
-    Sqlite(SqlitePersistence),
-    Postgres(Arc<tokio::sync::RwLock<Option<PostgresPersistence>>>),
+    Sqlite(SqliteStore),
+    Postgres(Arc<tokio::sync::RwLock<Option<PostgresStore>>>),
 }
 
 #[derive(Clone)]
@@ -207,7 +207,7 @@ impl std::fmt::Debug for Application {
 
 impl Application {
     pub(crate) fn sqlite(
-        persistence: SqlitePersistence,
+        persistence: SqliteStore,
         master_key: MasterKey,
         registration_enabled: bool,
         s3: Option<Arc<S3Client>>,
@@ -222,7 +222,7 @@ impl Application {
     }
 
     pub(crate) fn postgres(
-        persistence: Arc<tokio::sync::RwLock<Option<PostgresPersistence>>>,
+        persistence: Arc<tokio::sync::RwLock<Option<PostgresStore>>>,
         master_key_path: PathBuf,
         registration_enabled: bool,
         s3: Option<Arc<S3Client>>,
@@ -241,7 +241,7 @@ impl Application {
         self
     }
 
-    async fn postgres_store(&self) -> Result<PostgresPersistence, Error> {
+    async fn postgres_store(&self) -> Result<PostgresStore, Error> {
         let Backend::Postgres(store) = &self.backend else {
             unreachable!("postgres adapter requested for sqlite application")
         };
@@ -1003,9 +1003,7 @@ mod tests {
     async fn application_contract_creates_authenticates_and_audits_a_user() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
         let dir = tempfile::tempdir_in(root).expect("data dir");
-        let persistence = SqlitePersistence::open(dir.path())
-            .await
-            .expect("migration");
+        let persistence = SqliteStore::open(dir.path()).await.expect("migration");
         persistence
             .users()
             .create_first_admin("setup-admin", &hash_password("setup-password").await)

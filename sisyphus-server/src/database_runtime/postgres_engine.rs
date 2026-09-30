@@ -1,15 +1,15 @@
 //! PostgreSQL build progression. A single scheduler loop calls `drive` and
 //! observes Agent status changes; persisted rows are the recovery source.
 
-use sisyphus_persistence::postgres::ExecutionStore;
+use sisyphus_store::postgres::ExecutionStore;
 use std::collections::HashMap;
 
 use sisyphus_model::{
     pipeline::{Job, Pipeline, Revision, Stage},
     validate::BuildSnapshot,
 };
-use sisyphus_persistence::{
-    PostgresPersistence,
+use sisyphus_store::{
+    PostgresStore,
     database::{StoreError, now_ms},
     execution::{
         builds::{BuildDataBackend, BuildRow, BuildStatus, StartBuild, TriggerSource},
@@ -27,7 +27,7 @@ use crate::security::load_master_key;
 
 #[derive(Clone)]
 pub(super) struct PgEngine {
-    store: PostgresPersistence,
+    store: PostgresStore,
     master_key_path: std::path::PathBuf,
     build_data_backend: BuildDataBackend,
 }
@@ -44,7 +44,7 @@ struct DriveContext<'a> {
 
 impl PgEngine {
     pub(super) fn new(
-        store: PostgresPersistence,
+        store: PostgresStore,
         master_key_path: std::path::PathBuf,
         build_data_backend: BuildDataBackend,
     ) -> Self {
@@ -55,7 +55,7 @@ impl PgEngine {
         }
     }
 
-    fn execution(&self) -> sisyphus_persistence::postgres::ExecutionStore {
+    fn execution(&self) -> sisyphus_store::postgres::ExecutionStore {
         self.store.execution()
     }
 

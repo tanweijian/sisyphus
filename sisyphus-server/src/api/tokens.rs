@@ -16,7 +16,7 @@ use utoipa::ToSchema;
 use super::auth::AuthContext;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use crate::application::pat::{Application, CreateInput, Error as PatError, Listed};
-use sisyphus_persistence::database::now_ms;
+use sisyphus_store::database::now_ms;
 
 /// 创建 PAT 请求体。
 #[derive(Debug, Deserialize, ToSchema)]

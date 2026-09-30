@@ -38,14 +38,14 @@ jobs:
       - name: Storage infrastructure contracts
         run: cargo test -p sisyphus-storage
 
-      - name: Persistence business contracts (SQLite)
-        run: cargo test -p sisyphus-persistence
+      - name: Business store contracts (SQLite)
+        run: cargo test -p sisyphus-store
 
       - name: Server API and Engine integration tests
         run: cargo test -p sisyphus-server
 
       - name: Remaining workspace tests
-        run: cargo test --workspace --exclude sisyphus-storage --exclude sisyphus-persistence --exclude sisyphus-server
+        run: cargo test --workspace --exclude sisyphus-storage --exclude sisyphus-store --exclude sisyphus-server
 
       - name: Clippy
         run: cargo clippy --workspace -- -D warnings
@@ -105,7 +105,7 @@ jobs:
             -c "CREATE ROLE sisyphus_app LOGIN PASSWORD 'test-app' NOSUPERUSER;"
           psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
             -c "CREATE ROLE sisyphus_readonly LOGIN PASSWORD 'test-readonly' NOSUPERUSER;"
-          for suffix in infra contract persistence management agents setup exec retry upgrade lock artifact packages rest_contract; do
+          for suffix in infra contract store management agents setup exec retry upgrade lock artifact packages rest_contract; do
             psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
               -c "CREATE DATABASE sisyphus_${suffix}_${PG_VERSION} OWNER sisyphus_app;"
           done
@@ -123,8 +123,8 @@ jobs:
           SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
           SISYPHUS_TEST_POSTGRES_TLS: disable
         run: |
-          cargo test -p sisyphus-persistence --test backend_contract postgres_backend_business_contract -- --ignored
-          cargo test -p sisyphus-persistence --test identity_contract postgres_historical_identity_rows_survive_reopen_and_disable -- --ignored
+          cargo test -p sisyphus-store --test backend_contract postgres_backend_business_contract -- --ignored
+          cargo test -p sisyphus-store --test identity_contract postgres_historical_identity_rows_survive_reopen_and_disable -- --ignored
 
       - name: Database infrastructure contract (PostgreSQL)
         env:
@@ -140,11 +140,11 @@ jobs:
         env:
           SISYPHUS_TEST_POSTGRES_HOST: 127.0.0.1
           SISYPHUS_TEST_POSTGRES_PORT: 5432
-          SISYPHUS_TEST_POSTGRES_DATABASE: sisyphus_persistence_${{ matrix.postgres }}
+          SISYPHUS_TEST_POSTGRES_DATABASE: sisyphus_store_${{ matrix.postgres }}
           SISYPHUS_TEST_POSTGRES_USERNAME: sisyphus_app
           SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
           SISYPHUS_TEST_POSTGRES_TLS: disable
-        run: cargo test -p sisyphus-persistence --lib postgres_setup_claim_survives_reopen -- --ignored
+        run: cargo test -p sisyphus-store --lib postgres_setup_claim_survives_reopen -- --ignored
 
       - name: Project management persistence contract (PostgreSQL)
         env:
@@ -154,7 +154,7 @@ jobs:
           SISYPHUS_TEST_POSTGRES_USERNAME: sisyphus_app
           SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
           SISYPHUS_TEST_POSTGRES_TLS: disable
-        run: cargo test -p sisyphus-persistence --lib postgres_project_management_contract -- --ignored
+        run: cargo test -p sisyphus-store --lib postgres_project_management_contract -- --ignored
 
       - name: Agent persistence contract (PostgreSQL)
         env:
@@ -164,7 +164,7 @@ jobs:
           SISYPHUS_TEST_POSTGRES_USERNAME: sisyphus_app
           SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
           SISYPHUS_TEST_POSTGRES_TLS: disable
-        run: cargo test -p sisyphus-persistence --test agent_contract postgres_registration_and_pending_upgrade_follow_same_contract -- --ignored
+        run: cargo test -p sisyphus-store --test agent_contract postgres_registration_and_pending_upgrade_follow_same_contract -- --ignored
 
       - name: Prior PostgreSQL schema upgrade
         env:
@@ -174,7 +174,7 @@ jobs:
           SISYPHUS_TEST_POSTGRES_USERNAME: sisyphus_app
           SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
           SISYPHUS_TEST_POSTGRES_TLS: disable
-        run: cargo test -p sisyphus-persistence --test identity_contract postgres_prior_schema_upgrades_without_losing_users -- --ignored
+        run: cargo test -p sisyphus-store --test identity_contract postgres_prior_schema_upgrades_without_losing_users -- --ignored
 
       - name: Setup and identity contract (PostgreSQL)
         env:
@@ -224,7 +224,7 @@ jobs:
           SISYPHUS_TEST_POSTGRES_USERNAME: sisyphus_app
           SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
           SISYPHUS_TEST_POSTGRES_TLS: disable
-        run: cargo test -p sisyphus-persistence --test artifact_contract postgres_prior_artifact_schema_and_keys_survive_publication -- --ignored
+        run: cargo test -p sisyphus-store --test artifact_contract postgres_prior_artifact_schema_and_keys_survive_publication -- --ignored
 
       - name: Upgrade package object contract (PostgreSQL)
         env:
@@ -234,7 +234,7 @@ jobs:
           SISYPHUS_TEST_POSTGRES_USERNAME: sisyphus_app
           SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
           SISYPHUS_TEST_POSTGRES_TLS: disable
-        run: cargo test -p sisyphus-persistence --test upgrade_objects postgres_replacement_and_deletion_follow_same_object_contract -- --ignored
+        run: cargo test -p sisyphus-store --test upgrade_objects postgres_replacement_and_deletion_follow_same_object_contract -- --ignored
 
       - name: Two Server processes and PostgreSQL instance lock
         env:

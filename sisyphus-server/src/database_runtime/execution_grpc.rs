@@ -2,18 +2,6 @@
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use sisyphus_persistence::{
-    agents::postgres::AgentRepo,
-    logs::{
-        self, LogStore,
-        postgres::{ChunkRepository, log_archives::LocalLogArchiveStore},
-    },
-    postgres::ExecutionStore,
-};
-use sisyphus_persistence::{
-    database::now_ms,
-    execution::jobs::{DependencyState, JobStatus},
-};
 use sisyphus_proto::{
     agent::{
         CancelBuild, ChannelMessage, Handshake, LogSubscribe, LogUnsubscribe,
@@ -21,6 +9,18 @@ use sisyphus_proto::{
         channel_message::Kind,
     },
     version,
+};
+use sisyphus_store::{
+    agents::postgres::AgentRepo,
+    logs::{
+        self, LogStore,
+        postgres::{ChunkRepository, log_archives::LocalLogArchiveStore},
+    },
+    postgres::ExecutionStore,
+};
+use sisyphus_store::{
+    database::now_ms,
+    execution::jobs::{DependencyState, JobStatus},
 };
 use tokio::sync::{RwLock, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
@@ -311,7 +311,7 @@ impl AgentChannel for PgAgentChannel {
     }
 }
 
-fn cancel_message(job: &sisyphus_persistence::execution::jobs::JobRow) -> ChannelMessage {
+fn cancel_message(job: &sisyphus_store::execution::jobs::JobRow) -> ChannelMessage {
     ChannelMessage {
         kind: Some(Kind::Cancel(CancelBuild {
             build_id: job.build_id.to_string(),
@@ -542,7 +542,7 @@ pub(super) async fn scheduler_pass(
     engine: &PgEngine,
     sessions: &PgSessions,
     orphan_grace_ms: i64,
-) -> Result<(), sisyphus_persistence::database::StoreError> {
+) -> Result<(), sisyphus_store::database::StoreError> {
     let at = now_ms();
     for agent in agents.online_agents().await? {
         if at - agent.last_seen_at.unwrap_or(0) >= HEARTBEAT_TIMEOUT_MS {
@@ -574,7 +574,7 @@ pub(super) async fn scheduler_pass(
             }
         }
         let required: Vec<String> = serde_json::from_str(&job.labels)
-            .map_err(sisyphus_persistence::database::StoreError::DefinitionJson)?;
+            .map_err(sisyphus_store::database::StoreError::DefinitionJson)?;
         let candidates = agents.match_agents(job.agent_id, &required).await?;
         if candidates.is_empty() {
             execution
@@ -588,7 +588,7 @@ pub(super) async fn scheduler_pass(
             let fresh = execution.job(job.id).await?.expect("dispatched job exists");
             let spec: ResolvedJobSpec =
                 serde_json::from_str(fresh.spec_json.as_deref().expect("pending spec"))
-                    .map_err(sisyphus_persistence::database::StoreError::DefinitionJson)?;
+                    .map_err(sisyphus_store::database::StoreError::DefinitionJson)?;
             let message = ChannelMessage {
                 kind: Some(Kind::JobSpec(Box::new(job_spec_message(&fresh, &spec)))),
             };

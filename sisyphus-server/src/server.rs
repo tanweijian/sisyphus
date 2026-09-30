@@ -7,13 +7,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use sisyphus_persistence::SqlitePersistence;
-use sisyphus_persistence::artifacts::publication::{ArtifactPublication, PublicationError};
-use sisyphus_persistence::artifacts::repository::ArtifactMetadataRepo;
-use sisyphus_persistence::database::StoreError;
-use sisyphus_persistence::logs::agent_log_buffers::LogBufferReport;
-use sisyphus_persistence::maintenance::cleanup::CleanupReport;
-use sisyphus_persistence::object_store::{S3Client, S3Config, StorageError};
+use sisyphus_store::SqliteStore;
+use sisyphus_store::artifacts::publication::{ArtifactPublication, PublicationError};
+use sisyphus_store::artifacts::repository::ArtifactMetadataRepo;
+use sisyphus_store::database::StoreError;
+use sisyphus_store::logs::agent_log_buffers::LogBufferReport;
+use sisyphus_store::maintenance::cleanup::CleanupReport;
+use sisyphus_store::object_store::{S3Client, S3Config, StorageError};
 
 use crate::api::AppState;
 use crate::config::{Config, LogArchiveBackend};
@@ -30,7 +30,7 @@ use crate::trigger::TriggerEngine;
 /// gRPC 日志缓冲上报所需的单一应用能力。
 #[derive(Debug, Clone)]
 pub(crate) struct AgentLogBufferReports {
-    persistence: SqlitePersistence,
+    persistence: SqliteStore,
 }
 
 impl AgentLogBufferReports {
@@ -48,7 +48,7 @@ impl AgentLogBufferReports {
 /// 删除执行器裁剪本地构建数据所需的单一应用能力。
 #[derive(Debug, Clone)]
 pub(crate) struct BuildDataCleanup {
-    persistence: SqlitePersistence,
+    persistence: SqliteStore,
 }
 
 impl BuildDataCleanup {
@@ -87,7 +87,7 @@ impl MultipartCleanup {
 #[derive(Debug, Clone)]
 pub struct Server {
     http: AppState,
-    persistence: SqlitePersistence,
+    persistence: SqliteStore,
     engine: Engine,
     bus: EventBus,
     agent_sessions: Arc<SessionRegistry>,
@@ -97,7 +97,7 @@ pub struct Server {
 impl Server {
     /// 由类型化配置与业务持久化组合根装配完整 Server。
     pub async fn from_config(
-        persistence: SqlitePersistence,
+        persistence: SqliteStore,
         config: &Config,
         master_key: MasterKey,
     ) -> Result<Self, StoreError> {
@@ -118,7 +118,7 @@ impl Server {
     /// 低层装配入口；保留给集成测试和迁移期兼容入口使用。
     #[allow(clippy::too_many_arguments)]
     pub async fn from_persistence(
-        persistence: SqlitePersistence,
+        persistence: SqliteStore,
         data_dir: PathBuf,
         registration_enabled: bool,
         master_key: MasterKey,

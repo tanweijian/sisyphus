@@ -13,7 +13,7 @@ mod tests {
     async fn fixture() -> (tempfile::TempDir, SqlitePool) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
         let dir = tempfile::tempdir_in(root).expect("临时目录");
-        let pool = crate::SqlitePersistence::open(dir.path())
+        let pool = crate::SqliteStore::open(dir.path())
             .await
             .expect("open")
             .pool()

@@ -1,6 +1,6 @@
 //! 认证面进程内集成（票 B2b-T1 AC）：setup wizard、login/logout 会话、
 //! GET /auth/me、认证中间件全局面 401、滑动过期与重启不掉线（Router 缝；
-//! store 缝见 sisyphus_persistence::users / sisyphus_persistence::sessions 单测）。
+//! store 缝见 sisyphus_store::users / sisyphus_store::sessions 单测）。
 
 use axum::http::{StatusCode, header};
 
@@ -155,7 +155,7 @@ async fn setup_describes_effective_environment_paths_without_persisting_them() {
     let master_key = sisyphus_server::security::ensure_master_key(&config.master_key_path)
         .expect("active master key");
     let state = AppState::from_persistence(
-        sisyphus_persistence::SqlitePersistence::from_database(
+        sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(original.pool.clone()),
         ),
         data_dir.clone(),

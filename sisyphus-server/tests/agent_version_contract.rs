@@ -1,6 +1,6 @@
 //! Persistence dispatch policy must agree with the transport compatibility window.
-use sisyphus_persistence::agents::AgentVersion;
 use sisyphus_proto::{agent::Version, version};
+use sisyphus_store::agents::AgentVersion;
 
 #[test]
 fn persisted_versions_preserve_the_protocol_release_window() {

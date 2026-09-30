@@ -77,10 +77,7 @@ fn data_dir_is_locked(path: &Path) -> bool {
         .is_ok_and(|file| file.try_lock().is_err())
 }
 
-async fn wait_for_database_lock(
-    server: &mut Server,
-    store: &sisyphus_persistence::PostgresPersistence,
-) {
+async fn wait_for_database_lock(server: &mut Server, store: &sisyphus_store::PostgresStore) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         assert!(
@@ -192,7 +189,7 @@ async fn two_postgres_server_processes_cannot_share_an_installation() {
         std::fs::write(dir.path().join("installation.complete"), "complete")
             .expect("completion marker");
     }
-    let persistence = sisyphus_persistence::PostgresPersistence::open(
+    let persistence = sisyphus_store::PostgresStore::open(
         &connection,
         &first_dir.path().join("installation.id"),
         false,

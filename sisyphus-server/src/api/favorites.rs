@@ -11,7 +11,7 @@ use super::auth::AuthContext;
 use super::builds::BuildStatusDto;
 use super::error::ApiError;
 use super::policy::RequireViewer;
-use sisyphus_persistence::projects::favorites::FavoriteRow;
+use sisyphus_store::projects::favorites::FavoriteRow;
 
 /// 收藏条目内嵌的最近构建摘要。
 #[derive(Debug, Serialize, ToSchema)]

@@ -9,8 +9,8 @@ use axum::{
 use futures::StreamExt;
 use serde_json::{Value, json};
 use sisyphus_model::{role::Permission, validate::BuildSnapshot};
-use sisyphus_persistence::{
-    PostgresPersistence,
+use sisyphus_store::{
+    PostgresStore,
     artifacts::{
         ArtifactBackend, ArtifactMeta, ArtifactMetaRepo, ArtifactState, ArtifactStore,
         LocalDiskArtifactStore, validate_artifact_name,
@@ -88,10 +88,10 @@ fn set_entries(
             return Err(ApiError::validation("产物集路径非法或跨平台冲突", vec![]));
         }
         let kind = match entry.kind {
-            sisyphus_persistence::artifacts::repository::ArtifactEntryKind::File => {
+            sisyphus_store::artifacts::repository::ArtifactEntryKind::File => {
                 ArtifactEntryKind::File
             }
-            sisyphus_persistence::artifacts::repository::ArtifactEntryKind::Directory => {
+            sisyphus_store::artifacts::repository::ArtifactEntryKind::Directory => {
                 ArtifactEntryKind::Directory
             }
         };
@@ -359,7 +359,7 @@ fn disk(runtime: &Runtime) -> LocalDiskArtifactStore {
     LocalDiskArtifactStore::new(runtime.config.data_dir.join("artifacts"))
 }
 
-fn metadata(runtime: &Runtime, persistence: &PostgresPersistence) -> ArtifactMetadataRepo {
+fn metadata(runtime: &Runtime, persistence: &PostgresStore) -> ArtifactMetadataRepo {
     persistence.artifacts(runtime.config.retention_days)
 }
 
@@ -383,7 +383,7 @@ fn declared_uploads(job: &JobRow) -> Vec<String> {
 }
 
 async fn declared_upload(
-    store: &PostgresPersistence,
+    store: &PostgresStore,
     repo: &ArtifactMetadataRepo,
     job: &JobRow,
     name: &str,
@@ -431,7 +431,7 @@ async fn declared_upload(
 }
 
 async fn declared_download(
-    store: &PostgresPersistence,
+    store: &PostgresStore,
     job: &JobRow,
     source: &str,
     name: &str,
@@ -484,7 +484,7 @@ async fn own(
     headers: &HeaderMap,
     job_id: i64,
     name: &str,
-) -> Result<(PostgresPersistence, JobRow, ArtifactMetadataRepo), ApiError> {
+) -> Result<(PostgresStore, JobRow, ArtifactMetadataRepo), ApiError> {
     validate_artifact_name(name).map_err(|e| ApiError::validation(e.to_string(), vec![]))?;
     let (store, job) = agent_job(runtime, headers, job_id).await?;
     let persistence = super::persistence(runtime).await?;
@@ -555,7 +555,7 @@ async fn upload(
 ) -> Result<(StatusCode, Json<ArtifactUploadedResponse>), ApiError> {
     let (_store, job, repo) = own(&runtime, &headers, job_id, &name).await?;
     if build_data_backend(&runtime, &_store, job.build_id).await?
-        == sisyphus_persistence::execution::BuildDataBackend::S3
+        == sisyphus_store::execution::BuildDataBackend::S3
     {
         return Err(ApiError::conflict("本构建使用 S3：请经预签名 URL 直传"));
     }
@@ -615,7 +615,7 @@ async fn upload_url(
 ) -> Result<Json<ArtifactUploadUrlResponse>, ApiError> {
     let (_store, job, repo) = own(&runtime, &headers, job_id, &name).await?;
     if build_data_backend(&runtime, &_store, job.build_id).await?
-        != sisyphus_persistence::execution::BuildDataBackend::S3
+        != sisyphus_store::execution::BuildDataBackend::S3
     {
         return Err(ApiError::conflict("本构建使用本地存储"));
     }
@@ -654,7 +654,7 @@ async fn complete(
     validate_artifact_name(&name).map_err(|e| ApiError::validation(e.to_string(), vec![]))?;
     let (store, job) = agent_job(&runtime, &headers, job_id).await?;
     if build_data_backend(&runtime, &store, job.build_id).await?
-        != sisyphus_persistence::execution::BuildDataBackend::S3
+        != sisyphus_store::execution::BuildDataBackend::S3
     {
         return Err(ApiError::conflict("本构建使用本地存储"));
     }
@@ -724,7 +724,7 @@ async fn artifact_response(
     if meta.state != ArtifactState::Ready {
         return Err(ApiError::conflict("产物正文不可用"));
     }
-    let stream = match sisyphus_persistence::artifacts::publication::download(
+    let stream = match sisyphus_store::artifacts::publication::download(
         &disk(runtime),
         runtime.s3.as_deref(),
         &meta,
@@ -872,11 +872,11 @@ async fn download(
     artifact_response(&runtime, &repo, meta).await
 }
 
-use sisyphus_persistence::artifacts::postgres::{
+use sisyphus_store::artifacts::postgres::{
     ArtifactEntryKind, ArtifactMetadataRepo, ArtifactSetEntry, ArtifactSetRow, ArtifactSetState,
 };
 
 use crate::api::artifacts::{upload_grant_response, upload_target};
-use sisyphus_persistence::artifacts::publication::{
+use sisyphus_store::artifacts::publication::{
     ArtifactDownload, ArtifactPublication, CompleteUpload,
 };

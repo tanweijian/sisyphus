@@ -12,8 +12,8 @@ use std::{
     },
 };
 
-use sisyphus_persistence::{
-    PostgresPersistence, SqlitePersistence,
+use sisyphus_store::{
+    PostgresStore, SqliteStore,
     object_store::{S3BackendIdentity, S3Client},
     postgres::{Connection, InstanceLock, PgError},
 };
@@ -38,9 +38,9 @@ pub(crate) enum Error {
 
 #[derive(Clone)]
 enum Backend {
-    Sqlite(SqlitePersistence),
+    Sqlite(SqliteStore),
     Dynamic {
-        persistence: Arc<tokio::sync::RwLock<Option<PostgresPersistence>>>,
+        persistence: Arc<tokio::sync::RwLock<Option<PostgresStore>>>,
         database_lock: Arc<tokio::sync::Mutex<Option<InstanceLock>>>,
     },
 }
@@ -169,7 +169,7 @@ pub(crate) struct Completed {
 
 impl Application {
     pub(crate) fn sqlite(
-        persistence: SqlitePersistence,
+        persistence: SqliteStore,
         access: Option<SetupAccess>,
         config: Config,
         completion: Arc<tokio::sync::Mutex<()>>,
@@ -185,7 +185,7 @@ impl Application {
     }
 
     pub(crate) fn dynamic(
-        persistence: Arc<tokio::sync::RwLock<Option<PostgresPersistence>>>,
+        persistence: Arc<tokio::sync::RwLock<Option<PostgresStore>>>,
         database_lock: Arc<tokio::sync::Mutex<Option<InstanceLock>>>,
         access: Option<SetupAccess>,
         config: Arc<Config>,
@@ -384,7 +384,7 @@ impl Application {
         input: CompleteInput,
     ) -> Result<Completed, Error> {
         let _guard = self.completion.lock().await;
-        self.require_grant(grant, sisyphus_persistence::database::now_ms())
+        self.require_grant(grant, sisyphus_store::database::now_ms())
             .await?;
         validate_account(&input.username, &input.password)?;
         let choice = self.submitted_database(&input)?;
@@ -405,7 +405,7 @@ impl Application {
                 storage_changed
             }
             (Backend::Dynamic { .. }, DatabaseConfig::Sqlite) => {
-                let persistence = SqlitePersistence::open(&self.config.data_dir)
+                let persistence = SqliteStore::open(&self.config.data_dir)
                     .await
                     .map_err(storage_error)?;
                 persist_storage(&self.config, &input, s3_patch.as_ref(), storage_changed)?;
@@ -426,7 +426,7 @@ impl Application {
                 },
                 DatabaseConfig::Postgres(settings),
             ) => {
-                PostgresPersistence::probe(&connection(settings))
+                PostgresStore::probe(&connection(settings))
                     .await
                     .map_err(pg_error)?;
                 crate::security::ensure_master_key(&self.config.master_key_path)
@@ -833,10 +833,10 @@ async fn open_postgres(
     settings: &PostgresSettings,
     identity: &Path,
     completed: bool,
-) -> Result<PostgresPersistence, PgError> {
+) -> Result<PostgresStore, PgError> {
     let database =
         sisyphus_storage::database::PostgresDatabase::connect(&connection(settings)).await?;
-    PostgresPersistence::from_database(database, identity, completed).await
+    PostgresStore::from_database(database, identity, completed).await
 }
 
 fn pg_error(error: PgError) -> Error {
@@ -860,7 +860,7 @@ fn pg_error(error: PgError) -> Error {
     }
 }
 
-fn storage_error(error: sisyphus_persistence::database::StoreError) -> Error {
+fn storage_error(error: sisyphus_store::database::StoreError) -> Error {
     tracing::error!(%error, "Setup 持久化失败");
     Error::Storage
 }
@@ -1062,7 +1062,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
         std::fs::create_dir_all(&root).expect("test root");
         let dir = tempfile::tempdir_in(root).expect("data dir");
-        let persistence = SqlitePersistence::open(dir.path()).await.expect("open");
+        let persistence = SqliteStore::open(dir.path()).await.expect("open");
         let config = Config::load(
             dir.path().to_path_buf(),
             Default::default(),
@@ -1083,7 +1083,7 @@ mod tests {
             .verify(
                 &token,
                 IpAddr::from([127, 0, 0, 1]),
-                sisyphus_persistence::database::now_ms(),
+                sisyphus_store::database::now_ms(),
             )
             .await
             .expect("verify")

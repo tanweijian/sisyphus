@@ -663,7 +663,7 @@ impl ManagementStore {
     }
 }
 
-impl crate::PostgresPersistence {
+impl crate::PostgresStore {
     /// Project and global settings repositories for this installation.
     pub fn business_management(&self) -> ManagementStore {
         ManagementStore::new(self.pool().clone())
@@ -693,7 +693,7 @@ impl ManagementStore {
     }
 }
 
-pub use crate::PostgresPersistence;
+pub use crate::PostgresStore;
 pub use sisyphus_storage::postgres::{Connection, InstanceLock};
 fn deletion_job(row: sqlx::postgres::PgRow) -> Result<DeletionJob, StoreError> {
     let state = match row.try_get::<String, _>("state")?.as_str() {
@@ -749,7 +749,7 @@ mod tests {
         let dir = tempfile::tempdir_in(target).expect("data dir");
         let identity = dir.path().join("installation.id");
         std::fs::write(&identity, "issue-181-management").expect("installation identity");
-        let persistence = crate::PostgresPersistence::open(&connection, &identity, false)
+        let persistence = crate::PostgresStore::open(&connection, &identity, false)
             .await
             .expect("migrated postgres");
         let store = persistence;

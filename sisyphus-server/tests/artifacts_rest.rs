@@ -15,18 +15,18 @@ use http_body_util::BodyExt;
 use sha2::{Digest, Sha256};
 use sisyphus_model::pipeline::{ArtifactDownload, Job, Pipeline, Revision, Stage};
 use sisyphus_model::validate::BuildSnapshot;
-use sisyphus_persistence::agents::sqlite::NewAgent;
-use sisyphus_persistence::execution::builds::BuildRepo;
-use sisyphus_persistence::execution::builds::BuildRow;
-use sisyphus_persistence::execution::builds::StartBuild;
-use sisyphus_persistence::execution::builds::TriggerSource;
-use sisyphus_persistence::execution::jobs::JobRepo;
-use sisyphus_persistence::execution::jobs::NewJob;
-use sisyphus_persistence::projects::repository::NewProject;
-use sisyphus_persistence::projects::repository::ProjectRepo;
-use sisyphus_persistence::projects::repository::ScmType;
 use sisyphus_server::api;
 use sisyphus_server::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
+use sisyphus_store::agents::sqlite::NewAgent;
+use sisyphus_store::execution::builds::BuildRepo;
+use sisyphus_store::execution::builds::BuildRow;
+use sisyphus_store::execution::builds::StartBuild;
+use sisyphus_store::execution::builds::TriggerSource;
+use sisyphus_store::execution::jobs::JobRepo;
+use sisyphus_store::execution::jobs::NewJob;
+use sisyphus_store::projects::repository::NewProject;
+use sisyphus_store::projects::repository::ProjectRepo;
+use sisyphus_store::projects::repository::ScmType;
 
 struct Harness {
     _dir: tempfile::TempDir,
@@ -53,7 +53,7 @@ async fn harness() -> Harness {
     )
     .expect("测试主密钥");
     let state = api::AppState::from_persistence(
-        sisyphus_persistence::SqlitePersistence::from_database(
+        sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
         ),
         dir.path().to_path_buf(),
@@ -141,7 +141,7 @@ async fn harness() -> Harness {
             pipeline_name: "release".into(),
             trigger: TriggerSource::Manual,
             trigger_detail: "{}".into(),
-            data_backend: sisyphus_persistence::execution::BuildDataBackend::Local,
+            data_backend: sisyphus_store::execution::BuildDataBackend::Local,
             snapshot,
         })
         .await

@@ -12,14 +12,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sisyphus_model::pipeline::{EnvVar, Job, Pipeline, Stage, Step};
-use sisyphus_persistence::execution::builds::BuildRepo;
-use sisyphus_persistence::execution::builds::BuildStatus;
 use sisyphus_proto::agent::{
     ChannelMessage, Handshake, JobAck, JobPhase, JobStatus as ProtoJobStatus, Version,
     agent_channel_client::AgentChannelClient, channel_message::Kind,
 };
 use sisyphus_server::api::AppState;
 use sisyphus_server::{grpc, sched};
+use sisyphus_store::execution::builds::BuildRepo;
+use sisyphus_store::execution::builds::BuildStatus;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
 use tonic::metadata::MetadataValue;
@@ -57,7 +57,7 @@ async fn harness() -> Harness {
     )
     .expect("测试主密钥");
     let state = AppState::from_persistence(
-        sisyphus_persistence::SqlitePersistence::from_database(
+        sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
         ),
         dir.path().to_path_buf(),

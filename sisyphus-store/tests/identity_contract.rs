@@ -1,7 +1,8 @@
 //! Historical identity rows remain readable and revocable after repository migration.
 
-use sisyphus_persistence::{
-    PostgresPersistence, SqlitePersistence,
+use sisyphus_storage::postgres::Connection;
+use sisyphus_store::{
+    PostgresStore, SqliteStore,
     security::{
         audit::{AuditQuery, AuditRepo},
         postgres_auth::PostgresAuth,
@@ -11,7 +12,6 @@ use sisyphus_persistence::{
         users::UserRepo,
     },
 };
-use sisyphus_storage::postgres::Connection;
 
 #[tokio::test]
 async fn sqlite_setup_rolls_back_conflicts_and_serializes_concurrent_claims() {
@@ -20,14 +20,14 @@ async fn sqlite_setup_rolls_back_conflicts_and_serializes_concurrent_claims() {
     let dir = tempfile::tempdir_in(root).unwrap();
     let pool = sisyphus_storage::database::SqliteDatabase::open(
         dir.path(),
-        &sisyphus_persistence::SQLITE_MIGRATIONS,
+        &sisyphus_store::SQLITE_MIGRATIONS,
     )
     .await
     .unwrap()
     .into_pool();
     sqlx::query("INSERT INTO users (username, password_hash, is_admin, disabled, created_at, updated_at) VALUES ('taken', 'hash', 0, 0, 1, 1)")
         .execute(&pool).await.unwrap();
-    let persistence = SqlitePersistence::open(dir.path()).await.unwrap();
+    let persistence = SqliteStore::open(dir.path()).await.unwrap();
     assert!(
         persistence
             .create_first_admin("taken", "new-hash")
@@ -60,7 +60,7 @@ async fn sqlite_historical_identity_rows_survive_reopen_and_disable() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     std::fs::create_dir_all(&root).unwrap();
     let dir = tempfile::tempdir_in(root).unwrap();
-    let persistence = SqlitePersistence::open(dir.path()).await.unwrap();
+    let persistence = SqliteStore::open(dir.path()).await.unwrap();
     assert!(
         persistence
             .create_first_admin("owner", "hash")
@@ -82,11 +82,7 @@ async fn sqlite_historical_identity_rows_survive_reopen_and_disable() {
     .unwrap();
     pool.close().await;
 
-    let pool = SqlitePersistence::open(dir.path())
-        .await
-        .unwrap()
-        .pool()
-        .clone();
+    let pool = SqliteStore::open(dir.path()).await.unwrap().pool().clone();
     let users = UserRepo::new(pool.clone());
     let sessions = SessionRepo::new(pool.clone());
     let pats = PatRepo::new(pool.clone());
@@ -166,7 +162,7 @@ async fn postgres_historical_identity_rows_survive_reopen_and_disable() {
     let dir = tempfile::tempdir_in(root).unwrap();
     let identity = dir.path().join("installation.id");
     std::fs::write(&identity, "identity-contract").unwrap();
-    let persistence = PostgresPersistence::open(&connection, &identity, false)
+    let persistence = PostgresStore::open(&connection, &identity, false)
         .await
         .unwrap();
     let seed_pool = sisyphus_storage::database::PostgresDatabase::connect(&connection)
@@ -215,7 +211,7 @@ async fn postgres_historical_identity_rows_survive_reopen_and_disable() {
     .unwrap();
     pool.close().await;
 
-    let pool = PostgresPersistence::open(&connection, &identity, true)
+    let pool = PostgresStore::open(&connection, &identity, true)
         .await
         .unwrap()
         .pool()
@@ -304,7 +300,7 @@ async fn postgres_prior_schema_upgrades_without_losing_users() {
         .await
         .expect("connect old schema");
     Migrator::with_migrations(vec![
-        sisyphus_persistence::POSTGRES_MIGRATIONS.migrations[0].clone(),
+        sisyphus_store::POSTGRES_MIGRATIONS.migrations[0].clone(),
     ])
     .run(&pool)
     .await
@@ -316,10 +312,9 @@ async fn postgres_prior_schema_upgrades_without_losing_users() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     std::fs::create_dir_all(&root).unwrap();
     let dir = tempfile::tempdir_in(root).unwrap();
-    let persistence =
-        PostgresPersistence::open(&connection, &dir.path().join("installation.id"), false)
-            .await
-            .expect("forward migration");
+    let persistence = PostgresStore::open(&connection, &dir.path().join("installation.id"), false)
+        .await
+        .expect("forward migration");
     let pool = persistence.pool().clone();
     let user = PostgresAuth::new(pool.clone())
         .user_by_name("legacy-owner")

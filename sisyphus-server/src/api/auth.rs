@@ -44,7 +44,7 @@ use crate::application::setup::{Application as SetupApplication, Error as SetupE
 use crate::auth::MIN_PASSWORD_LEN;
 use crate::auth::{REMEMBER_ME_MAX_AGE_SECS, SESSION_COOKIE_NAME};
 use crate::setup_access::{COOKIE_NAME as SETUP_COOKIE_NAME, TTL_SECS, VerifyResult};
-use sisyphus_persistence::database::now_ms;
+use sisyphus_store::database::now_ms;
 
 /// 认证通过的请求上下文（中间件注入请求扩展，handler 经 `Extension` 取）。
 #[derive(Debug, Clone)]

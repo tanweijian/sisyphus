@@ -21,13 +21,13 @@ use axum::{
     response::Response,
 };
 use http_body_util::BodyExt;
-use sisyphus_persistence::object_store::{S3Client, S3Config};
 use sisyphus_server::{
     api,
     config::{Config, Overrides},
     database_config::DatabaseConfig,
     database_runtime,
 };
+use sisyphus_store::object_store::{S3Client, S3Config};
 use tempfile::TempDir;
 use tower::ServiceExt;
 

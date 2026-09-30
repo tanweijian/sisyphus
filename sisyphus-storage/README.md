@@ -8,7 +8,7 @@
 | `postgres` | PostgreSQL 连接、TLS/权限验证、通用会话 advisory lock |
 | `object_store` | Local/S3 字节流、范围读取、head/list/delete、metadata；multipart 与预签名为 S3 可选能力 |
 
-本 crate 不包含业务 SQL、业务迁移、业务 key、日志编码、安全原语或 API schema，也不读取 Server 配置。业务仓储和迁移归 `sisyphus-persistence`。依赖中的 SHA-256 用于通用对象完整性及 S3 签名，不处理密码、session、PAT 或 AEAD。
+本 crate 不包含业务 SQL、业务迁移、业务 key、日志编码、安全原语或 API schema，也不读取 Server 配置。业务仓储和迁移归 `sisyphus-store`。依赖中的 SHA-256 用于通用对象完整性及 S3 签名，不处理密码、session、PAT 或 AEAD。
 
 对象适配器只解释相对 key 和字节。Local 在专用暂存目录写入并原子发布；S3 使用有界 multipart。缺失对象、非法 key、拒绝访问和后端故障有独立错误。本地对象布局与 S3 key 由调用方确定，基础设施不搬迁已有对象。
 

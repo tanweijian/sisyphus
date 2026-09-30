@@ -7,8 +7,8 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
-use sisyphus_persistence::agents::postgres::AgentRepo;
-use sisyphus_persistence::{
+use sisyphus_store::agents::postgres::AgentRepo;
+use sisyphus_store::{
     agents::{AgentRow, NewAgent, VolumeUsage},
     database::StoreError,
     security::audit::AuditEvent,
@@ -35,7 +35,7 @@ use crate::auth::TokenFamily;
 use crate::auth::generate_register_code;
 use crate::auth::generate_token;
 use crate::auth::token_hash;
-use sisyphus_persistence::database::now_ms;
+use sisyphus_store::database::now_ms;
 
 pub(super) fn router() -> Router<Runtime> {
     Router::new()
@@ -52,7 +52,7 @@ mod upgrades;
 pub(super) async fn context(
     runtime: &Runtime,
     headers: &HeaderMap,
-) -> Result<(sisyphus_persistence::security::users::User, AgentRepo), ApiError> {
+) -> Result<(sisyphus_store::security::users::User, AgentRepo), ApiError> {
     let (_, user) = authenticated(runtime, headers).await?;
     let store = runtime
         .persistence
@@ -63,7 +63,7 @@ pub(super) async fn context(
     Ok((user, store.agents()))
 }
 
-pub(super) fn admin(user: &sisyphus_persistence::security::users::User) -> Result<(), ApiError> {
+pub(super) fn admin(user: &sisyphus_store::security::users::User) -> Result<(), ApiError> {
     if user.is_admin {
         Ok(())
     } else {

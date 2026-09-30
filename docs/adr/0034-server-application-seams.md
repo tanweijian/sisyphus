@@ -6,7 +6,7 @@
 
 ## 决策
 
-Server 在 HTTP 传输 adapter 与 `sisyphus-persistence` 业务仓储之间按垂直能力
+Server 在 HTTP 传输 adapter 与 `sisyphus-store` 业务仓储之间按垂直能力
 建立应用 seam。应用模块只表达业务输入、结果和应用错误，不暴露 Axum extractor、
 HTTP 状态码、SQLx 驱动类型或连接池。SQLite 与 PostgreSQL 的差异留在应用模块内
 的后端适配器中；不为全部仓储建立通用 trait。

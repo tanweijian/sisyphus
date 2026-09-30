@@ -44,13 +44,13 @@ use super::policy::RequireGlobalAdmin;
 use super::upgrade_packages::agent_download_path;
 use crate::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
 use crate::grpc::{AwaitError, AwaitKind};
-use sisyphus_persistence::agents::sqlite::AgentRow;
-use sisyphus_persistence::agents::sqlite::NewAgent;
-use sisyphus_persistence::agents::sqlite::PendingUpgrade;
-use sisyphus_persistence::agents::sqlite::VolumeUsage;
-use sisyphus_persistence::database::StoreError;
-use sisyphus_persistence::database::now_ms;
-use sisyphus_persistence::security::audit::AuditEvent;
+use sisyphus_store::agents::sqlite::AgentRow;
+use sisyphus_store::agents::sqlite::NewAgent;
+use sisyphus_store::agents::sqlite::PendingUpgrade;
+use sisyphus_store::agents::sqlite::VolumeUsage;
+use sisyphus_store::database::StoreError;
+use sisyphus_store::database::now_ms;
+use sisyphus_store::security::audit::AuditEvent;
 
 /// token/注册码哈希撞唯一约束的换值重试次数（32 字节随机碰撞，概率上不可达）。
 const TOKEN_ATTEMPTS: usize = 3;
@@ -113,7 +113,7 @@ pub struct AgentResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disk_usage: Option<DiskUsageDto>,
     /// 日志归档积压与压力（离线后保留最后报告）。
-    pub log_buffer: Option<sisyphus_persistence::logs::agent_log_buffers::LogBufferReport>,
+    pub log_buffer: Option<sisyphus_store::logs::agent_log_buffers::LogBufferReport>,
     /// 握手上报的 Agent 版本（ADR-0017；从未握手为空）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_version: Option<VersionDto>,
@@ -146,8 +146,8 @@ pub struct VersionDto {
 }
 
 impl VersionDto {
-    /// 从 store [`AgentVersion`](sisyphus_persistence::agents::sqlite::AgentVersion) 转。
-    pub fn from_agent(v: sisyphus_persistence::agents::sqlite::AgentVersion) -> Self {
+    /// 从 store [`AgentVersion`](sisyphus_store::agents::sqlite::AgentVersion) 转。
+    pub fn from_agent(v: sisyphus_store::agents::sqlite::AgentVersion) -> Self {
         Self {
             major: v.major,
             minor: v.minor,

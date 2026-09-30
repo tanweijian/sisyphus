@@ -8,8 +8,8 @@ use futures::future::join_all;
 mod common;
 
 use common::{body_json, req_with_cookie, setup_and_login, test_app};
-use sisyphus_persistence::execution::builds::BuildRepo;
-use sisyphus_persistence::execution::builds::BuildStatus;
+use sisyphus_store::execution::builds::BuildRepo;
+use sisyphus_store::execution::builds::BuildStatus;
 
 async fn login_as_regular(app: &common::TestApp, admin_cookie: &str, username: &str) -> String {
     let created = req_with_cookie(

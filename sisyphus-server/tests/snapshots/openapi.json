@@ -10826,7 +10826,7 @@
       },
       "UpgradePackageResponse": {
         "type": "object",
-        "description": "升级包视图（与 [`sisyphus_persistence::agents::upgrade_packages::UpgradePackageMeta`] 同构）。",
+        "description": "升级包视图（与 [`sisyphus_store::agents::upgrade_packages::UpgradePackageMeta`] 同构）。",
         "required": [
           "package_name",
           "version",

@@ -1,5 +1,5 @@
 //! 触发器 REST 端点（票 B2c-T6，ADR-0016）：cron / poll 触发源 CRUD（项目
-//! admin 档）。消费 [`crate::trigger`] 的 spec 解析/校验与 [`sisyphus_persistence::triggers`]
+//! admin 档）。消费 [`crate::trigger`] 的 spec 解析/校验与 [`sisyphus_store::triggers`]
 //! repo；触发源本身（cron 扫表 + poll 轮询）由 [`crate::trigger::TriggerEngine`]
 //! 后台驱动，本模块只做配置面。
 //!
@@ -29,7 +29,7 @@ use super::AppState;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::RequireAdmin;
 use crate::trigger::{CronSpec, PollSpec, SpecError};
-use sisyphus_persistence::triggers::{TriggerInput, TriggerKind, TriggerRow};
+use sisyphus_store::triggers::{TriggerInput, TriggerKind, TriggerRow};
 
 // ---------------------------------------------------------------------------
 // DTO
@@ -193,7 +193,7 @@ pub async fn create(
 ) -> Result<(StatusCode, Json<TriggerResponse>), ApiError> {
     let req: CreateTriggerRequest = parse_body(&body)?;
     if req.kind == TriggerKindDto::Poll
-        && access.project.scm_type == sisyphus_persistence::projects::repository::ScmType::None
+        && access.project.scm_type == sisyphus_store::projects::repository::ScmType::None
     {
         return Err(ApiError::validation(
             "触发器输入校验失败",
@@ -294,7 +294,7 @@ pub async fn patch(
     };
     let row = load_one(&state, &access.project.id, &pipeline, kind).await?;
     if kind == TriggerKindDto::Poll
-        && access.project.scm_type == sisyphus_persistence::projects::repository::ScmType::None
+        && access.project.scm_type == sisyphus_store::projects::repository::ScmType::None
     {
         return Err(ApiError::validation(
             "触发器输入校验失败",

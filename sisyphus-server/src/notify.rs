@@ -18,10 +18,10 @@ use crate::engine;
 use crate::events::{Event, EventBus};
 use crate::security::MasterKey;
 use crate::security::decrypt;
-use sisyphus_persistence::execution::{BuildRepo, BuildStatus};
-use sisyphus_persistence::smtp_config::SmtpConfigRepo;
-use sisyphus_persistence::smtp_config::SmtpConfigRow;
-use sisyphus_persistence::smtp_config::SmtpTls;
+use sisyphus_store::execution::{BuildRepo, BuildStatus};
+use sisyphus_store::smtp_config::SmtpConfigRepo;
+use sisyphus_store::smtp_config::SmtpConfigRow;
+use sisyphus_store::smtp_config::SmtpTls;
 
 use lettre::message::Mailbox;
 use lettre::transport::smtp::AsyncSmtpTransport;
@@ -398,7 +398,7 @@ impl SmtpConnection {
 mod tests {
     use super::*;
     use crate::events::Event;
-    use sisyphus_persistence::execution::BuildStatus;
+    use sisyphus_store::execution::BuildStatus;
 
     fn terminal_event(status: BuildStatus) -> Event {
         Event::BuildStatus {
@@ -435,7 +435,7 @@ mod tests {
             build_id: 1,
             stage_index: 0,
             name: "compile".into(),
-            status: sisyphus_persistence::execution::JobStatus::Succeeded,
+            status: sisyphus_store::execution::JobStatus::Succeeded,
             attempt: 1,
         }));
     }

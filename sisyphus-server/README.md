@@ -8,7 +8,7 @@ sisyphus Server 二进制：单进程承载 web UI、REST API、编排调度与 
 
 ## 启动路径（`src/main.rs`）
 
-解析 CLI → 合并配置（ADR-0010）→ 初始化 tracing（ADR-0019）→ Storage 类型化数据库 → Persistence 业务仓储与迁移→ 主密钥文件（ADR-0015）→ 装配 `AppState` → 调度循环 + 通知钩子 + 触发器装配 → 绑定双端口 → REST（axum）与 gRPC（tonic）并行 serve + 心跳超时扫描。任一端口被占即启动失败，不带病运行半个服务。
+解析 CLI → 合并配置（ADR-0010）→ 初始化 tracing（ADR-0019）→ Storage 类型化数据库 → Store 业务仓储与迁移→ 主密钥文件（ADR-0015）→ 装配 `AppState` → 调度循环 + 通知钩子 + 触发器装配 → 绑定双端口 → REST（axum）与 gRPC（tonic）并行 serve + 心跳超时扫描。任一端口被占即启动失败，不带病运行半个服务。
 
 ## 模块结构
 
@@ -26,8 +26,8 @@ sisyphus Server 二进制：单进程承载 web UI、REST API、编排调度与 
 | `sched` | 调度与下发：事件驱动单循环、全局 FIFO pending 池、在线+空槽+标签 AND 匹配、per-Agent 槽位、job 超时、build 级取消、fail-fast 级联、Agent 离线 orphan 宽限（ADR-0008） |
 | `scm` | SCM 集成 trait 缝：poll 触发源探测隔离（真实 `git ls-remote`/`svn info` 随 scm 批次换入） |
 | `security` | Server 拥有的机密加密和主密钥接口（ADR-0015/0032） |
-| `log_events` | Server 合成的 SSE 任务终态事件；持久化日志编码归 persistence |
-| `database_runtime` | PostgreSQL/Setup 组合根，注入 `PostgresPersistence` |
+| `log_events` | Server 合成的 SSE 任务终态事件；持久化日志编码归 store |
+| `database_runtime` | PostgreSQL/Setup 组合根，注入 `PostgresStore` |
 | `trigger` | cron + poll 触发源：cron 按表达式节奏扫表、poll 按项目节奏轮询（ADR-0016） |
 
 ### `api/` 子模块
@@ -46,7 +46,7 @@ sisyphus Server 二进制：单进程承载 web UI、REST API、编排调度与 
 
 ### 持久化依赖
 
-Storage 提供类型化数据库与通用对象能力；Persistence 拥有业务仓储、SQL、迁移、日志格式、对象 key 和维护状态机。API 状态、Engine、Scheduler 和 TriggerEngine 只接收业务组合根，Server 生产代码不使用 sqlx 连接池。旧 `store/storage/logs/secrets` 兼容导出已删除，驱动只在测试夹具中使用。详细依赖图与测试门槛见 [存储架构](../docs/architecture/storage-architecture.md)。
+Storage 提供类型化数据库与通用对象能力；Store 拥有业务仓储、SQL、迁移、日志格式、对象 key 和维护状态机。API 状态、Engine、Scheduler 和 TriggerEngine 只接收业务组合根，Server 生产代码不使用 sqlx 连接池。旧 `store/storage/logs/secrets` 兼容导出已删除，驱动只在测试夹具中使用。详细依赖图与测试门槛见 [存储架构](../docs/architecture/storage-architecture.md)。
 
 ### `engine/` 子模块
 
@@ -73,7 +73,7 @@ cargo clippy -p sisyphus-server -- -D warnings
 
 ### 数据库迁移工作流
 
-迁移 SQL 在 `../sisyphus-persistence/src/{sqlite,postgres}/migrations/`，经 `sqlx::migrate!` 编译期嵌入。查询使用运行时 `sqlx::query()` 与绑定参数，CI 构建无需 `DATABASE_URL` 或 `.sqlx/` 离线缓存。启动时自动前向迁移、迁移前自动备份，不支持降级。
+迁移 SQL 在 `../sisyphus-store/src/{sqlite,postgres}/migrations/`，经 `sqlx::migrate!` 编译期嵌入。查询使用运行时 `sqlx::query()` 与绑定参数，CI 构建无需 `DATABASE_URL` 或 `.sqlx/` 离线缓存。启动时自动前向迁移、迁移前自动备份，不支持降级。
 
 ### REST 契约与 OpenAPI snapshot 守护
 

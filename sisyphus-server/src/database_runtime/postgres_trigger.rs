@@ -1,11 +1,11 @@
 //! PostgreSQL cron and SCM poll trigger progression.
 
-use sisyphus_persistence::execution::BuildDataBackend;
-use sisyphus_persistence::postgres::TriggerStore;
+use sisyphus_store::execution::BuildDataBackend;
+use sisyphus_store::postgres::TriggerStore;
 use std::{path::PathBuf, sync::Arc};
 
-use sisyphus_persistence::{
-    PostgresPersistence,
+use sisyphus_store::{
+    PostgresStore,
     database::{StoreError, now_ms},
     execution::builds::TriggerSource,
     projects::{
@@ -27,7 +27,7 @@ use crate::trigger::latest_cron_fire;
 use crate::trigger::parse_cron_schedule;
 
 pub(super) struct PgTriggerEngine {
-    store: PostgresPersistence,
+    store: PostgresStore,
     engine: PgEngine,
     triggers: TriggerStore,
     probe: Arc<dyn ScmProbe>,
@@ -35,7 +35,7 @@ pub(super) struct PgTriggerEngine {
 
 impl PgTriggerEngine {
     pub(super) fn new(
-        store: PostgresPersistence,
+        store: PostgresStore,
         master_key_path: PathBuf,
         build_data_backend: BuildDataBackend,
         probe: Arc<dyn ScmProbe>,
@@ -171,7 +171,7 @@ impl PgTriggerEngine {
 }
 
 struct PgScmProbe {
-    store: PostgresPersistence,
+    store: PostgresStore,
     master_key_path: PathBuf,
     bins: ScmBins,
 }

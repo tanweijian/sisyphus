@@ -13,9 +13,9 @@ use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use http_body_util::BodyExt;
-use sisyphus_persistence::object_store::S3Client;
-use sisyphus_persistence::object_store::StorageError;
 use sisyphus_server::config::S3Config;
+use sisyphus_store::object_store::S3Client;
+use sisyphus_store::object_store::StorageError;
 use sqlx::SqlitePool;
 
 #[derive(Clone)]
@@ -237,7 +237,7 @@ async fn prepare_s3_rejects_wrong_credentials() {
     let (addr, _mock) = spawn_mock("good-key", "sisy").await;
     let (_dir, pool) = pool().await;
     let cfg = s3_cfg(addr, "sisy", "bad-key", "secret");
-    let err = sisyphus_persistence::SqlitePersistence::from_database(
+    let err = sisyphus_store::SqliteStore::from_database(
         sisyphus_storage::database::SqliteDatabase::from_pool(pool),
     )
     .prepare_s3(Some(&cfg))
@@ -252,7 +252,7 @@ async fn prepare_s3_rejects_missing_bucket() {
     let (addr, _mock) = spawn_mock("good-key", "sisy").await;
     let (_dir, pool) = pool().await;
     let cfg = s3_cfg(addr, "no-such", "good-key", "secret");
-    let err = sisyphus_persistence::SqlitePersistence::from_database(
+    let err = sisyphus_store::SqliteStore::from_database(
         sisyphus_storage::database::SqliteDatabase::from_pool(pool),
     )
     .prepare_s3(Some(&cfg))
@@ -266,7 +266,7 @@ async fn prepare_s3_records_identity_and_rejects_replacement_with_objects() {
     let (addr, _mock) = spawn_mock("good-key", "old").await;
     let (_dir, pool) = pool().await;
     let cfg = s3_cfg(addr, "old", "good-key", "secret");
-    let stores = sisyphus_persistence::SqlitePersistence::from_database(
+    let stores = sisyphus_store::SqliteStore::from_database(
         sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
     );
     stores.prepare_s3(Some(&cfg)).await.expect("首次应成功");
@@ -338,7 +338,7 @@ async fn test_connection_covers_required_ops_and_cleans_up() {
 #[tokio::test]
 async fn unconfigured_prepare_is_none() {
     let (_dir, pool) = pool().await;
-    let got = sisyphus_persistence::SqlitePersistence::from_database(
+    let got = sisyphus_store::SqliteStore::from_database(
         sisyphus_storage::database::SqliteDatabase::from_pool(pool),
     )
     .prepare_s3(None)

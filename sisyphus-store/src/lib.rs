@@ -2,8 +2,8 @@
 
 /// Artifact metadata and publication coordination.
 pub mod artifacts;
-mod sqlite_persistence;
-pub use sqlite_persistence::SqlitePersistence;
+mod sqlite_store;
+pub use sqlite_store::SqliteStore;
 pub mod database;
 /// Log event format, chunk repositories and archive state.
 pub mod logs;
@@ -66,14 +66,14 @@ pub static POSTGRES_MIGRATIONS: Migrator = sqlx::migrate!("./src/postgres/migrat
 
 /// PostgreSQL business composition root.
 #[derive(Debug, Clone)]
-pub struct PostgresPersistence {
+pub struct PostgresStore {
     database: PostgresDatabase,
     execution: execution::PostgresExecutionStore,
     triggers: triggers::PostgresTriggerRepo,
     auth: security::postgres_auth::PostgresAuth,
 }
 
-impl PostgresPersistence {
+impl PostgresStore {
     /// Confirm an archive loss and write its audit event atomically.
     pub async fn mark_log_archive_lost(
         &self,
@@ -242,7 +242,7 @@ impl PostgresPersistence {
     }
 }
 
-impl PostgresPersistence {
+impl PostgresStore {
     /// Authentication operations on this installation.
     pub fn auth(&self) -> security::postgres_auth::PostgresAuth {
         self.auth.clone()
@@ -311,7 +311,7 @@ mod tests {
         -> Result<bool, Self::Error>;
     }
 
-    impl SetupContract for SqlitePersistence {
+    impl SetupContract for SqliteStore {
         type Error = StoreError;
 
         async fn setup_needed(&self) -> Result<bool, Self::Error> {
@@ -328,7 +328,7 @@ mod tests {
     }
 
     struct PostgresSetup {
-        persistence: PostgresPersistence,
+        persistence: PostgresStore,
         installation_id: String,
     }
 
@@ -371,14 +371,10 @@ mod tests {
     async fn sqlite_setup_claim_survives_reopen() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
         let dir = tempfile::tempdir_in(root).expect("data dir");
-        let persistence = crate::SqlitePersistence::open(dir.path())
-            .await
-            .expect("open");
+        let persistence = crate::SqliteStore::open(dir.path()).await.expect("open");
         assert_setup_contract(&persistence).await;
         drop(persistence);
-        let reopened = crate::SqlitePersistence::open(dir.path())
-            .await
-            .expect("reopen");
+        let reopened = crate::SqliteStore::open(dir.path()).await.expect("reopen");
         assert!(!reopened.setup_needed().await.expect("completed setup"));
     }
 
@@ -407,14 +403,14 @@ mod tests {
         let installation_id = "persistence-setup-contract";
         std::fs::write(&identity, installation_id).expect("local installation identity");
         let setup = PostgresSetup {
-            persistence: PostgresPersistence::open(&connection, &identity, false)
+            persistence: PostgresStore::open(&connection, &identity, false)
                 .await
                 .expect("open"),
             installation_id: installation_id.into(),
         };
         assert_setup_contract(&setup).await;
         drop(setup);
-        let reopened = PostgresPersistence::open(&connection, &identity, true)
+        let reopened = PostgresStore::open(&connection, &identity, true)
             .await
             .expect("reopen");
         assert!(!reopened.setup_needed().await.expect("completed setup"));

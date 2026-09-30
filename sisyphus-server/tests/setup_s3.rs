@@ -118,7 +118,7 @@ async fn cli_and_environment_backend_settings_are_read_only_and_never_persisted_
     let pool = common::sqlite::migrated_pool(dir.path()).await.unwrap();
     let key = sisyphus_server::security::ensure_master_key(&config.master_key_path).unwrap();
     let state = AppState::from_persistence(
-        sisyphus_persistence::SqlitePersistence::from_database(
+        sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool),
         ),
         dir.path().to_path_buf(),
@@ -264,7 +264,7 @@ async fn invalid_s3_can_be_retried_then_activates_after_restart() {
     );
     let pool = common::sqlite::migrated_pool(dir.path()).await.unwrap();
     assert!(
-        sisyphus_persistence::SqlitePersistence::from_database(
+        sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone())
         )
         .prepare_s3(restarted.s3.as_ref())
@@ -274,7 +274,7 @@ async fn invalid_s3_can_be_retried_then_activates_after_restart() {
     );
     assert_eq!(std::fs::read(&legacy).unwrap(), b"legacy");
     assert!(
-        !sisyphus_persistence::security::users::UserRepo::new(pool)
+        !sisyphus_store::security::users::UserRepo::new(pool)
             .setup_needed()
             .await
             .unwrap()
@@ -299,7 +299,7 @@ async fn partial_environment_override_is_redacted_and_read_only() {
     let pool = common::sqlite::migrated_pool(dir.path()).await.unwrap();
     let key = sisyphus_server::security::ensure_master_key(&config.master_key_path).unwrap();
     let state = AppState::from_persistence(
-        sisyphus_persistence::SqlitePersistence::from_database(
+        sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool),
         ),
         dir.path().to_path_buf(),
@@ -354,13 +354,13 @@ async fn existing_s3_objects_block_a_new_backend_identity() {
     )
     .unwrap();
     let pool = common::sqlite::migrated_pool(dir.path()).await.unwrap();
-    let identity = sisyphus_persistence::object_store::S3BackendIdentity {
+    let identity = sisyphus_store::object_store::S3BackendIdentity {
         endpoint: "https://old.example.test".into(),
         region: "us-east-1".into(),
         bucket: "old-bucket".into(),
         prefix: "".into(),
     };
-    sisyphus_persistence::object_store::S3IdentityRepo::new(pool.clone())
+    sisyphus_store::object_store::S3IdentityRepo::new(pool.clone())
         .upsert(&identity)
         .await
         .unwrap();

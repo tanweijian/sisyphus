@@ -10,7 +10,6 @@
 #[path = "common/sqlite.rs"]
 mod sqlite_fixture;
 
-use sisyphus_persistence::agents::sqlite::NewAgent;
 use sisyphus_proto::agent::{
     ChannelMessage, DiskUsage, Handshake, Heartbeat, Version,
     agent_channel_client::AgentChannelClient, channel_message::Kind,
@@ -18,6 +17,7 @@ use sisyphus_proto::agent::{
 use sisyphus_server::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
 use sisyphus_server::sched::SchedulerHandle;
 use sisyphus_server::{api, grpc};
+use sisyphus_store::agents::sqlite::NewAgent;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -58,7 +58,7 @@ async fn harness() -> Harness {
     )
     .expect("测试主密钥");
     let state = api::AppState::from_persistence(
-        sisyphus_persistence::SqlitePersistence::from_database(
+        sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool),
         ),
         dir.path().to_path_buf(),

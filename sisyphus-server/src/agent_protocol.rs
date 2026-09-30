@@ -1,6 +1,6 @@
 //! Protocol conversion stays at the Server transport boundary.
-use sisyphus_persistence::agents::{AgentVersion, PendingUpgrade};
 use sisyphus_proto::agent::{UpgradeCommand, Version};
+use sisyphus_store::agents::{AgentVersion, PendingUpgrade};
 
 pub(crate) fn agent_version(version: &Version) -> AgentVersion {
     AgentVersion {

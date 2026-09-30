@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 
 use crate::database_config::{DatabaseConfig, DatabaseFile, DatabaseOverrides};
 use serde::Deserialize;
-pub use sisyphus_persistence::artifacts::ARTIFACTS_DIR;
-pub use sisyphus_persistence::execution::BuildDataBackend;
-pub use sisyphus_persistence::maintenance::DEFAULT_RETENTION_DAYS;
 pub use sisyphus_storage::database::{BACKUPS_DIR, DB_FILE_NAME};
 pub use sisyphus_storage::object_store::S3Config;
+pub use sisyphus_store::artifacts::ARTIFACTS_DIR;
+pub use sisyphus_store::execution::BuildDataBackend;
+pub use sisyphus_store::maintenance::DEFAULT_RETENTION_DAYS;
 
 /// REST API 监听地址默认值（ADR-0010：默认端口 8080）。
 pub const DEFAULT_REST_ADDR: &str = "0.0.0.0:8080";
@@ -77,7 +77,7 @@ impl Default for ArtifactTransferLimits {
     }
 }
 
-impl From<ArtifactTransferLimits> for sisyphus_persistence::artifacts::publication::TransferPolicy {
+impl From<ArtifactTransferLimits> for sisyphus_store::artifacts::publication::TransferPolicy {
     fn from(limits: ArtifactTransferLimits) -> Self {
         Self {
             multipart_threshold: limits.multipart_threshold,

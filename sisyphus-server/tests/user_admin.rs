@@ -2,7 +2,7 @@
 //! 建/列/禁用/启用/代办重置，非全局 admin 一律 403，禁用同秒踢线（session
 //! 与 PAT 下一请求即 401）、启用后可重新登录且历史行不动，自改密需验当前
 //! 密码，注册开关默认关 403 / 任一层打开后自注册成功且为非管理员。
-//! store 缝（级联删行、密码覆写、列表）见 sisyphus_persistence::users 单测；config 三层
+//! store 缝（级联删行、密码覆写、列表）见 sisyphus_store::users 单测；config 三层
 //! 合并链见 config 单测。
 
 use axum::http::StatusCode;

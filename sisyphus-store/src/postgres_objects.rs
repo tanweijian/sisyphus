@@ -7,7 +7,7 @@ use crate::{
 };
 use crate::{database::StoreError, object_store::S3Client};
 use std::path::Path;
-impl crate::PostgresPersistence {
+impl crate::PostgresStore {
     /// Artifact metadata for this installation.
     pub fn artifacts(&self, retention_days: i64) -> artifacts::ArtifactMetadataRepo {
         artifacts::ArtifactMetadataRepo::new(self.pool().clone(), retention_days)

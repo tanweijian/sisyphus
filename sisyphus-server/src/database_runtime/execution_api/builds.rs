@@ -7,9 +7,9 @@ use axum::{
     routing::{get, post},
 };
 use sisyphus_model::role::Permission;
-use sisyphus_persistence::postgres::ExecutionStore;
-use sisyphus_persistence::{
-    PostgresPersistence,
+use sisyphus_store::postgres::ExecutionStore;
+use sisyphus_store::{
+    PostgresStore,
     execution::builds::{BuildRow, TriggerSource},
 };
 
@@ -31,7 +31,7 @@ use crate::api::error::ApiError;
 use crate::api::error::parse_body;
 use crate::engine::ParameterOverride;
 use crate::engine::TriggerDetail;
-use sisyphus_persistence::database::now_ms;
+use sisyphus_store::database::now_ms;
 
 pub(super) fn router() -> Router<Runtime> {
     Router::new()
@@ -54,7 +54,7 @@ pub(super) fn router() -> Router<Runtime> {
         )
 }
 
-fn engine(runtime: &Runtime, store: PostgresPersistence) -> PgEngine {
+fn engine(runtime: &Runtime, store: PostgresStore) -> PgEngine {
     PgEngine::new(
         store,
         runtime.config.master_key_path.clone(),
@@ -69,8 +69,8 @@ async fn access(
     permission: Permission,
 ) -> Result<
     (
-        sisyphus_persistence::projects::repository::Project,
-        PostgresPersistence,
+        sisyphus_store::projects::repository::Project,
+        PostgresStore,
         ExecutionStore,
     ),
     ApiError,

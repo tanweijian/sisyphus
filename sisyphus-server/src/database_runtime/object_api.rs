@@ -7,8 +7,8 @@ use axum::{
 };
 use sisyphus_model::role::Permission;
 
-use sisyphus_persistence::{
-    PostgresPersistence,
+use sisyphus_store::{
+    PostgresStore,
     execution::{BuildDataBackend, builds::BuildRow, jobs::JobRow},
 };
 
@@ -29,7 +29,7 @@ pub(super) fn router() -> Router<Runtime> {
         .merge(maintenance::router())
 }
 
-pub(super) async fn persistence(runtime: &Runtime) -> Result<PostgresPersistence, ApiError> {
+pub(super) async fn persistence(runtime: &Runtime) -> Result<PostgresStore, ApiError> {
     runtime
         .persistence
         .read()
@@ -40,7 +40,7 @@ pub(super) async fn persistence(runtime: &Runtime) -> Result<PostgresPersistence
 
 async fn build_data_backend(
     runtime: &Runtime,
-    store: &PostgresPersistence,
+    store: &PostgresStore,
     build_id: i64,
 ) -> Result<BuildDataBackend, ApiError> {
     let build = store
@@ -57,7 +57,7 @@ async fn agent_job(
     runtime: &Runtime,
     headers: &HeaderMap,
     job_id: i64,
-) -> Result<(PostgresPersistence, JobRow), ApiError> {
+) -> Result<(PostgresStore, JobRow), ApiError> {
     let token = crate::api::auth::bearer_token(headers).ok_or_else(ApiError::unauthorized)?;
     if token_family(&token) != Some(TokenFamily::Agent) {
         return Err(ApiError::unauthorized());
@@ -95,7 +95,7 @@ async fn build_access(
     pipeline: &str,
     number: i64,
     permission: Permission,
-) -> Result<(PostgresPersistence, BuildRow), ApiError> {
+) -> Result<(PostgresStore, BuildRow), ApiError> {
     let (_, user) = authenticated(runtime, headers).await?;
     let store = persistence(runtime).await?;
     let project = project_access(&store.business_management(), &user, name, permission).await?;
@@ -108,7 +108,7 @@ async fn build_access(
 }
 
 async fn job_by_name(
-    store: &PostgresPersistence,
+    store: &PostgresStore,
     build: &BuildRow,
     name: &str,
     attempt: i32,

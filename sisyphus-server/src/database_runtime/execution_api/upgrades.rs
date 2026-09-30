@@ -7,12 +7,12 @@ use axum::{
     routing::{delete, get, post},
 };
 use futures::StreamExt;
-use sisyphus_persistence::agents::{
+use sisyphus_proto::agent::{ChannelMessage, channel_message::Kind};
+use sisyphus_store::agents::{
     PendingUpgrade, UpgradePackageMeta,
     upgrade_packages::{NewUpgradePackage, UpgradePackageStore, validate_package_name},
 };
-use sisyphus_persistence::{object_store::LocalObjectStore, security::audit::AuditEvent};
-use sisyphus_proto::agent::{ChannelMessage, channel_message::Kind};
+use sisyphus_store::{object_store::LocalObjectStore, security::audit::AuditEvent};
 
 use super::{Runtime, admin, context, response, write_allowed};
 use crate::api::agents::AgentResponse;
@@ -28,7 +28,7 @@ use crate::api::upgrade_packages::name_invalid;
 use crate::api::upgrade_packages::parse_package_filename;
 use crate::api::upgrade_packages::to_response;
 use crate::auth::token_hash;
-use sisyphus_persistence::database::now_ms;
+use sisyphus_store::database::now_ms;
 
 pub(super) fn router() -> Router<Runtime> {
     Router::new()
@@ -41,7 +41,7 @@ pub(super) fn router() -> Router<Runtime> {
 
 fn packages(
     runtime: &Runtime,
-    agents: sisyphus_persistence::agents::postgres::AgentRepo,
+    agents: sisyphus_store::agents::postgres::AgentRepo,
 ) -> UpgradePackageStore {
     UpgradePackageStore::postgres(
         agents,

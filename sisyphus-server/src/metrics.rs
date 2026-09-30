@@ -136,7 +136,7 @@ pub fn report_snapshot(s: &crate::snapshot::Snapshot) {
 }
 
 /// 将最近一次只读一致性检查结果灌入 `/metrics`；检查失败时不覆盖旧值。
-pub fn report_consistency(s: &sisyphus_persistence::maintenance::ConsistencyReport) {
+pub fn report_consistency(s: &sisyphus_store::maintenance::ConsistencyReport) {
     metrics::gauge!(STORAGE_CONSISTENCY_ISSUES).set(s.issue_count() as f64);
     metrics::gauge!(STORAGE_BACKLOG, "kind" => "uploads").set(s.backlog.pending_uploads as f64);
     metrics::gauge!(STORAGE_BACKLOG, "kind" => "multipart")

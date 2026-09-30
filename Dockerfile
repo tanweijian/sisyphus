@@ -29,6 +29,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY sisyphus-proto/ ./sisyphus-proto/
 COPY sisyphus-model/ ./sisyphus-model/
 COPY sisyphus-storage/ ./sisyphus-storage/
+COPY sisyphus-store/ ./sisyphus-store/
 COPY sisyphus-server/ ./sisyphus-server/
 COPY sisyphus-agent/ ./sisyphus-agent/
 COPY sisyphus-codegen/ ./sisyphus-codegen/

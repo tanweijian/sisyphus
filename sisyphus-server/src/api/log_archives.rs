@@ -12,7 +12,7 @@ use super::{
     error::{ApiError, ErrorBody},
     policy::{RequireGlobalAdmin, RequireViewer},
 };
-use sisyphus_persistence::logs::ArchiveStatus;
+use sisyphus_store::logs::ArchiveStatus;
 
 /// 管理列表可限定 Agent。
 #[derive(Deserialize, IntoParams)]

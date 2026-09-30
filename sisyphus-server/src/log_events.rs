@@ -1,4 +1,4 @@
-//! 日志事件与编解码由 sisyphus-persistence 持有。
+//! 日志事件与编解码由 sisyphus-store 持有。
 
 /// SSE 层合成的任务终态事件；不落库。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

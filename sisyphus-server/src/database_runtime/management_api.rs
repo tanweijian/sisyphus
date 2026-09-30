@@ -14,9 +14,9 @@ use sisyphus_model::{
     pipeline::Pipeline,
     role::{Permission, Role},
 };
-use sisyphus_persistence::postgres::ManagementStore;
-use sisyphus_persistence::security::postgres_identity::PostgresIdentity;
-use sisyphus_persistence::{
+use sisyphus_store::postgres::ManagementStore;
+use sisyphus_store::security::postgres_identity::PostgresIdentity;
+use sisyphus_store::{
     projects::{
         repository::{NewProject, Project, UpdateProject},
         triggers::{TriggerInput, TriggerKind, TriggerRow},
@@ -49,7 +49,7 @@ use crate::api::secrets::SecretNameResponse;
 use crate::api::triggers::CreateTriggerRequest;
 use crate::api::triggers::PatchTriggerRequest;
 use crate::security::ensure_master_key;
-use sisyphus_persistence::database::now_ms;
+use sisyphus_store::database::now_ms;
 
 pub(super) fn router() -> Router<Runtime> {
     Router::new()
@@ -745,7 +745,7 @@ async fn scm_probe(
     }
     let cred = scm_cred(req.username.as_deref(), req.password.as_deref());
     let head = match req.scm_type.into() {
-        sisyphus_persistence::projects::repository::ScmType::Git => crate::scm::git_ls_remote_head(
+        sisyphus_store::projects::repository::ScmType::Git => crate::scm::git_ls_remote_head(
             &req.scm_url,
             cred.as_ref(),
             &crate::scm::ScmBins::default(),
@@ -753,14 +753,14 @@ async fn scm_probe(
         .await
         .map(|(sha, _)| sha)
         .map_err(scm_probe_error)?,
-        sisyphus_persistence::projects::repository::ScmType::Svn => crate::scm::svn_info_revision(
+        sisyphus_store::projects::repository::ScmType::Svn => crate::scm::svn_info_revision(
             &req.scm_url,
             cred.as_ref(),
             &crate::scm::ScmBins::default(),
         )
         .await
         .map_err(scm_probe_error)?,
-        sisyphus_persistence::projects::repository::ScmType::None => None,
+        sisyphus_store::projects::repository::ScmType::None => None,
     };
     Ok(Json(crate::api::scm::ScmProbeResponse { head }))
 }
@@ -800,7 +800,7 @@ async fn test_connection(
     let (user, store) = context(&runtime, &headers).await?;
     let project = project_access(&store, &user, &name, Permission::Manage).await?;
     require_write(&headers)?;
-    if project.scm_type == sisyphus_persistence::projects::repository::ScmType::None {
+    if project.scm_type == sisyphus_store::projects::repository::ScmType::None {
         return Ok(Json(crate::api::scm::ScmProbeResponse { head: None }));
     }
     let row = store.get_scm_credential(project.id).await?;
@@ -809,7 +809,7 @@ async fn test_connection(
     let cred = crate::scm::resolve_plain_cred(row, &key)
         .map_err(|e| ApiError::internal("scm credential decrypt", &e))?;
     let head = match project.scm_type {
-        sisyphus_persistence::projects::repository::ScmType::Git => crate::scm::git_ls_remote_head(
+        sisyphus_store::projects::repository::ScmType::Git => crate::scm::git_ls_remote_head(
             &project.scm_url,
             cred.as_ref(),
             &crate::scm::ScmBins::default(),
@@ -817,14 +817,14 @@ async fn test_connection(
         .await
         .map(|(sha, _)| sha)
         .map_err(scm_probe_error)?,
-        sisyphus_persistence::projects::repository::ScmType::Svn => crate::scm::svn_info_revision(
+        sisyphus_store::projects::repository::ScmType::Svn => crate::scm::svn_info_revision(
             &project.scm_url,
             cred.as_ref(),
             &crate::scm::ScmBins::default(),
         )
         .await
         .map_err(scm_probe_error)?,
-        sisyphus_persistence::projects::repository::ScmType::None => None,
+        sisyphus_store::projects::repository::ScmType::None => None,
     };
     Ok(Json(crate::api::scm::ScmProbeResponse { head }))
 }
@@ -959,7 +959,7 @@ async fn create_trigger(
         crate::api::triggers::TriggerKindDto::Poll => TriggerKind::Poll,
     };
     if kind == TriggerKind::Poll
-        && project.scm_type == sisyphus_persistence::projects::repository::ScmType::None
+        && project.scm_type == sisyphus_store::projects::repository::ScmType::None
     {
         return Err(ApiError::validation(
             "无 SCM 项目不支持 poll 触发器",
@@ -1034,4 +1034,4 @@ async fn patch_trigger(
     )?))
 }
 
-use sisyphus_persistence::artifacts::postgres_deletions::DeletionJob;
+use sisyphus_store::artifacts::postgres_deletions::DeletionJob;

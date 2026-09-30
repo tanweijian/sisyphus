@@ -62,8 +62,8 @@ use axum::http::Uri;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
-use sisyphus_persistence::{
-    SqlitePersistence,
+use sisyphus_store::{
+    SqliteStore,
     execution::{BuildRepo, JobRepo},
     triggers::TriggerRepo as PersistenceTriggerRepo,
 };
@@ -81,32 +81,32 @@ use crate::events::EventBus;
 use crate::grpc::SessionRegistry;
 use crate::security::MasterKey;
 use crate::setup_access::SetupAccess;
-use sisyphus_persistence::agents::sqlite::AgentRepo;
-use sisyphus_persistence::agents::upgrade_packages::UpgradePackageStore;
-use sisyphus_persistence::artifacts::repository::ArtifactMetadataRepo;
-use sisyphus_persistence::artifacts::repository::LocalDiskArtifactStore;
-use sisyphus_persistence::logs::BuildLogStore;
-use sisyphus_persistence::logs::LocalLogArchiveStore;
-use sisyphus_persistence::object_store::S3Client;
-use sisyphus_persistence::projects::favorites::FavoriteRepo;
-use sisyphus_persistence::projects::members::MemberRepo;
-use sisyphus_persistence::projects::pipelines::PipelineRepo;
-use sisyphus_persistence::projects::repository::ProjectRepo;
-use sisyphus_persistence::projects::scm_credentials::ScmCredentialRepo;
-use sisyphus_persistence::projects::secrets::SecretRepo;
-use sisyphus_persistence::security::audit::AuditRepo;
-use sisyphus_persistence::security::sessions::SessionRepo;
-use sisyphus_persistence::security::tokens::PatRepo;
-use sisyphus_persistence::security::users::UserRepo;
-use sisyphus_persistence::smtp_config::SmtpConfigRepo;
 use sisyphus_storage::object_store::LocalObjectStore;
+use sisyphus_store::agents::sqlite::AgentRepo;
+use sisyphus_store::agents::upgrade_packages::UpgradePackageStore;
+use sisyphus_store::artifacts::repository::ArtifactMetadataRepo;
+use sisyphus_store::artifacts::repository::LocalDiskArtifactStore;
+use sisyphus_store::logs::BuildLogStore;
+use sisyphus_store::logs::LocalLogArchiveStore;
+use sisyphus_store::object_store::S3Client;
+use sisyphus_store::projects::favorites::FavoriteRepo;
+use sisyphus_store::projects::members::MemberRepo;
+use sisyphus_store::projects::pipelines::PipelineRepo;
+use sisyphus_store::projects::repository::ProjectRepo;
+use sisyphus_store::projects::scm_credentials::ScmCredentialRepo;
+use sisyphus_store::projects::secrets::SecretRepo;
+use sisyphus_store::security::audit::AuditRepo;
+use sisyphus_store::security::sessions::SessionRepo;
+use sisyphus_store::security::tokens::PatRepo;
+use sisyphus_store::security::users::UserRepo;
+use sisyphus_store::smtp_config::SmtpConfigRepo;
 
 /// REST 层共享状态：从同一存储组合根注入业务能力。
 #[derive(Debug, Clone)]
 pub struct AppState {
     /// Business persistence composition root.  Execution and trigger repos are
     /// obtained from here so API/Engine/Scheduler share one contract.
-    pub persistence: SqlitePersistence,
+    pub persistence: SqliteStore,
     /// 同一后端的业务存储能力。
     /// Build repository owned by the persistence layer.
     pub builds: BuildRepo,
@@ -164,7 +164,7 @@ pub struct AppState {
     /// 产物元数据仓储（票 #74，ADR-0004）：上传完成记行、列表/下载查询。
     pub artifact_meta: ArtifactMetadataRepo,
     /// 产物/项目异步删除任务：持久化 deleting 标记、失败与重试状态。
-    pub deletions: sisyphus_persistence::artifacts::deletions::DeletionRepo,
+    pub deletions: sisyphus_store::artifacts::deletions::DeletionRepo,
     /// Persistence-owned upgrade metadata and generic object body workflow.
     /// Local bodies retain data/upgrade-packages/<package_name> (ADR-0017).
     pub upgrade_packages: UpgradePackageStore,
@@ -221,14 +221,14 @@ impl AppState {
     /// 新的进程启动路径应使用 [`crate::Server::from_config`]，避免让 HTTP
     /// 状态成为 gRPC 或后台任务的依赖容器。
     pub async fn from_persistence(
-        persistence: SqlitePersistence,
+        persistence: SqliteStore,
         data_dir: PathBuf,
         registration_enabled: bool,
         master_key: MasterKey,
         poll_interval_minutes: i64,
         retention_days: i64,
         metrics_auth: bool,
-    ) -> Result<Self, sisyphus_persistence::database::StoreError> {
+    ) -> Result<Self, sisyphus_store::database::StoreError> {
         Ok(crate::Server::from_persistence(
             persistence,
             data_dir,
@@ -245,14 +245,14 @@ impl AppState {
     /// Server 组合根的内部 HTTP 状态装配步骤。
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn assemble(
-        persistence: SqlitePersistence,
+        persistence: SqliteStore,
         data_dir: PathBuf,
         registration_enabled: bool,
         master_key: MasterKey,
         poll_interval_minutes: i64,
         retention_days: i64,
         metrics_auth: bool,
-    ) -> Result<Self, sisyphus_persistence::database::StoreError> {
+    ) -> Result<Self, sisyphus_store::database::StoreError> {
         let bus = EventBus::new();
         let users = persistence.users();
         let setup = Arc::new(users.clone());

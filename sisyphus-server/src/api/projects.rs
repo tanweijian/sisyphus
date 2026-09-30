@@ -17,10 +17,10 @@ use super::AppState;
 use super::auth::AuthContext;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::{RequireAdmin, RequireGlobalAdmin, RequireViewer};
-use sisyphus_persistence::projects::repository::NewProject;
-use sisyphus_persistence::projects::repository::Project;
-use sisyphus_persistence::projects::repository::ScmType;
-use sisyphus_persistence::projects::repository::UpdateProject;
+use sisyphus_store::projects::repository::NewProject;
+use sisyphus_store::projects::repository::Project;
+use sisyphus_store::projects::repository::ScmType;
+use sisyphus_store::projects::repository::UpdateProject;
 
 /// 仓库类型（API 形态；`git` / `svn` / `none`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -244,9 +244,9 @@ pub async fn create(
     state
         .audit
         .insert(
-            sisyphus_persistence::database::now_ms(),
+            sisyphus_store::database::now_ms(),
             &auth.username,
-            sisyphus_persistence::security::audit::AuditEvent::ProjectCreated,
+            sisyphus_store::security::audit::AuditEvent::ProjectCreated,
             Some(&project.name),
             None,
         )
@@ -267,15 +267,15 @@ pub async fn create(
                 scm_username.as_deref(),
                 scm_ciphertext.as_deref(),
                 &auth.username,
-                sisyphus_persistence::database::now_ms(),
+                sisyphus_store::database::now_ms(),
             )
             .await?;
         state
             .audit
             .insert(
-                sisyphus_persistence::database::now_ms(),
+                sisyphus_store::database::now_ms(),
                 &auth.username,
-                sisyphus_persistence::security::audit::AuditEvent::ScmCredentialSet,
+                sisyphus_store::security::audit::AuditEvent::ScmCredentialSet,
                 Some(&project.name),
                 Some(&serde_json::json!({ "action": "set" }).to_string()),
             )
@@ -358,7 +358,7 @@ pub async fn update(
     path = "/api/v1/projects/{name}",
     tag = "projects",
     responses(
-        (status = 202, description = "项目已冻结并进入异步删除", body = sisyphus_persistence::artifacts::deletions::DeletionJob),
+        (status = 202, description = "项目已冻结并进入异步删除", body = sisyphus_store::artifacts::deletions::DeletionJob),
         (status = 403, description = "仅全局管理员可删除项目", body = ErrorBody),
         (status = 404, description = "项目不存在", body = ErrorBody),
         (status = 409, description = "仍有排队或运行中的构建", body = ErrorBody),
@@ -371,7 +371,7 @@ pub async fn remove(
 ) -> Result<
     (
         StatusCode,
-        Json<sisyphus_persistence::artifacts::deletions::DeletionJob>,
+        Json<sisyphus_store::artifacts::deletions::DeletionJob>,
     ),
     ApiError,
 > {
@@ -386,10 +386,8 @@ pub async fn remove(
         .enqueue_project(project.id, &auth.username)
         .await
         .map_err(|error| match error {
-            sisyphus_persistence::database::StoreError::Conflict(message) => {
-                ApiError::conflict(message)
-            }
-            sisyphus_persistence::database::StoreError::NotFound(_) => {
+            sisyphus_store::database::StoreError::Conflict(message) => ApiError::conflict(message),
+            sisyphus_store::database::StoreError::NotFound(_) => {
                 ApiError::resource_not_found(format!("项目 {name} 不存在"))
             }
             other => ApiError::internal("项目删除入队", &other),
@@ -397,9 +395,9 @@ pub async fn remove(
     state
         .audit
         .insert(
-            sisyphus_persistence::database::now_ms(),
+            sisyphus_store::database::now_ms(),
             &auth.username,
-            sisyphus_persistence::security::audit::AuditEvent::ProjectDeletionRequested,
+            sisyphus_store::security::audit::AuditEvent::ProjectDeletionRequested,
             Some(&name),
             Some(&serde_json::json!({ "deletion_id": job.id }).to_string()),
         )

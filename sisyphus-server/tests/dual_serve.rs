@@ -29,7 +29,7 @@ async fn rest_and_grpc_serve_side_by_side() {
     )
     .expect("测试主密钥");
     let state = api::AppState::from_persistence(
-        sisyphus_persistence::SqlitePersistence::from_database(
+        sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool),
         ),
         dir.path().to_path_buf(),
@@ -49,7 +49,7 @@ async fn rest_and_grpc_serve_side_by_side() {
     let code = sisyphus_server::auth::generate_register_code();
     state
         .agents
-        .create(sisyphus_persistence::agents::sqlite::NewAgent {
+        .create(sisyphus_store::agents::sqlite::NewAgent {
             name: "smoke-agent".into(),
             token_hash: sisyphus_server::auth::token_hash(&token),
             system_labels: "[]".into(),

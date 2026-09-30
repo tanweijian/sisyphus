@@ -13,7 +13,7 @@ use super::{
     error::ApiError,
     policy::{RequireAdmin, RequireGlobalAdmin},
 };
-use sisyphus_persistence::artifacts::deletions::DeletionJob;
+use sisyphus_store::artifacts::deletions::DeletionJob;
 
 #[derive(Debug, Serialize, ToSchema)]
 /// 删除任务列表响应。

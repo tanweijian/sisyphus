@@ -21,11 +21,11 @@ use std::time::Duration;
 use axum::http::StatusCode;
 
 use common::{TestApp, body_json, cookie_of, req_with_cookie};
-use sisyphus_persistence::execution::builds::BuildStatus;
 use sisyphus_server::events::Event;
 use sisyphus_server::notify::{
     MailMessage, MailSendError, MailSender, SmtpConnection, spawn_notifier,
 };
+use sisyphus_store::execution::builds::BuildStatus;
 use tokio::sync::mpsc;
 
 /// 普通用户共用密码（与 authorization.rs 同形）。
@@ -368,7 +368,7 @@ async fn send_failure_does_not_retry_or_fail_build() {
     assert_eq!(sender.count(), 1, "发送失败后不应重试（仍 1 次）");
 
     // 不判败：构建行状态仍为 engine 判定的 Failed（终态），发送失败不改构建状态。
-    let row = sisyphus_persistence::execution::builds::BuildRepo::new(app.pool.clone())
+    let row = sisyphus_store::execution::builds::BuildRepo::new(app.pool.clone())
         .get(build_id)
         .await
         .expect("查")

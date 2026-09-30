@@ -26,8 +26,8 @@ use super::AppState;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::{RequireAdmin, RequireGlobalAdmin};
 use crate::scm::{self, PlainScmCred, ProbeError, ScmBins};
-use sisyphus_persistence::database::now_ms;
-use sisyphus_persistence::projects::repository::ScmType;
+use sisyphus_store::database::now_ms;
+use sisyphus_store::projects::repository::ScmType;
 
 // ---------------------------------------------------------------------------
 // DTO
@@ -253,7 +253,7 @@ pub async fn put_scm_credential(
         .insert(
             now_ms(),
             &access.operator,
-            sisyphus_persistence::security::audit::AuditEvent::ScmCredentialSet,
+            sisyphus_store::security::audit::AuditEvent::ScmCredentialSet,
             Some(&access.project.name),
             Some(
                 &serde_json::json!({ "action": if clearing { "clear" } else { "set" } })

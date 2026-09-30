@@ -1,7 +1,7 @@
 //! PAT 与 Bearer 认证进程内集成（票 B2b-T3 AC，Router 缝）：创建一次性
 //! 回显 / 列表无值形态、Bearer 与 cookie 同权重放全部业务端点、格式错 /
 //! 吊销 / 过期 / 属主被禁一律 401、Bearer 免 CSRF、登出通道语义。
-//! store 缝（哈希落库、唯一约束、吊销删行）见 sisyphus_persistence::tokens 单测。
+//! store 缝（哈希落库、唯一约束、吊销删行）见 sisyphus_store::tokens 单测。
 
 use axum::http::{StatusCode, header};
 use axum::response::Response;

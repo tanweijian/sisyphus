@@ -3,7 +3,7 @@
 //! 这是 PAT 垂直切片的第一个应用 seam：两种数据库后端只在适配器处有
 //! 差异，创建、列表、吊销的规则、令牌生命周期和审计副作用统一在这里。
 
-use sisyphus_persistence::{
+use sisyphus_store::{
     database::StoreError,
     security::{
         audit::{AuditEvent, AuditRepo},
@@ -262,7 +262,7 @@ mod tests {
     async fn application_contract_covers_validation_lifecycle_and_audit() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
         let dir = tempfile::tempdir_in(root).expect("data dir");
-        let persistence = sisyphus_persistence::SqlitePersistence::open(dir.path())
+        let persistence = sisyphus_store::SqliteStore::open(dir.path())
             .await
             .expect("migration");
         let user = persistence
@@ -313,7 +313,7 @@ mod tests {
         let events = persistence
             .audit()
             .query(
-                &sisyphus_persistence::security::audit::AuditQuery {
+                &sisyphus_store::security::audit::AuditQuery {
                     event: None,
                     user: None,
                     project: None,
