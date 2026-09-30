@@ -11,18 +11,17 @@ use sisyphus_proto::{
     version,
 };
 use sisyphus_store::{
-    agents::postgres::AgentRepo,
+    database::now_ms,
+    execution::jobs::{DependencyState, JobStatus},
+};
+use sisyphus_store::{
     logs::{
         self, LogStore,
         postgres::{ChunkRepository, log_archives::LocalLogArchiveStore},
     },
     postgres::ExecutionStore,
 };
-use sisyphus_store::{
-    database::now_ms,
-    execution::jobs::{DependencyState, JobStatus},
-};
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::{RwLock, mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
 
@@ -31,8 +30,8 @@ use crate::{
     auth::token_hash,
     engine::ResolvedJobSpec,
     grpc::{
-        HEARTBEAT_TIMEOUT_MS, disk_usage_json, job_spec_message, map_job_phase, map_upgrade_phase,
-        system_labels_from_metadata,
+        AwaitError, AwaitKind, HEARTBEAT_TIMEOUT_MS, disk_usage_json, job_spec_message,
+        map_job_phase, map_upgrade_phase, system_labels_from_metadata,
     },
 };
 
@@ -44,14 +43,43 @@ type LogWatchers = HashMap<(i64, String, i32), (usize, u64)>;
 pub(super) struct PgSessions {
     channels: Arc<RwLock<HashMap<i64, Outbound>>>,
     log_watchers: Arc<RwLock<LogWatchers>>,
+    pending: Arc<RwLock<HashMap<(i64, AwaitKind), oneshot::Sender<ChannelMessage>>>>,
 }
 
 impl PgSessions {
-    pub(super) async fn send(&self, agent_id: i64, message: ChannelMessage) -> bool {
+    pub(crate) async fn send(&self, agent_id: i64, message: ChannelMessage) -> bool {
         let sender = self.channels.read().await.get(&agent_id).cloned();
         match sender {
             Some(sender) => sender.send(Ok(message)).await.is_ok(),
             None => false,
+        }
+    }
+
+    pub(crate) async fn send_and_await(
+        &self,
+        agent_id: i64,
+        message: ChannelMessage,
+        kind: AwaitKind,
+    ) -> Result<ChannelMessage, AwaitError> {
+        let (tx, rx) = oneshot::channel();
+        self.pending.write().await.insert((agent_id, kind), tx);
+        if !self.send(agent_id, message).await {
+            self.pending.write().await.remove(&(agent_id, kind));
+            return Err(AwaitError::Offline);
+        }
+        match tokio::time::timeout(Duration::from_secs(15), rx).await {
+            Ok(Ok(message)) => Ok(message),
+            Ok(Err(_)) => Err(AwaitError::Offline),
+            Err(_) => {
+                self.pending.write().await.remove(&(agent_id, kind));
+                Err(AwaitError::Timeout)
+            }
+        }
+    }
+
+    async fn fulfill(&self, agent_id: i64, kind: AwaitKind, message: ChannelMessage) {
+        if let Some(tx) = self.pending.write().await.remove(&(agent_id, kind)) {
+            let _ = tx.send(message);
         }
     }
 
@@ -82,6 +110,10 @@ impl PgSessions {
             .is_some_and(|current| current.same_channel(sender))
         {
             channels.remove(&agent_id);
+            self.pending
+                .write()
+                .await
+                .retain(|(id, _), _| *id != agent_id);
         }
     }
 
@@ -157,6 +189,22 @@ impl PgSessions {
     }
 }
 
+#[async_trait::async_trait]
+impl crate::application::agents::AgentSessions for PgSessions {
+    async fn send(&self, agent_id: i64, message: ChannelMessage) -> Result<bool, String> {
+        Ok(PgSessions::send(self, agent_id, message).await)
+    }
+
+    async fn send_and_await(
+        &self,
+        agent_id: i64,
+        message: ChannelMessage,
+        kind: AwaitKind,
+    ) -> Result<ChannelMessage, AwaitError> {
+        PgSessions::send_and_await(self, agent_id, message, kind).await
+    }
+}
+
 pub(super) struct PgAgentChannel {
     runtime: Runtime,
     sessions: PgSessions,
@@ -219,14 +267,14 @@ impl AgentChannel for PgAgentChannel {
             return Err(Status::unavailable("PostgreSQL Setup 尚未完成"));
         }
         let execution = store.execution();
-        let agents = store.agents();
+        let agents = self.runtime.agent_app.clone();
         let agent = agents
-            .agent_by_token(&hash)
+            .find_active_by_hash(&hash)
             .await
             .map_err(|error| Status::internal(error.to_string()))?
             .ok_or_else(|| Status::unauthenticated("Agent token 无效或已停用"))?;
         agents
-            .mark_agent_online(agent.id, &labels, None, now_ms())
+            .mark_online(agent.id, &labels, now_ms())
             .await
             .map_err(|error| Status::internal(error.to_string()))?;
         let current = crate::agent_protocol::agent_version(&version);
@@ -322,7 +370,7 @@ fn cancel_message(job: &sisyphus_store::execution::jobs::JobRow) -> ChannelMessa
 
 struct Session {
     execution: ExecutionStore,
-    agents: AgentRepo,
+    agents: crate::application::agents::Application,
     engine: PgEngine,
     sessions: PgSessions,
     agent_id: i64,
@@ -351,7 +399,7 @@ async fn session_loop(session: Session, mut inbound: Streaming<ChannelMessage>) 
             break;
         }
         // A disabled Agent is rejected on its next frame, including non-heartbeat frames.
-        if !matches!(agents.agent_by_token(&hash).await, Ok(Some(_))) {
+        if !matches!(agents.find_active_by_hash(&hash).await, Ok(Some(_))) {
             break;
         }
         match message.kind {
@@ -359,7 +407,7 @@ async fn session_loop(session: Session, mut inbound: Streaming<ChannelMessage>) 
                 let disk = beat.disk.map(disk_usage_json);
                 if !matches!(
                     agents
-                        .agent_heartbeat(agent_id, &labels, disk.as_deref(), now_ms())
+                        .heartbeat(agent_id, &labels, disk.as_deref(), now_ms())
                         .await,
                     Ok(true)
                 ) {
@@ -376,7 +424,7 @@ async fn session_loop(session: Session, mut inbound: Streaming<ChannelMessage>) 
                         last_error: (!usage.last_error.is_empty()).then_some(usage.last_error),
                         reported_at: now_ms(),
                     };
-                    if let Err(error) = agents.report_agent_log_buffer(agent_id, &report).await {
+                    if let Err(error) = agents.report_log_buffer(agent_id, &report).await {
                         tracing::warn!(agent_id, %error, "PostgreSQL log buffer report failed");
                     }
                 }
@@ -498,6 +546,28 @@ async fn session_loop(session: Session, mut inbound: Streaming<ChannelMessage>) 
                     let _ = agents.clear_upgrade_state(agent_id).await;
                 }
             }
+            Some(Kind::WorkspaceList(list)) => {
+                sessions
+                    .fulfill(
+                        agent_id,
+                        AwaitKind::WorkspaceList,
+                        ChannelMessage {
+                            kind: Some(Kind::WorkspaceList(list)),
+                        },
+                    )
+                    .await;
+            }
+            Some(Kind::CacheList(list)) => {
+                sessions
+                    .fulfill(
+                        agent_id,
+                        AwaitKind::CacheList,
+                        ChannelMessage {
+                            kind: Some(Kind::CacheList(list)),
+                        },
+                    )
+                    .await;
+            }
             _ => {}
         }
     }
@@ -521,7 +591,7 @@ pub(super) async fn scheduler_loop(runtime: Runtime, sessions: PgSessions) {
             continue;
         }
         let execution = store.execution();
-        let agents = store.agents();
+        let agents = runtime.agent_app.clone();
         let engine = PgEngine::new(
             store.clone(),
             runtime.config.master_key_path.clone(),
@@ -543,15 +613,15 @@ pub(super) async fn scheduler_loop(runtime: Runtime, sessions: PgSessions) {
 
 pub(super) async fn scheduler_pass(
     execution: &ExecutionStore,
-    agents: &AgentRepo,
+    agents: &crate::application::agents::Application,
     engine: &PgEngine,
     sessions: &PgSessions,
     orphan_grace_ms: i64,
 ) -> Result<(), sisyphus_store::database::StoreError> {
     let at = now_ms();
-    for agent in agents.online_agents().await? {
+    for agent in agents.list_online().await? {
         if at - agent.last_seen_at.unwrap_or(0) >= HEARTBEAT_TIMEOUT_MS {
-            agents.mark_agent_offline(agent.id, at).await?;
+            agents.mark_offline(agent.id, at).await?;
             execution.agent_offline_to_unknown(agent.id, at).await?;
         }
     }
@@ -580,13 +650,13 @@ pub(super) async fn scheduler_pass(
         }
         let required: Vec<String> = serde_json::from_str(&job.labels)
             .map_err(sisyphus_store::database::StoreError::DefinitionJson)?;
-        let candidates = agents.match_agents(job.agent_id, &required).await?;
+        let candidates = agents.match_candidates(job.agent_id, &required).await?;
         if candidates.is_empty() {
             execution
                 .set_job_waiting(
                     job.id,
                     Some(&crate::sched::waiting_reason(
-                        &agents.list_agents().await?,
+                        &agents.list().await?,
                         &required,
                     )?),
                 )

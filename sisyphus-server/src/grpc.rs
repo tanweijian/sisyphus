@@ -46,9 +46,7 @@ use crate::auth::token_hash;
 use crate::engine::{ResolvedJobSpec, ResolvedStep, Vcs};
 use crate::events::{Event, EventBus};
 use crate::sched::{JobDispatcher, SchedError, SchedulerHandle};
-use crate::server::AgentLogBufferReports;
 use sisyphus_store::agents::sqlite::AgentDiskUsage;
-use sisyphus_store::agents::sqlite::AgentRepo;
 use sisyphus_store::agents::sqlite::VolumeUsage;
 use sisyphus_store::database::now_ms;
 use sisyphus_store::execution::{JobRepo, JobRow};
@@ -75,8 +73,7 @@ const META_LOG_SUBSCRIBE: &str = "x-sisyphus-log-subscribe";
 /// Agent gRPC adapter 与心跳扫描实际需要的进程能力。
 #[derive(Debug, Clone)]
 pub struct GrpcRuntime {
-    log_buffer_reports: AgentLogBufferReports,
-    agents: AgentRepo,
+    agents: crate::application::agents::Application,
     jobs: JobRepo,
     logs: BuildLogStore,
     log_archives: LocalLogArchiveStore,
@@ -86,8 +83,7 @@ pub struct GrpcRuntime {
 
 impl GrpcRuntime {
     pub(crate) fn new(
-        log_buffer_reports: AgentLogBufferReports,
-        agents: AgentRepo,
+        agents: crate::application::agents::Application,
         jobs: JobRepo,
         logs: BuildLogStore,
         log_archives: LocalLogArchiveStore,
@@ -95,7 +91,6 @@ impl GrpcRuntime {
         agent_sessions: Arc<SessionRegistry>,
     ) -> Self {
         Self {
-            log_buffer_reports,
             agents,
             jobs,
             logs,
@@ -721,7 +716,7 @@ impl AgentChannel for AgentChannelService {
         // 每次连接重写；max_concurrency 保持管理员设定，本批无建议并发）。
         self.state
             .agents
-            .mark_online(agent.id, &labels_json, None, now_ms())
+            .mark_online(agent.id, &labels_json, now_ms())
             .await
             .map_err(|e| Status::internal(format!("上线落库失败：{e}")))?;
 
@@ -761,7 +756,6 @@ impl AgentChannel for AgentChannelService {
             agent_id: agent.id,
             name: agent.name.clone(),
         });
-
         // 会话任务：回发握手确认 → 逐帧处理（心跳落库 + 停用踢线复核 +
         // 任务面转发）；对端关流/断开或停用即退出（下线由 45s 扫描兜底，
         // 通道断开不抢跑）。
@@ -806,6 +800,21 @@ async fn session_loop(
         state.agent_sessions.unregister(agent_id, &tx).await;
         crate::metrics::record_grpc_disconnect("handshake_fail");
         return; // 对端已断开，会话无意义
+    }
+    // 升级指令先落 pending_upgrade；Agent 离线期间签发的指令在重连后
+    // 通过同一会话补发。握手回执必须先发，避免旧 Agent 将升级帧当作首帧。
+    if let Ok(Some(command)) = state.agents.pending_upgrade_for(agent_id).await {
+        let _ = state
+            .agent_sessions
+            .send(
+                agent_id,
+                ChannelMessage {
+                    kind: Some(Kind::Upgrade(crate::agent_protocol::upgrade_command(
+                        &command,
+                    ))),
+                },
+            )
+            .await;
     }
 
     loop {
@@ -855,7 +864,7 @@ async fn session_loop(
                         last_error: (!usage.last_error.is_empty()).then_some(usage.last_error),
                         reported_at: now_ms(),
                     };
-                    if let Err(error) = state.log_buffer_reports.report(agent_id, &report).await {
+                    if let Err(error) = state.agents.report_log_buffer(agent_id, &report).await {
                         tracing::warn!(agent_id, error = %error, "日志缓冲报告落库失败");
                     }
                 }

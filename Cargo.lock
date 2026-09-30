@@ -2723,27 +2723,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sisyphus-store"
-version = "0.1.0"
-dependencies = [
- "base64ct",
- "chrono",
- "flate2",
- "futures",
- "rand_core 0.6.4",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sisyphus-model",
- "sisyphus-storage",
- "sqlx",
- "tempfile",
- "tokio",
- "tracing",
- "utoipa",
-]
-
-[[package]]
 name = "sisyphus-proto"
 version = "0.1.0"
 dependencies = [
@@ -2763,6 +2742,7 @@ name = "sisyphus-server"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "async-trait",
  "axum",
  "base64ct",
  "chacha20poly1305",
@@ -2783,9 +2763,9 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sisyphus-model",
- "sisyphus-store",
  "sisyphus-proto",
  "sisyphus-storage",
+ "sisyphus-store",
  "sqlx",
  "tempfile",
  "tokio",
@@ -2814,6 +2794,27 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "sisyphus-store"
+version = "0.1.0"
+dependencies = [
+ "base64ct",
+ "chrono",
+ "flate2",
+ "futures",
+ "rand_core 0.6.4",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sisyphus-model",
+ "sisyphus-storage",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "utoipa",
 ]
 
 [[package]]

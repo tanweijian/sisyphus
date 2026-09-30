@@ -33,15 +33,16 @@
 //! tonic，见 `grpc::GrpcDispatcher`），测试面注入内存 fake——proto 缝 fake
 //! Agent 闭环在真实 tonic 装配下驱动本模块。
 
-use std::collections::HashSet;
 use std::sync::Arc;
+use std::{collections::HashSet, path::PathBuf};
 
 use sisyphus_store::SqliteStore;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::application::agents::Application as AgentApplication;
 use crate::engine::Engine;
 use crate::events::{Event, EventBus};
-use sisyphus_store::agents::sqlite::AgentRepo;
+use crate::grpc::SessionRegistry;
 use sisyphus_store::agents::sqlite::AgentRow;
 use sisyphus_store::database::StoreError;
 use sisyphus_store::database::now_ms;
@@ -215,7 +216,7 @@ pub struct Scheduler {
     engine: Engine,
     builds: BuildRepo,
     jobs: JobRepo,
-    agents: AgentRepo,
+    agents: AgentApplication,
     projects: ProjectRepo,
     /// 同一组合根提供调度所需的仓储和指标快照。
     persistence: SqliteStore,
@@ -241,7 +242,11 @@ impl Scheduler {
             engine,
             builds: persistence.builds(),
             jobs: persistence.jobs(),
-            agents: persistence.agents(),
+            agents: AgentApplication::sqlite(
+                persistence.clone(),
+                PathBuf::new(),
+                Arc::new(SessionRegistry::new()),
+            ),
             projects: persistence.projects(),
             persistence: persistence.clone(),
             dispatcher,

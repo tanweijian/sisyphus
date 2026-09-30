@@ -24,6 +24,7 @@ use sisyphus_store::{
 
 use crate::api::error::ApiError;
 use crate::api::web;
+use crate::application::agents::Application as AgentApplication;
 use crate::application::identity::Application as IdentityApplication;
 use crate::application::management::Application as ManagementApplication;
 use crate::application::setup::Application as SetupApplication;
@@ -37,7 +38,6 @@ use crate::database_config::PostgresTls;
 use crate::setup_access::SetupAccess;
 use sisyphus_store::database::now_ms;
 
-mod execution_api;
 mod execution_grpc;
 mod management_api;
 mod object_api;
@@ -64,6 +64,7 @@ struct Runtime {
     setup_app: SetupApplication,
     identity_app: IdentityApplication,
     management_app: ManagementApplication,
+    agent_app: AgentApplication,
     sessions: execution_grpc::PgSessions,
     s3: Option<Arc<S3Client>>,
 }
@@ -77,21 +78,6 @@ fn identity_store(store: &PostgresStore) -> PostgresIdentity {
 }
 
 impl Runtime {
-    async fn audit(
-        &self,
-        ts: i64,
-        actor: &str,
-        event_type: &str,
-        project_name: Option<&str>,
-        detail: Option<&str>,
-    ) -> Result<(), sisyphus_store::database::StoreError> {
-        let guard = self.persistence.read().await;
-        let store = guard.as_ref().expect("ready");
-        identity_store(store)
-            .audit(ts, actor, event_type, project_name, detail)
-            .await
-    }
-
     async fn new(config: Config) -> Result<Self, PgError> {
         let identity_path = config.data_dir.join(INSTALLATION_ID_FILE);
         let complete_path = config.data_dir.join(INSTALLATION_COMPLETE_FILE);
@@ -176,6 +162,12 @@ impl Runtime {
         );
         let management_app =
             ManagementApplication::postgres(persistence.clone(), config.master_key_path.clone());
+        let sessions = execution_grpc::PgSessions::default();
+        let agent_app = AgentApplication::postgres(
+            persistence.clone(),
+            config.data_dir.join(crate::config::UPGRADE_PACKAGES_DIR),
+            Arc::new(sessions.clone()),
+        );
         Ok(Self {
             config,
             persistence,
@@ -183,7 +175,8 @@ impl Runtime {
             setup_app,
             identity_app,
             management_app,
-            sessions: execution_grpc::PgSessions::default(),
+            agent_app,
+            sessions,
             s3,
         })
     }
@@ -303,9 +296,28 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
 }
 
 fn router(runtime: Runtime, web_dir: PathBuf) -> Router {
+    let agent_protected = crate::api::agent_protected_routes::<Runtime>(runtime.agent_app.clone())
+        .route_layer(axum::middleware::from_fn(crate::api::csrf::csrf_protect))
+        .route_layer(axum::middleware::from_fn_with_state(
+            runtime.identity_app.clone(),
+            crate::api::auth::require_auth,
+        ));
+    let package_protected =
+        crate::api::upgrade_package_protected_routes::<Runtime>(runtime.agent_app.clone())
+            .route_layer(axum::middleware::from_fn(crate::api::csrf::csrf_protect))
+            .route_layer(axum::middleware::from_fn_with_state(
+                runtime.identity_app.clone(),
+                crate::api::auth::require_auth,
+            ));
     let v1 = crate::api::auth::setup_routes(runtime.setup_app.clone())
         .merge(crate::api::identity_public_routes::<Runtime>(
             runtime.identity_app.clone(),
+        ))
+        .merge(crate::api::agent_public_routes::<Runtime>(
+            runtime.agent_app.clone(),
+        ))
+        .merge(crate::api::upgrade_package_agent_routes::<Runtime>(
+            runtime.agent_app.clone(),
         ))
         .merge(crate::api::identity_protected_routes::<Runtime>(
             runtime.identity_app.clone(),
@@ -327,7 +339,8 @@ fn router(runtime: Runtime, web_dir: PathBuf) -> Router {
         .merge(
             Router::new()
                 .merge(management_api::router())
-                .merge(execution_api::router())
+                .merge(agent_protected)
+                .merge(package_protected)
                 .merge(object_api::router())
                 .route(
                     "/projects/{name}/pipelines/{pipeline}/builds/{number}",
@@ -1414,11 +1427,10 @@ mod tests {
             StatusCode::OK
         );
 
-        let created = execution_api::router()
-            .with_state(runtime.clone())
+        let created = router(runtime.clone(), PathBuf::new())
             .oneshot(api(
                 axum::http::Method::POST,
-                "/agents",
+                "/api/v1/agents",
                 r#"{"name":"runner","max_concurrency":1}"#,
             ))
             .await
@@ -1429,11 +1441,10 @@ mod tests {
             .unwrap();
         let created: Value = serde_json::from_slice(&bytes).unwrap();
         let code = created["register_code"].as_str().unwrap();
-        let registered = execution_api::router()
-            .with_state(runtime.clone())
+        let registered = router(runtime.clone(), PathBuf::new())
             .oneshot(api(
                 axum::http::Method::POST,
-                "/agent/register",
+                "/api/v1/agent/register",
                 &serde_json::json!({"name":"runner","register_code":code}).to_string(),
             ))
             .await
@@ -1444,11 +1455,10 @@ mod tests {
             .unwrap();
         let registered: Value = serde_json::from_slice(&bytes).unwrap();
         let token = registered["token"].as_str().unwrap();
-        let replay = execution_api::router()
-            .with_state(runtime.clone())
+        let replay = router(runtime.clone(), PathBuf::new())
             .oneshot(api(
                 axum::http::Method::POST,
-                "/agent/register",
+                "/api/v1/agent/register",
                 &serde_json::json!({"name":"runner","register_code":code}).to_string(),
             ))
             .await
@@ -1511,11 +1521,10 @@ mod tests {
             Some(Kind::Handshake(_))
         ));
 
-        let started = execution_api::router()
-            .with_state(runtime.clone())
+        let started = router(runtime.clone(), PathBuf::new())
             .oneshot(api(
                 axum::http::Method::POST,
-                "/projects/sample/pipelines/build/builds",
+                "/api/v1/projects/sample/pipelines/build/builds",
                 "{}",
             ))
             .await
@@ -1528,7 +1537,7 @@ mod tests {
             runtime.config.master_key_path.clone(),
             runtime.config.build_data_backend,
         );
-        let agents = store.agents();
+        let agents = runtime.agent_app.clone();
         execution_grpc::scheduler_pass(&execution, &agents, &engine, &sessions, 60_000)
             .await
             .unwrap();

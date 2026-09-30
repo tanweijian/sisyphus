@@ -27,7 +27,7 @@
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Extension, Path};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use sisyphus_proto::agent::{
@@ -38,26 +38,16 @@ use sisyphus_proto::agent::{
 };
 use utoipa::ToSchema;
 
-use super::AppState;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::RequireGlobalAdmin;
-use super::upgrade_packages::agent_download_path;
-use crate::auth::{TokenFamily, generate_register_code, generate_token, token_hash};
+use crate::application::agents::{
+    Application as AgentApplication, CreateInput, Error as AgentError, PatchInput, RegisterInput,
+};
 use crate::grpc::{AwaitError, AwaitKind};
 use sisyphus_store::agents::sqlite::AgentRow;
-use sisyphus_store::agents::sqlite::NewAgent;
-use sisyphus_store::agents::sqlite::PendingUpgrade;
 use sisyphus_store::agents::sqlite::VolumeUsage;
 use sisyphus_store::database::StoreError;
 use sisyphus_store::database::now_ms;
-use sisyphus_store::security::audit::AuditEvent;
-
-/// token/注册码哈希撞唯一约束的换值重试次数（32 字节随机碰撞，概率上不可达）。
-const TOKEN_ATTEMPTS: usize = 3;
-
-/// 注册码有效期（ADR-0010：一次性 + 24h 过期；过期/用掉后管理员可重新生成）。
-/// 建条目即签 24h（Unix 毫秒），注册端点兑码时校验。
-pub const REGISTER_CODE_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// 建 Agent 条目请求体（全局 admin）。
 #[derive(Debug, Deserialize, ToSchema)]
@@ -292,12 +282,6 @@ pub struct CacheListResponse {
     pub entries: Vec<CacheEntryDto>,
 }
 
-/// 升级指令中填给 Agent 的 `download_url`（共享构造，见
-/// [`super::upgrade_packages::agent_download_path`]——路由定义在那，此处只引用）。
-fn upgrade_download_url(package_name: &str) -> String {
-    agent_download_path(package_name)
-}
-
 /// 建 Agent 条目（全局 admin）：签发 token + 注册码，落库行（离线、未
 /// 停用；系统标签空——由首次连接上报）。
 #[utoipa::path(
@@ -313,72 +297,29 @@ fn upgrade_download_url(package_name: &str) -> String {
         (status = 422, description = "输入校验失败（名非空/字符集、标签形态、槽位 >= 1）", body = ErrorBody),
     )
 )]
-pub async fn create(
-    State(state): State<AppState>,
+pub(crate) async fn create(
+    Extension(app): Extension<AgentApplication>,
     RequireGlobalAdmin(auth): RequireGlobalAdmin,
     body: Bytes,
 ) -> Result<(StatusCode, Json<CreatedAgentResponse>), ApiError> {
     let req: CreateAgentRequest = parse_body(&body)?;
-    let name = req.name.trim();
-    validate_create(&req)?;
-
-    let custom_labels = serde_json::to_string(&req.custom_labels.unwrap_or_default())
-        .expect("标签 JSON 序列化恒可成功（纯字符串）");
-    let max_concurrency = req.max_concurrency.unwrap_or(1);
-
-    // 生成 → 哈希落库；撞唯一约束重试。名称冲突是确定性输入（重试不会
-    // 自愈），先以「名是否已存在」判定：存在 → 409；否则是 token/注册码
-    // 哈希碰撞（32 字节随机，概率上不可达）→ 换值重试。
-    for _ in 0..TOKEN_ATTEMPTS {
-        let token = generate_token(TokenFamily::Agent);
-        let register_code = generate_register_code();
-        let agent = state
-            .agents
-            .create(NewAgent {
-                name: name.into(),
-                token_hash: token_hash(&token),
-                system_labels: "[]".into(),
-                custom_labels: custom_labels.clone(),
-                max_concurrency,
-                register_code_hash: token_hash(&register_code),
-                register_code_expires_at: now_ms() + REGISTER_CODE_TTL_MS,
-            })
-            .await;
-        match agent {
-            Ok(agent) => {
-                // 审计（ADR-0015 清单：Agent 建立 + 注册码签发）——detail
-                // 记构建机名，token/注册码值永不落审计（与 PAT 同纪律）。
-                state
-                    .audit
-                    .insert(
-                        now_ms(),
-                        &auth.username,
-                        AuditEvent::AgentCreated,
-                        None,
-                        Some(&serde_json::json!({ "agent": agent.name }).to_string()),
-                    )
-                    .await?;
-                return Ok((
-                    StatusCode::CREATED,
-                    Json(CreatedAgentResponse {
-                        token,
-                        register_code,
-                        agent: to_response(&state, agent).await?,
-                    }),
-                ));
-            }
-            Err(StoreError::Unique(_)) => {
-                if state.agents.get_by_name(name).await?.is_some() {
-                    return Err(ApiError::conflict(format!("Agent 名已存在：{name}")));
-                }
-                continue; // 哈希碰撞，换值重试
-            }
-            Err(e) => return Err(e.into()),
-        }
-    }
-    Err(ApiError::internal(
-        "agent create",
-        &"连续撞唯一约束，随机源疑似异常",
+    let created = app
+        .create(CreateInput {
+            name: req.name,
+            custom_labels: req.custom_labels,
+            max_concurrency: req.max_concurrency,
+            now: now_ms(),
+            actor: auth.username,
+        })
+        .await
+        .map_err(map_agent_error)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(CreatedAgentResponse {
+            token: created.token,
+            register_code: created.register_code,
+            agent: to_response(&app, created.row).await?,
+        }),
     ))
 }
 
@@ -404,88 +345,44 @@ pub async fn create(
         (status = 422, description = "输入校验失败（name/register_code 非空）", body = ErrorBody),
     )
 )]
-pub async fn register(
-    State(state): State<AppState>,
+pub(crate) async fn register(
+    Extension(app): Extension<AgentApplication>,
     body: Bytes,
 ) -> Result<Json<RegisterAgentResponse>, ApiError> {
     let req: RegisterAgentRequest = parse_body(&body)?;
-    validate_register(&req)?;
-
-    // 哈希查行：无效注册码 404（与「行不存在」不区分，不借错误形态泄露）。
-    let agent = state
-        .agents
-        .find_by_register_code(&token_hash(&req.register_code))
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found("注册码无效"))?;
-
-    // 一次性：已用 409（含并发双换的败者——另一请求已兑）。
-    if agent.register_code_used {
-        return Err(ApiError::conflict("注册码已使用（一次性，兑完作废）"));
-    }
-    // 短有效期：过期 403（ADR-0010：一次性 + 24h 过期；迁移前旧行为空 =
-    // 不失效的遗留语义）。
-    if let Some(expires_at) = agent.register_code_expires_at
-        && now_ms() > expires_at
-    {
-        return Err(ApiError::forbidden("注册码已过期，请让管理员重新生成"));
-    }
-    // 停用即踢线：停用 Agent 不配发 token。
-    if agent.disabled {
-        return Err(ApiError::forbidden("Agent 已停用，无法注册"));
-    }
-
-    // 兑码：签发新 token 换旧 + 置已用（原子闸，条件含未停用 + 未过期——
-    // 防读后写前的 TOCTOU）。name 仅核对/审计——寻径以注册码哈希为准
-    // （注册码本身即高熵随机，name 不参与匹配）。
-    let now = now_ms();
-    let token = generate_token(TokenFamily::Agent);
-    let ok = state
-        .agents
-        .redeem_register_code(agent.id, &token_hash(&token), now)
-        .await?;
-    if !ok {
-        // 原子闸失败：并发被抢 / 兑码瞬间被停用 / 过期——读到的状态已过期，
-        // 按「已使用/已不可兑」兜底（被抢 409，停用/过期本就该拒）。
-        return Err(ApiError::conflict("注册码已使用（一次性，兑完作废）"));
-    }
-
-    // 审计（ADR-0015：注册码兑 token 入账）——actor 记 Agent 名（非认证
-    // 用户；detail 记构建机名，token/注册码值永不落审计）。
-    state
-        .audit
-        .insert(
-            now_ms(),
-            &agent.name,
-            AuditEvent::AgentRegistered,
-            None,
-            Some(&serde_json::json!({ "agent": agent.name }).to_string()),
-        )
-        .await?;
-
-    tracing::info!(agent = %agent.name, "agent 凭注册码兑 token 成功");
-    Ok(Json(RegisterAgentResponse { token }))
+    let registered = app
+        .register(RegisterInput {
+            name: req.name,
+            register_code: req.register_code,
+            now: now_ms(),
+        })
+        .await
+        .map_err(map_agent_error)?;
+    tracing::info!(agent = %registered.agent_name, "agent 凭注册码兑 token 成功");
+    Ok(Json(RegisterAgentResponse {
+        token: registered.token,
+    }))
 }
 
-/// 注册码兑 token 校验：name / register_code 非空（trim 后；注册码形态
-/// 不在此验——哈希无匹配即 404，形态脏与无效同判）。
-pub(crate) fn validate_register(req: &RegisterAgentRequest) -> Result<(), ApiError> {
-    let mut issues = Vec::new();
-    if req.name.trim().is_empty() {
-        issues.push(ValidationIssue {
-            path: "name".into(),
-            message: "构建机名不能为空".into(),
-        });
-    }
-    if req.register_code.trim().is_empty() {
-        issues.push(ValidationIssue {
-            path: "register_code".into(),
-            message: "注册码不能为空".into(),
-        });
-    }
-    if issues.is_empty() {
-        Ok(())
-    } else {
-        Err(ApiError::validation("注册输入校验失败", issues))
+fn map_agent_error(error: AgentError) -> ApiError {
+    match error {
+        AgentError::Validation(issues) => ApiError::validation(
+            "Agent 输入校验失败",
+            issues
+                .into_iter()
+                .map(|issue| ValidationIssue {
+                    path: issue.path,
+                    message: issue.message,
+                })
+                .collect(),
+        ),
+        AgentError::Conflict(message) => ApiError::conflict(message),
+        AgentError::NotFound(message) => ApiError::resource_not_found(message),
+        AgentError::Forbidden(message) => ApiError::forbidden(message),
+        AgentError::Storage(error) => ApiError::internal("agent application", &error),
+        AgentError::TokenGeneration => {
+            ApiError::internal("agent create", &"连续撞唯一约束，随机源疑似异常")
+        }
     }
 }
 
@@ -500,14 +397,14 @@ pub(crate) fn validate_register(req: &RegisterAgentRequest) -> Result<(), ApiErr
         (status = 403, description = "非全局管理员", body = ErrorBody),
     )
 )]
-pub async fn list(
-    State(state): State<AppState>,
+pub(crate) async fn list(
+    Extension(app): Extension<AgentApplication>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
 ) -> Result<Json<Vec<AgentResponse>>, ApiError> {
-    let rows = state.agents.list().await?;
+    let rows = app.list().await?;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        out.push(to_response(&state, row).await?);
+        out.push(to_response(&app, row).await?);
     }
     Ok(Json(out))
 }
@@ -525,17 +422,16 @@ pub async fn list(
         (status = 404, description = "Agent 不存在", body = ErrorBody),
     )
 )]
-pub async fn get_one(
-    State(state): State<AppState>,
+pub(crate) async fn get_one(
+    Extension(app): Extension<AgentApplication>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
     Path(name): Path<String>,
 ) -> Result<Json<AgentResponse>, ApiError> {
-    let row = state
-        .agents
+    let row = app
         .get_by_name(&name)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("Agent {name} 不存在")))?;
-    Ok(Json(to_response(&state, row).await?))
+    Ok(Json(to_response(&app, row).await?))
 }
 
 /// 启停 / 编辑（全局 admin）：字段均可选，只更新出现者。停用即踢线——
@@ -554,56 +450,25 @@ pub async fn get_one(
         (status = 422, description = "输入校验失败（标签形态、槽位 >= 1）", body = ErrorBody),
     )
 )]
-pub async fn patch(
-    State(state): State<AppState>,
+pub(crate) async fn patch(
+    Extension(app): Extension<AgentApplication>,
     RequireGlobalAdmin(auth): RequireGlobalAdmin,
     Path(name): Path<String>,
     body: Bytes,
 ) -> Result<Json<AgentResponse>, ApiError> {
     let req: PatchAgentRequest = parse_body(&body)?;
-    validate_patch(&req)?;
-
-    let row = state
-        .agents
-        .get_by_name(&name)
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found(format!("Agent {name} 不存在")))?;
-
-    if let Some(disabled) = req.disabled {
-        state.agents.set_disabled(row.id, disabled).await?;
-        // 审计（ADR-0015：token 吊销/恢复——停用即吊销踢线）——detail 记
-        // 构建机名（值永不落审计）。
-        state
-            .audit
-            .insert(
-                now_ms(),
-                &auth.username,
-                if disabled {
-                    AuditEvent::AgentDisabled
-                } else {
-                    AuditEvent::AgentEnabled
-                },
-                None,
-                Some(&serde_json::json!({ "agent": row.name }).to_string()),
-            )
-            .await?;
-    }
-    if req.max_concurrency.is_some() || req.custom_labels.is_some() {
-        let max_concurrency = req.max_concurrency.unwrap_or(row.max_concurrency);
-        let custom_labels = match &req.custom_labels {
-            Some(labels) => {
-                serde_json::to_string(labels).expect("标签 JSON 序列化恒可成功（纯字符串）")
-            }
-            None => row.custom_labels.clone(),
-        };
-        state
-            .agents
-            .update_spec(row.id, max_concurrency, &custom_labels)
-            .await?;
-    }
-
-    let updated = state.agents.get(row.id).await?.expect("刚更新的行必存在");
-    Ok(Json(to_response(&state, updated).await?))
+    let updated = app
+        .patch(PatchInput {
+            name,
+            disabled: req.disabled,
+            max_concurrency: req.max_concurrency,
+            custom_labels: req.custom_labels,
+            actor: auth.username,
+            now: now_ms(),
+        })
+        .await
+        .map_err(map_agent_error)?;
+    Ok(Json(to_response(&app, updated).await?))
 }
 
 // -----------------------------------------------------------------------
@@ -627,63 +492,23 @@ pub async fn patch(
         (status = 422, body = ErrorBody),
     )
 )]
-pub async fn upgrade_all(
-    State(state): State<AppState>,
+pub(crate) async fn upgrade_all(
+    Extension(app): Extension<AgentApplication>,
     RequireGlobalAdmin(auth): RequireGlobalAdmin,
     body: Bytes,
 ) -> Result<(StatusCode, Json<UpgradeIssuedSummary>), ApiError> {
     let req: UpgradeCommandRequest = parse_body(&body)?;
     validate_upgrade_request(&req)?;
-    let pkg = state
-        .upgrade_packages
-        .find(&req.package_name)
-        .await?
-        .ok_or_else(|| {
-            ApiError::resource_not_found(format!("升级包 {} 不存在", req.package_name))
-        })?;
-    let pending = PendingUpgrade {
-        package_name: pkg.package_name.clone(),
-        sha256: pkg.sha256.clone(),
-        download_url: upgrade_download_url(&pkg.package_name),
-    };
-    let cmd = upgrade_message(&pending);
-
-    let mut issued: u64 = 0;
-    let mut skipped: u64 = 0;
-    let mut targets: Vec<String> = Vec::new();
-    for agent in state.agents.list().await? {
-        if agent.disabled {
-            continue; // 停用 Agent 连不上，下发了也不送达
-        }
-        // 已在目标版本：跳过（免无谓排空重启；强制重装同版本是 v2 需求）。
-        if agent.agent_version().unwrap_or(None) == Some(pkg.version) {
-            skipped += 1;
-            continue;
-        }
-        state.agents.set_pending_upgrade(agent.id, &pending).await?;
-        // 在线即送、离线挂起（pending 已记，重连补发）；发送结果不区分送达/离线。
-        let _ = state.agent_sessions.send(agent.id, cmd.clone()).await;
-        issued += 1;
-        targets.push(agent.name);
-    }
-    state
-        .audit
-        .insert(
-            now_ms(),
-            &auth.username,
-            AuditEvent::UpgradeCommandIssued,
-            None,
-            Some(
-                &serde_json::json!({ "package": pkg.package_name, "agents": targets }).to_string(),
-            ),
-        )
-        .await?;
+    let issued = app
+        .upgrade_all(&req.package_name, &auth.username, now_ms())
+        .await
+        .map_err(map_agent_error)?;
     Ok((
         StatusCode::ACCEPTED,
         Json(UpgradeIssuedSummary {
-            package_name: pkg.package_name,
-            issued,
-            skipped,
+            package_name: issued.package_name,
+            issued: issued.issued,
+            skipped: issued.skipped,
         }),
     ))
 }
@@ -704,56 +529,21 @@ pub async fn upgrade_all(
         (status = 422, body = ErrorBody),
     )
 )]
-pub async fn upgrade_one(
-    State(state): State<AppState>,
+pub(crate) async fn upgrade_one(
+    Extension(app): Extension<AgentApplication>,
     RequireGlobalAdmin(auth): RequireGlobalAdmin,
     Path(name): Path<String>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<AgentResponse>), ApiError> {
     let req: UpgradeCommandRequest = parse_body(&body)?;
     validate_upgrade_request(&req)?;
-    let row = state
-        .agents
-        .get_by_name(&name)
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found(format!("Agent {name} 不存在")))?;
-    let pkg = state
-        .upgrade_packages
-        .find(&req.package_name)
-        .await?
-        .ok_or_else(|| {
-            ApiError::resource_not_found(format!("升级包 {} 不存在", req.package_name))
-        })?;
-    if row.agent_version().unwrap_or(None) == Some(pkg.version) {
-        return Err(ApiError::conflict(format!(
-            "Agent {name} 已在目标版本 {}.{}.{}",
-            pkg.version.major, pkg.version.minor, pkg.version.patch
-        )));
-    }
-    let pending = PendingUpgrade {
-        package_name: pkg.package_name.clone(),
-        sha256: pkg.sha256.clone(),
-        download_url: upgrade_download_url(&pkg.package_name),
-    };
-    state.agents.set_pending_upgrade(row.id, &pending).await?;
-    let _ = state
-        .agent_sessions
-        .send(row.id, upgrade_message(&pending))
-        .await;
-    state
-        .audit
-        .insert(
-            now_ms(),
-            &auth.username,
-            AuditEvent::UpgradeCommandIssued,
-            None,
-            Some(&serde_json::json!({ "package": pkg.package_name, "agents": [name] }).to_string()),
-        )
-        .await?;
-    let updated = state.agents.get(row.id).await?.expect("刚更新的行必存在");
+    let updated = app
+        .upgrade_one(&name, &req.package_name, &auth.username, now_ms())
+        .await
+        .map_err(map_agent_error)?;
     Ok((
         StatusCode::ACCEPTED,
-        Json(to_response(&state, updated).await?),
+        Json(to_response(&app, updated).await?),
     ))
 }
 
@@ -769,14 +559,6 @@ pub(crate) fn validate_upgrade_request(req: &UpgradeCommandRequest) -> Result<()
         ));
     }
     Ok(())
-}
-
-/// `PendingUpgrade` → 下行 `ChannelMessage`（UpgradeCommand）。三字段映射由
-/// [`crate::agent_protocol::upgrade_command`] 单点构造（与 sched 补发共用，免两处漂移）。
-fn upgrade_message(cmd: &PendingUpgrade) -> sisyphus_proto::agent::ChannelMessage {
-    sisyphus_proto::agent::ChannelMessage {
-        kind: Some(Kind::Upgrade(crate::agent_protocol::upgrade_command(cmd))),
-    }
 }
 
 // -----------------------------------------------------------------------
@@ -800,20 +582,19 @@ fn upgrade_message(cmd: &PendingUpgrade) -> sisyphus_proto::agent::ChannelMessag
         (status = 504, description = "Agent 在线但未在窗口内回响应", body = ErrorBody),
     )
 )]
-pub async fn workspace_list(
-    State(state): State<AppState>,
+pub(crate) async fn workspace_list(
+    Extension(app): Extension<AgentApplication>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
     Path(name): Path<String>,
 ) -> Result<Json<WorkspaceListResponse>, ApiError> {
-    let row = agent_row(&state, &name).await?;
+    let row = agent_row(&app, &name).await?;
     let msg = sisyphus_proto::agent::ChannelMessage {
         kind: Some(Kind::WorkspaceCmd(WorkspaceCommand {
             kind: Some(WorkspaceKind::List(WorkspaceListRequest {})),
         })),
     };
-    let resp = state
-        .agent_sessions
-        .send_and_await(row.id, msg, AwaitKind::WorkspaceList)
+    let resp = app
+        .sessions_send_and_await(row.id, msg, AwaitKind::WorkspaceList)
         .await
         .map_err(|e| await_to_api_error(e, &name))?;
     let list = match resp.kind {
@@ -854,14 +635,14 @@ pub async fn workspace_list(
         (status = 409, description = "Agent 离线", body = ErrorBody),
     )
 )]
-pub async fn workspace_clean(
-    State(state): State<AppState>,
+pub(crate) async fn workspace_clean(
+    Extension(app): Extension<AgentApplication>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
     Path(name): Path<String>,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
     let req: WorkspaceCleanRequest = parse_body(&body)?;
-    let row = agent_row(&state, &name).await?;
+    let row = agent_row(&app, &name).await?;
     let msg = sisyphus_proto::agent::ChannelMessage {
         kind: Some(Kind::WorkspaceCmd(WorkspaceCommand {
             kind: Some(WorkspaceKind::Clean(PWorkspaceClean {
@@ -870,7 +651,7 @@ pub async fn workspace_clean(
             })),
         })),
     };
-    deliver_fire_and_forget(&state, row.id, msg, &name).await
+    deliver_fire_and_forget(&app, row.id, msg, &name).await
 }
 
 /// 缓存列表（全局 admin；经通道往返）。
@@ -888,20 +669,19 @@ pub async fn workspace_clean(
         (status = 504, description = "Agent 在线但未在窗口内回响应", body = ErrorBody),
     )
 )]
-pub async fn cache_list(
-    State(state): State<AppState>,
+pub(crate) async fn cache_list(
+    Extension(app): Extension<AgentApplication>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
     Path(name): Path<String>,
 ) -> Result<Json<CacheListResponse>, ApiError> {
-    let row = agent_row(&state, &name).await?;
+    let row = agent_row(&app, &name).await?;
     let msg = sisyphus_proto::agent::ChannelMessage {
         kind: Some(Kind::CacheCmd(CacheCommand {
             kind: Some(CacheKind::List(CacheListRequest {})),
         })),
     };
-    let resp = state
-        .agent_sessions
-        .send_and_await(row.id, msg, AwaitKind::CacheList)
+    let resp = app
+        .sessions_send_and_await(row.id, msg, AwaitKind::CacheList)
         .await
         .map_err(|e| await_to_api_error(e, &name))?;
     let list = match resp.kind {
@@ -937,14 +717,14 @@ pub async fn cache_list(
         (status = 409, description = "Agent 离线", body = ErrorBody),
     )
 )]
-pub async fn cache_delete(
-    State(state): State<AppState>,
+pub(crate) async fn cache_delete(
+    Extension(app): Extension<AgentApplication>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
     Path(name): Path<String>,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
     let req: CacheDeleteRequest = parse_body(&body)?;
-    let row = agent_row(&state, &name).await?;
+    let row = agent_row(&app, &name).await?;
     let msg = sisyphus_proto::agent::ChannelMessage {
         kind: Some(Kind::CacheCmd(CacheCommand {
             kind: Some(CacheKind::Delete(PCacheDelete {
@@ -952,14 +732,12 @@ pub async fn cache_delete(
             })),
         })),
     };
-    deliver_fire_and_forget(&state, row.id, msg, &name).await
+    deliver_fire_and_forget(&app, row.id, msg, &name).await
 }
 
 /// 按名取 Agent 行（404 不存在）。
-async fn agent_row(state: &AppState, name: &str) -> Result<AgentRow, ApiError> {
-    state
-        .agents
-        .get_by_name(name)
+async fn agent_row(app: &AgentApplication, name: &str) -> Result<AgentRow, ApiError> {
+    app.get_by_name(name)
         .await?
         .ok_or_else(|| ApiError::resource_not_found(format!("Agent {name} 不存在")))
 }
@@ -976,12 +754,12 @@ fn await_to_api_error(e: AwaitError, name: &str) -> ApiError {
 
 /// fire-and-forget 指令下发：在线 → 202；离线 → 409；通道错误 → 500。
 async fn deliver_fire_and_forget(
-    state: &AppState,
+    app: &AgentApplication,
     agent_id: i64,
     msg: sisyphus_proto::agent::ChannelMessage,
     name: &str,
 ) -> Result<StatusCode, ApiError> {
-    match state.agent_sessions.send(agent_id, msg).await {
+    match app.sessions_send(agent_id, msg).await {
         Ok(true) => Ok(StatusCode::ACCEPTED),
         Ok(false) => Err(ApiError::conflict(format!("Agent {name} 离线，指令未送达"))),
         Err(e) => Err(ApiError::internal("agent command deliver", &e)),
@@ -991,8 +769,13 @@ async fn deliver_fire_and_forget(
 /// 组装管理视图：并发读在途任务数（槽位占用，ADR-0008 中心化计数）、磁盘
 /// 占用解析（脏 JSON 视为库损坏），与升级面派生字段（版本/排空/升级阶段，
 /// ADR-0017 四态派生的真值面）。
-async fn to_response(state: &AppState, row: AgentRow) -> Result<AgentResponse, ApiError> {
-    let active_jobs = state.jobs.active_by_agent(row.id).await?;
+async fn to_response(app: &AgentApplication, row: AgentRow) -> Result<AgentResponse, ApiError> {
+    let crate::application::agents::Snapshot {
+        row,
+        active_jobs,
+        log_buffer,
+        server_version,
+    } = app.snapshot(row).await?;
     let disk_usage = row.disk_usage()?.map(|u| DiskUsageDto {
         volumes: u
             .volumes
@@ -1006,7 +789,6 @@ async fn to_response(state: &AppState, row: AgentRow) -> Result<AgentResponse, A
         cache_bytes: u.cache_bytes,
         workspace_bytes: u.workspace_bytes,
     });
-    let server_version = state.agents.server_version();
     // 派生字段先算（仅借用 row），再在 struct literal 里 move row.name 等字段。
     let agent_version = row.agent_version()?.map(VersionDto::from_agent);
     let version_compatible = !row.version_incompatible(&server_version)?; // 脏 JSON 透传 5xx
@@ -1017,7 +799,7 @@ async fn to_response(state: &AppState, row: AgentRow) -> Result<AgentResponse, A
     let upgrade_phase = row.upgrade_phase.clone();
     let upgrade_error = row.upgrade_error.clone();
     Ok(AgentResponse {
-        log_buffer: state.persistence.latest_agent_log_buffer(row.id).await?,
+        log_buffer,
         name: row.name,
         online: row.online,
         disabled: row.disabled,
@@ -1037,163 +819,4 @@ async fn to_response(state: &AppState, row: AgentRow) -> Result<AgentResponse, A
         created_at: row.created_at,
         updated_at: row.updated_at,
     })
-}
-
-/// 建条目校验：名非空 + 字符集/长度（进 URL 路径 `/agents/{name}`，与
-/// 用户同纪律）、标签形态（key=value）、槽位 >= 1。
-pub(crate) fn validate_create(req: &CreateAgentRequest) -> Result<(), ApiError> {
-    let mut issues = Vec::new();
-    if let Some(issue) = agent_name_issue(&req.name) {
-        issues.push(issue);
-    }
-    if let Some(issue) = concurrency_issue(req.max_concurrency) {
-        issues.push(issue);
-    }
-    if let Some(issue) = labels_issue(req.custom_labels.as_deref()) {
-        issues.push(issue);
-    }
-    if issues.is_empty() {
-        Ok(())
-    } else {
-        Err(ApiError::validation("Agent 输入校验失败", issues))
-    }
-}
-
-/// 编辑校验：只校验出现者（缺省字段不参与——PATCH 语义）。
-pub(crate) fn validate_patch(req: &PatchAgentRequest) -> Result<(), ApiError> {
-    let mut issues = Vec::new();
-    if let Some(issue) = concurrency_issue(req.max_concurrency) {
-        issues.push(issue);
-    }
-    if let Some(issue) = labels_issue(req.custom_labels.as_deref()) {
-        issues.push(issue);
-    }
-    if issues.is_empty() {
-        Ok(())
-    } else {
-        Err(ApiError::validation("Agent 输入校验失败", issues))
-    }
-}
-
-/// 构建机名问题项：trim 后非空、1..=64 字符、限字母数字与 `_ . -`（与
-/// 用户名同纪律——名会进 URL 路径）。
-fn agent_name_issue(name: &str) -> Option<ValidationIssue> {
-    let trimmed = name.trim();
-    let charset_ok = !trimmed.is_empty()
-        && trimmed.chars().count() <= 64
-        && trimmed
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
-    (!charset_ok).then(|| ValidationIssue {
-        path: "name".into(),
-        message: "构建机名须为 1-64 位字母数字或 _ . -".into(),
-    })
-}
-
-/// 槽位问题项：>= 1（0 槽的 Agent 永远接不到任务，建出来即废）。
-fn concurrency_issue(max_concurrency: Option<i32>) -> Option<ValidationIssue> {
-    max_concurrency
-        .is_some_and(|v| v < 1)
-        .then(|| ValidationIssue {
-            path: "max_concurrency".into(),
-            message: "并发槽位须 >= 1".into(),
-        })
-}
-
-/// 自定义标签问题项：每个标签须为 `key=value` 形态（键与值都非空、键无
-/// 空白——AND 全集匹配的输入面，形态脏了匹配语义全乱）。
-fn labels_issue(labels: Option<&[String]>) -> Option<ValidationIssue> {
-    let labels = labels?;
-    let bad = labels.iter().find(|label| {
-        let Some((raw_key, raw_value)) = label.split_once('=') else {
-            return true;
-        };
-        let key = raw_key.trim();
-        let value = raw_value.trim();
-        key.is_empty() || value.is_empty() || raw_key.contains(char::is_whitespace)
-    });
-    bad.map(|label| ValidationIssue {
-        path: "custom_labels".into(),
-        message: format!("标签须为 key=value 形态且键/值非空：{label:?}"),
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validate_create_enforces_name_labels_and_concurrency() {
-        let ok = CreateAgentRequest {
-            name: "linux-1".into(),
-            custom_labels: Some(vec!["region=cn".into()]),
-            max_concurrency: Some(2),
-        };
-        assert!(validate_create(&ok).is_ok());
-
-        // 名空白 / 超长 / 非法字符：422。
-        for name in ["   ", &"x".repeat(65), "a/b"] {
-            let err = validate_create(&CreateAgentRequest {
-                name: name.into(),
-                custom_labels: None,
-                max_concurrency: None,
-            })
-            .unwrap_err();
-            assert_eq!(
-                err.status_code(),
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "{name}"
-            );
-        }
-
-        // 槽位 0 / 负：422。
-        for v in [0, -1] {
-            let err = validate_create(&CreateAgentRequest {
-                name: "linux-1".into(),
-                custom_labels: None,
-                max_concurrency: Some(v),
-            })
-            .unwrap_err();
-            assert_eq!(err.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
-        }
-
-        // 标签形态：缺 =、空键、空值、键含空格：422。
-        for label in ["region", "=cn", "region=", "region =cn"] {
-            let err = validate_create(&CreateAgentRequest {
-                name: "linux-1".into(),
-                custom_labels: Some(vec![label.into()]),
-                max_concurrency: None,
-            })
-            .unwrap_err();
-            assert_eq!(
-                err.status_code(),
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "{label}"
-            );
-        }
-    }
-
-    #[test]
-    fn validate_patch_checks_only_present_fields() {
-        // PATCH 缺省字段不参与校验（只改 disabled 不带标签/槽位也合法）。
-        assert!(
-            validate_patch(&PatchAgentRequest {
-                disabled: Some(true),
-                max_concurrency: None,
-                custom_labels: None,
-            })
-            .is_ok()
-        );
-
-        assert!(
-            validate_patch(&PatchAgentRequest {
-                disabled: None,
-                max_concurrency: Some(0),
-                custom_labels: None,
-            })
-            .unwrap_err()
-            .status_code()
-                == StatusCode::UNPROCESSABLE_ENTITY
-        );
-    }
 }

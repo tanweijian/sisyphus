@@ -11,7 +11,6 @@ use sisyphus_store::SqliteStore;
 use sisyphus_store::artifacts::publication::{ArtifactPublication, PublicationError};
 use sisyphus_store::artifacts::repository::ArtifactMetadataRepo;
 use sisyphus_store::database::StoreError;
-use sisyphus_store::logs::agent_log_buffers::LogBufferReport;
 use sisyphus_store::maintenance::cleanup::CleanupReport;
 use sisyphus_store::object_store::{S3Client, S3Config, StorageError};
 
@@ -26,24 +25,6 @@ use crate::sched::{JobDispatcher, Scheduler};
 use crate::scm::{ScmBins, ScmProbe, SystemScmProbe};
 use crate::security::MasterKey;
 use crate::trigger::TriggerEngine;
-
-/// gRPC 日志缓冲上报所需的单一应用能力。
-#[derive(Debug, Clone)]
-pub(crate) struct AgentLogBufferReports {
-    persistence: SqliteStore,
-}
-
-impl AgentLogBufferReports {
-    pub(crate) async fn report(
-        &self,
-        agent_id: i64,
-        report: &LogBufferReport,
-    ) -> Result<(), StoreError> {
-        self.persistence
-            .report_agent_log_buffer(agent_id, report)
-            .await
-    }
-}
 
 /// 删除执行器裁剪本地构建数据所需的单一应用能力。
 #[derive(Debug, Clone)]
@@ -275,10 +256,7 @@ impl Server {
 
 fn grpc_runtime(state: &AppState) -> GrpcRuntime {
     GrpcRuntime::new(
-        AgentLogBufferReports {
-            persistence: state.persistence.clone(),
-        },
-        state.agents.clone(),
+        state.agent_app.clone(),
         state.jobs.clone(),
         state.logs.clone(),
         state.log_archives.clone(),

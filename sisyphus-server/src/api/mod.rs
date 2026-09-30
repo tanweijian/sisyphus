@@ -56,12 +56,12 @@ pub(crate) mod web;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::Router;
 use axum::extract::State;
 use axum::http::Uri;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
+use axum::{Extension, Router};
 use sisyphus_store::{
     SqliteStore,
     execution::{BuildRepo, JobRepo},
@@ -71,6 +71,7 @@ use sisyphus_store::{
 pub use docs::ApiDoc;
 
 use crate::api::error::ApiError;
+use crate::application::agents::Application as AgentApplication;
 use crate::application::identity::Application as IdentityApplication;
 use crate::application::management::{
     Application as ManagementApplication, Error as ManagementError,
@@ -135,6 +136,8 @@ pub struct AppState {
     pub(crate) identity_app: IdentityApplication,
     /// 后端中立的项目管理、权限、机密与 SCM 应用能力。
     pub(crate) management_app: ManagementApplication,
+    /// 后端中立的 Agent 管理、升级与通道应用能力。
+    pub(crate) agent_app: AgentApplication,
     /// 当前用户的流水线收藏 repo（票 #137）。
     pub favorites: FavoriteRepo,
     /// 项目成员 repo（授权面 + 成员管理端点，票 B2b-T5）。
@@ -287,6 +290,12 @@ impl AppState {
         // `/metrics` 端点渲染同一 recorder。
         crate::metrics::install();
         let (logs, log_archives) = persistence.open_log_stores(&data_dir).await?;
+        let agent_sessions = Arc::new(SessionRegistry::new());
+        let agent_app = AgentApplication::sqlite(
+            persistence.clone(),
+            data_dir.join(crate::config::UPGRADE_PACKAGES_DIR),
+            agent_sessions.clone(),
+        );
         Ok(Self {
             persistence: persistence.clone(),
             builds: persistence.builds(),
@@ -306,6 +315,7 @@ impl AppState {
                 None,
             ),
             management_app: ManagementApplication::sqlite(persistence.clone(), master_key),
+            agent_app,
             favorites: persistence.favorites(),
             members: persistence.members(),
             secrets: persistence.secrets(),
@@ -323,7 +333,7 @@ impl AppState {
             upgrade_packages: persistence.upgrade_package_store(LocalObjectStore::new(
                 data_dir.join(crate::config::UPGRADE_PACKAGES_DIR),
             )),
-            agent_sessions: Arc::new(SessionRegistry::new()),
+            agent_sessions,
             engine: Engine::from_persistence(&persistence, master_key, bus.clone()),
             bus,
             master_key,
@@ -387,6 +397,70 @@ where
         .route("/auth/login", post(auth::login))
         .route("/auth/register", post(auth::register))
         .with_state(app)
+}
+
+/// Agent registration routes shared by SQLite and PostgreSQL runtimes.
+pub(crate) fn agent_public_routes<S>(app: AgentApplication) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    Router::new()
+        .route("/agent/register", post(agents::register))
+        .layer(Extension(app))
+}
+
+/// Agent management, channel operations, and upgrade commands shared by both
+/// database runtimes.
+pub(crate) fn agent_protected_routes<S>(app: AgentApplication) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    Router::new()
+        .route("/agents/upgrade", post(agents::upgrade_all))
+        .route("/agents", get(agents::list).post(agents::create))
+        .route("/agents/{name}", get(agents::get_one).patch(agents::patch))
+        .route("/agents/{name}/upgrade", post(agents::upgrade_one))
+        .route(
+            "/agents/{name}/workspace/list",
+            post(agents::workspace_list),
+        )
+        .route(
+            "/agents/{name}/workspace/clean",
+            post(agents::workspace_clean),
+        )
+        .route("/agents/{name}/cache/list", post(agents::cache_list))
+        .route("/agents/{name}/cache/delete", post(agents::cache_delete))
+        .layer(Extension(app))
+}
+
+/// Upgrade package management routes shared by both database runtimes.
+pub(crate) fn upgrade_package_protected_routes<S>(app: AgentApplication) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    Router::new()
+        .route(
+            "/upgrade-packages",
+            get(upgrade_packages::list).post(upgrade_packages::upload),
+        )
+        .route(
+            "/upgrade-packages/{package_name}",
+            delete(upgrade_packages::delete),
+        )
+        .layer(Extension(app))
+}
+
+/// Agent-token package download route shared by both database runtimes.
+pub(crate) fn upgrade_package_agent_routes<S>(app: AgentApplication) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    Router::new()
+        .route(
+            "/agent/upgrade-packages/{package_name}",
+            get(upgrade_packages::download),
+        )
+        .layer(Extension(app))
 }
 
 /// 两种数据库后端共用的身份、用户、审计和全局配置 handler。
@@ -571,7 +645,7 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
                 // 注册码兑 token（票 #57）：Agent 凭注册码换长期 token，此刻没有
                 // token 只有注册码——公开端点（与 login 同档放行；注册码本身即
                 // 高熵随机，哈希匹配即身份）。
-                .route("/agent/register", post(agents::register)),
+                .merge(agent_public_routes::<AppState>(state.agent_app.clone())),
         );
 
     let v1_identity = identity_protected_routes::<AppState>(
@@ -631,10 +705,6 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
             "/agent/artifacts/{job_id}/downloads/{source_job}/{name}",
             get(artifacts::agent_download),
         )
-        .route(
-            "/agent/upgrade-packages/{package_name}",
-            get(upgrade_packages::download),
-        )
         .route_layer(from_fn_with_state(
             state.clone(),
             artifacts::require_agent_auth,
@@ -687,21 +757,11 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
         )
         .route("/artifact-repository", get(artifact_repository::status))
         .route("/storage/consistency", get(consistency::get))
-        .route("/upgrade-packages", get(upgrade_packages::list).post(upgrade_packages::upload))
-        .route(
-            "/upgrade-packages/{package_name}",
-            delete(upgrade_packages::delete),
-        )
+        .merge(upgrade_package_protected_routes::<AppState>(
+            state.agent_app.clone(),
+        ))
         // 全量升级（静态段置于 /agents/{name} 前，免被动态段捕获）。
-        .route("/agents/upgrade", post(agents::upgrade_all))
-        .route("/agents", get(agents::list).post(agents::create))
-        .route("/agents/{name}", get(agents::get_one).patch(agents::patch))
-        // 单台升级 / 工作区 / 缓存（per-Agent 经通道转发，ADR-0011/0012/0017）。
-        .route("/agents/{name}/upgrade", post(agents::upgrade_one))
-        .route("/agents/{name}/workspace/list", post(agents::workspace_list))
-        .route("/agents/{name}/workspace/clean", post(agents::workspace_clean))
-        .route("/agents/{name}/cache/list", post(agents::cache_list))
-        .route("/agents/{name}/cache/delete", post(agents::cache_delete))
+        .merge(agent_protected_routes::<AppState>(state.agent_app.clone()))
         // 概览快照（票 B5-T7，ADR-0019）：任意登录角色（挂在受保护段——认证
         // 中间件把关「谁在说话」；概览是全局运行态，无项目权限细分）。静态段
         // 置于业务端点之后，与 /audit 同级（非项目域全局资源）。
@@ -724,6 +784,9 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
     let metrics_state = state.identity_app.clone();
     let v1 = v1_public
         .merge(v1_agent_artifacts)
+        .merge(upgrade_package_agent_routes::<AppState>(
+            state.agent_app.clone(),
+        ))
         .merge(v1_identity)
         .merge(v1_management)
         .merge(v1_protected)

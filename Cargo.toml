@@ -43,6 +43,7 @@ prost = "0.14"
 clap = { version = "4", features = ["derive"] }
 # async runtime helpers
 futures = "0.3"
+async-trait = "0.1"
 # 字节缓冲（axum/reqwest body 的元素类型；workspace 统一版本）
 bytes = "1"
 tracing = "0.1"

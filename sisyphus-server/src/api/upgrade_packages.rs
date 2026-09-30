@@ -15,19 +15,19 @@
 
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use super::AppState;
 use super::agents::VersionDto;
-use super::artifacts::AgentAuth;
+use super::auth::bearer_token;
 use super::error::{ApiError, ErrorBody, ValidationIssue};
 use super::policy::RequireGlobalAdmin;
-use sisyphus_store::agents::sqlite::AgentVersion;
+use crate::application::agents::Application as AgentApplication;
+use sisyphus_store::agents::AgentVersion;
 use sisyphus_store::agents::upgrade_packages::NewUpgradePackage;
 use sisyphus_store::agents::upgrade_packages::TargetArch;
 use sisyphus_store::agents::upgrade_packages::TargetOs;
@@ -67,8 +67,8 @@ pub struct UpgradePackageResponse {
         (status = 422, description = "文件名缺/不可解析/目标三元组非法", body = ErrorBody),
     )
 )]
-pub async fn upload(
-    State(state): State<AppState>,
+pub(crate) async fn upload(
+    Extension(app): Extension<AgentApplication>,
     RequireGlobalAdmin(auth): RequireGlobalAdmin,
     headers: HeaderMap,
     body: Body,
@@ -78,7 +78,7 @@ pub async fn upload(
     validate_package_name(&package_name).map_err(name_invalid)?;
     let (version, target_os, target_arch) = parse_package_filename(&package_name)?;
     // 窗口校验（ADR-0017：≥ N-1 且 ≤ Server 版本；窗外拒收）。
-    let server_version = state.agents.server_version();
+    let server_version = app.server_version();
     if version.too_old(&server_version) {
         return Err(ApiError::conflict(format!(
             "升级包版本 {}.{}.{} 过旧（低于 N-1 兼容窗口下界，Server 为 {}.{}.{}）",
@@ -107,9 +107,8 @@ pub async fn upload(
         .into_data_stream()
         .map(|r| r.map(|b| b.to_vec()).map_err(std::io::Error::other))
         .boxed();
-    let meta = state
-        .upgrade_packages
-        .upload(
+    let meta = app
+        .upload_package(
             NewUpgradePackage {
                 package_name,
                 version,
@@ -121,13 +120,10 @@ pub async fn upload(
         .await
         .map_err(|e| ApiError::internal("升级包保存", &e))?;
 
-    state
-        .audit
-        .insert(
+    app.audit(
             now_ms(),
             &auth.username,
             AuditEvent::UpgradePackageUploaded,
-            None,
             Some(
                 &serde_json::json!({
                     "package": meta.package_name,
@@ -153,11 +149,11 @@ pub async fn upload(
         (status = 403, body = ErrorBody),
     )
 )]
-pub async fn list(
-    State(state): State<AppState>,
+pub(crate) async fn list(
+    Extension(app): Extension<AgentApplication>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
 ) -> Result<Json<Vec<UpgradePackageResponse>>, ApiError> {
-    let rows = state.upgrade_packages.list().await?;
+    let rows = app.packages().await?;
     Ok(Json(rows.into_iter().map(to_response).collect()))
 }
 
@@ -174,27 +170,24 @@ pub async fn list(
         (status = 404, description = "包不存在", body = ErrorBody),
     )
 )]
-pub async fn delete(
-    State(state): State<AppState>,
+pub(crate) async fn delete(
+    Extension(app): Extension<AgentApplication>,
     RequireGlobalAdmin(auth): RequireGlobalAdmin,
     Path(package_name): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let deleted = state.upgrade_packages.delete(&package_name).await?;
+    let deleted = app.delete_package(&package_name).await?;
     if !deleted {
         return Err(ApiError::resource_not_found(format!(
             "升级包 {package_name} 不存在"
         )));
     }
-    state
-        .audit
-        .insert(
-            now_ms(),
-            &auth.username,
-            AuditEvent::UpgradePackageDeleted,
-            None,
-            Some(&serde_json::json!({ "package": package_name }).to_string()),
-        )
-        .await?;
+    app.audit(
+        now_ms(),
+        &auth.username,
+        AuditEvent::UpgradePackageDeleted,
+        Some(&serde_json::json!({ "package": package_name }).to_string()),
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -203,7 +196,7 @@ pub async fn delete(
 /// 模块（[`download`]），升级指令下发端点（`api/agents`）经此函数构造
 /// `download_url`，避免两处字符串各写一份漂移。
 pub fn agent_download_path(package_name: &str) -> String {
-    format!("/api/v1/agent/upgrade-packages/{package_name}")
+    crate::application::agents::agent_upgrade_download_path(package_name)
 }
 
 /// 下载升级包（Agent token 鉴权；Agent 侧拉取后校验 sha256、原子换入）。
@@ -218,12 +211,18 @@ pub fn agent_download_path(package_name: &str) -> String {
         (status = 404, description = "包不存在", body = ErrorBody),
     )
 )]
-pub async fn download(
-    State(state): State<AppState>,
-    Extension(_agent): Extension<AgentAuth>,
+pub(crate) async fn download(
+    Extension(app): Extension<AgentApplication>,
+    headers: HeaderMap,
     Path(package_name): Path<String>,
 ) -> Result<Response, ApiError> {
-    let (meta, stream) = state.upgrade_packages.open(&package_name).await?;
+    let bearer = bearer_token(&headers)
+        .filter(|value| value.starts_with("sisa_"))
+        .ok_or_else(ApiError::unauthorized)?;
+    app.find_active_by_hash(&crate::auth::token_hash(&bearer))
+        .await?
+        .ok_or_else(ApiError::unauthorized)?;
+    let (meta, stream) = app.open_package(&package_name).await?;
     let body = Body::from_stream(stream.map(|r| r.map(axum::body::Bytes::from)));
     let mut headers = HeaderMap::new();
     headers.insert(
