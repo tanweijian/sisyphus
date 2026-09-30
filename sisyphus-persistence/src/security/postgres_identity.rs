@@ -52,7 +52,16 @@ impl PostgresIdentity {
         created_at: i64,
     ) -> Result<PatRow, StoreError> {
         let row = sqlx::query("INSERT INTO personal_access_tokens (user_id, name, token_hash, expires_at, created_at) VALUES ($1, $2, $3, $4, $5) RETURNING id, user_id, name, token_hash, expires_at, created_at")
-            .bind(user_id).bind(name).bind(token_hash).bind(expires_at).bind(created_at).fetch_one(&self.pool).await?;
+            .bind(user_id).bind(name).bind(token_hash).bind(expires_at).bind(created_at).fetch_one(&self.pool).await;
+        let row = match row {
+            Ok(row) => row,
+            Err(error) if unique(&error) => {
+                return Err(StoreError::Unique(
+                    "token 哈希撞唯一约束（随机碰撞，概率上不可达）".into(),
+                ));
+            }
+            Err(error) => return Err(error.into()),
+        };
         Ok(PatRow {
             id: row.try_get("id")?,
             user_id: row.try_get("user_id")?,

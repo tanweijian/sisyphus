@@ -25,6 +25,7 @@ use sisyphus_persistence::{
 };
 
 use super::{Runtime, authenticated};
+use crate::api::auth::{AuthChannel, AuthContext};
 use crate::api::csrf;
 use crate::api::error::ApiError;
 use crate::api::error::parse_body;
@@ -147,14 +148,12 @@ async fn list_tokens(
     headers: HeaderMap,
 ) -> Result<Json<Vec<crate::api::tokens::TokenResponse>>, ApiError> {
     let (user, store) = context(&runtime, &headers).await?;
-    Ok(Json(
-        identity(&store)
-            .list_pats(user.id)
-            .await?
-            .into_iter()
-            .map(Into::into)
-            .collect(),
-    ))
+    let auth = pat_auth_context(&user);
+    crate::api::tokens::list_with_app(
+        &crate::application::pat::Application::postgres(identity(&store)),
+        &auth,
+    )
+    .await
 }
 
 async fn create_token(
@@ -165,39 +164,12 @@ async fn create_token(
     let (user, store) = context(&runtime, &headers).await?;
     require_write(&headers)?;
     let req: crate::api::tokens::CreateTokenRequest = parse_body(&body)?;
-    let now = now_ms();
-    if req.name.trim().is_empty() || req.expires_at.is_some_and(|at| at <= now) {
-        return Err(ApiError::validation("令牌输入校验失败", vec![]));
-    }
-    let token = crate::auth::generate_token(crate::auth::TokenFamily::Pat);
-    let row = identity(&store)
-        .insert_pat(
-            user.id,
-            req.name.trim(),
-            &crate::auth::token_hash(&token),
-            req.expires_at,
-            now,
-        )
-        .await?;
-    identity(&store)
-        .audit(
-            now,
-            &user.username,
-            "pat_created",
-            None,
-            Some(&json!({"name": row.name}).to_string()),
-        )
-        .await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(crate::api::tokens::CreatedTokenResponse {
-            token,
-            id: row.id,
-            name: row.name,
-            expires_at: row.expires_at,
-            created_at: row.created_at,
-        }),
-    ))
+    crate::api::tokens::create_with_app(
+        &crate::application::pat::Application::postgres(identity(&store)),
+        &pat_auth_context(&user),
+        req,
+    )
+    .await
 }
 
 async fn revoke_token(
@@ -207,23 +179,23 @@ async fn revoke_token(
 ) -> Result<StatusCode, ApiError> {
     let (user, store) = context(&runtime, &headers).await?;
     require_write(&headers)?;
-    let id = id
-        .parse::<i64>()
-        .map_err(|_| ApiError::resource_not_found("令牌不存在"))?;
-    let row = identity(&store)
-        .revoke_pat(user.id, id)
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found("令牌不存在"))?;
-    identity(&store)
-        .audit(
-            now_ms(),
-            &user.username,
-            "pat_revoked",
-            None,
-            Some(&json!({"name": row.name}).to_string()),
-        )
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
+    crate::api::tokens::revoke_with_app(
+        &crate::application::pat::Application::postgres(identity(&store)),
+        &pat_auth_context(&user),
+        id,
+    )
+    .await
+}
+
+fn pat_auth_context(user: &User) -> AuthContext {
+    AuthContext {
+        user_id: user.id,
+        username: user.username.clone(),
+        is_admin: user.is_admin,
+        // The PAT application only needs owner identity; the runtime has
+        // already applied the cookie/Bearer authentication policy.
+        channel: AuthChannel::Pat,
+    }
 }
 
 async fn list_users(

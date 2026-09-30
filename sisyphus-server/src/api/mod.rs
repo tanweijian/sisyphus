@@ -71,6 +71,7 @@ use sisyphus_persistence::{
 pub use docs::ApiDoc;
 
 use crate::api::error::ApiError;
+use crate::application::pat::Application as PatApplication;
 use crate::auth::LoginRateLimiter;
 pub use crate::config::ArtifactTransferLimits;
 use crate::config::LogArchiveBackend;
@@ -140,6 +141,8 @@ pub struct AppState {
     pub sessions: SessionRepo,
     /// PAT repo（认证面 + 管理端点，票 B2b-T3）。
     pub pats: PatRepo,
+    /// 后端中立的 PAT 应用能力；HTTP handler 不直接操作 PAT 仓储。
+    pub(crate) pat_app: PatApplication,
     /// 当前用户的流水线收藏 repo（票 #137）。
     pub favorites: FavoriteRepo,
     /// 项目成员 repo（授权面 + 成员管理端点，票 B2b-T5）。
@@ -304,6 +307,7 @@ impl AppState {
             users,
             sessions: persistence.sessions(),
             pats: persistence.pats(),
+            pat_app: PatApplication::sqlite(persistence.pats(), persistence.audit()),
             favorites: persistence.favorites(),
             members: persistence.members(),
             secrets: persistence.secrets(),

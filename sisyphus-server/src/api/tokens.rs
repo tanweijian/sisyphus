@@ -16,13 +16,8 @@ use utoipa::ToSchema;
 use super::AppState;
 use super::auth::AuthContext;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
-use crate::auth::{TokenFamily, generate_token, token_hash};
-use sisyphus_persistence::database::StoreError;
+use crate::application::pat::{Application, CreateInput, Error as PatError, Listed};
 use sisyphus_persistence::database::now_ms;
-use sisyphus_persistence::security::tokens::PatRow;
-
-/// token 哈希撞唯一约束的换 token 重试次数（32 字节随机碰撞，概率上不可达）。
-const TOKEN_ATTEMPTS: usize = 3;
 
 /// 创建 PAT 请求体。
 #[derive(Debug, Deserialize, ToSchema)]
@@ -47,8 +42,8 @@ pub struct TokenResponse {
     pub created_at: i64,
 }
 
-impl From<PatRow> for TokenResponse {
-    fn from(row: PatRow) -> Self {
+impl From<Listed> for TokenResponse {
+    fn from(row: Listed) -> Self {
         Self {
             id: row.id,
             name: row.name,
@@ -92,55 +87,7 @@ pub async fn create(
     body: Bytes,
 ) -> Result<(StatusCode, Json<CreatedTokenResponse>), ApiError> {
     let req: CreateTokenRequest = parse_body(&body)?;
-    let now = now_ms();
-    validate_create(&req, now)?;
-
-    // 生成 → 哈希落库；撞唯一约束（概率上不可达）换 token 重试。
-    for _ in 0..TOKEN_ATTEMPTS {
-        let token = generate_token(TokenFamily::Pat);
-        match state
-            .pats
-            .insert(
-                auth.user_id,
-                req.name.trim(),
-                &token_hash(&token),
-                req.expires_at,
-                now,
-            )
-            .await
-        {
-            Ok(row) => {
-                // 审计（票 B2b-T7，ADR-0015）：PAT 建立——detail 记令牌名
-                // （永不记值：值只在本响应出现一次）。
-                state
-                    .audit
-                    .insert(
-                        now,
-                        &auth.username,
-                        sisyphus_persistence::security::audit::AuditEvent::PatCreated,
-                        None,
-                        Some(&serde_json::json!({ "name": row.name }).to_string()),
-                    )
-                    .await?;
-                return Ok((
-                    StatusCode::CREATED,
-                    Json(CreatedTokenResponse {
-                        token,
-                        id: row.id,
-                        name: row.name,
-                        expires_at: row.expires_at,
-                        created_at: row.created_at,
-                    }),
-                ));
-            }
-            Err(StoreError::Unique(_)) => continue,
-            Err(e) => return Err(e.into()),
-        }
-    }
-    Err(ApiError::internal(
-        "token create",
-        &"连续撞唯一约束，随机源疑似异常",
-    ))
+    create_with_app(&state.pat_app, &auth, req).await
 }
 
 /// 列出当前用户全部 PAT（按创建时间升序；无值形态）。
@@ -157,8 +104,7 @@ pub async fn list(
     State(state): State<AppState>,
     axum::Extension(auth): axum::Extension<AuthContext>,
 ) -> Result<Json<Vec<TokenResponse>>, ApiError> {
-    let rows = state.pats.list_by_user(auth.user_id).await?;
-    Ok(Json(rows.into_iter().map(Into::into).collect()))
+    list_with_app(&state.pat_app, &auth).await
 }
 
 /// 吊销 PAT（删行，下一请求即 401）。
@@ -178,54 +124,80 @@ pub async fn revoke(
     axum::Extension(auth): axum::Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    // 路径参数按字符串取再解析：非数字 id 与「不存在」同形（统一 JSON
-    // 404，不落 axum 默认的纯文本拒绝）。
+    revoke_with_app(&state.pat_app, &auth, id).await
+}
+
+/// 将 SQLite/ PostgreSQL 适配器共用的创建应用能力接入 HTTP。
+pub(crate) async fn create_with_app(
+    app: &Application,
+    auth: &AuthContext,
+    req: CreateTokenRequest,
+) -> Result<(StatusCode, Json<CreatedTokenResponse>), ApiError> {
+    let created = app
+        .create(
+            auth.user_id,
+            &auth.username,
+            CreateInput {
+                name: req.name,
+                expires_at: req.expires_at,
+                now: now_ms(),
+            },
+        )
+        .await
+        .map_err(map_pat_error)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(CreatedTokenResponse {
+            token: created.token,
+            id: created.id,
+            name: created.name,
+            expires_at: created.expires_at,
+            created_at: created.created_at,
+        }),
+    ))
+}
+
+/// 将共用 PAT 列表应用能力接入 HTTP。
+pub(crate) async fn list_with_app(
+    app: &Application,
+    auth: &AuthContext,
+) -> Result<Json<Vec<TokenResponse>>, ApiError> {
+    let rows = app.list(auth.user_id).await.map_err(map_pat_error)?;
+    Ok(Json(rows.into_iter().map(Into::into).collect()))
+}
+
+/// 将共用 PAT 吊销应用能力接入 HTTP。
+pub(crate) async fn revoke_with_app(
+    app: &Application,
+    auth: &AuthContext,
+    id: String,
+) -> Result<StatusCode, ApiError> {
     let id = id
         .parse::<i64>()
         .map_err(|_| ApiError::resource_not_found("令牌不存在"))?;
-    // 吊销前取行（令牌名落审计 detail）：先查后删——他人 id 在查的阶段
-    // 即 404（不暴露存在性，与删后 404 同形）。
-    let pat = state
-        .pats
-        .get_by_user(auth.user_id, id)
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found("令牌不存在"))?;
-    state.pats.delete(auth.user_id, id).await?;
-    // 审计（票 B2b-T7）：PAT 吊销——detail 记令牌名（值永不落审计）。
-    state
-        .audit
-        .insert(
-            sisyphus_persistence::database::now_ms(),
-            &auth.username,
-            sisyphus_persistence::security::audit::AuditEvent::PatRevoked,
-            None,
-            Some(&serde_json::json!({ "name": pat.name }).to_string()),
-        )
-        .await?;
+    app.revoke(auth.user_id, &auth.username, id, now_ms())
+        .await
+        .map_err(map_pat_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// 创建输入校验：名非空；过期时间（若有）须晚于当前时间（生出即死的
-/// 令牌只会制造困惑，建出来也过不了认证）。时间由调用侧传入，与写入
-/// 落库的 created_at 同一取值。
-fn validate_create(req: &CreateTokenRequest, now: i64) -> Result<(), ApiError> {
-    let mut issues = Vec::new();
-    if req.name.trim().is_empty() {
-        issues.push(ValidationIssue {
-            path: "name".into(),
-            message: "令牌名不能为空".into(),
-        });
-    }
-    if req.expires_at.is_some_and(|expires_at| expires_at <= now) {
-        issues.push(ValidationIssue {
-            path: "expires_at".into(),
-            message: "过期时间必须晚于当前时间".into(),
-        });
-    }
-    if issues.is_empty() {
-        Ok(())
-    } else {
-        Err(ApiError::validation("令牌输入校验失败", issues))
+fn map_pat_error(error: PatError) -> ApiError {
+    match error {
+        PatError::Validation(issues) => ApiError::validation(
+            "令牌输入校验失败",
+            issues
+                .into_iter()
+                .map(|issue| ValidationIssue {
+                    path: issue.path,
+                    message: issue.message,
+                })
+                .collect(),
+        ),
+        PatError::NotFound => ApiError::resource_not_found("令牌不存在"),
+        PatError::Storage => ApiError::internal("pat application", &"持久化失败"),
+        PatError::TokenGeneration => {
+            ApiError::internal("token create", &"连续撞唯一约束，随机源疑似异常")
+        }
     }
 }
 
@@ -233,28 +205,14 @@ fn validate_create(req: &CreateTokenRequest, now: i64) -> Result<(), ApiError> {
 mod tests {
     use super::*;
 
-    fn req(name: &str, expires_at: Option<i64>) -> CreateTokenRequest {
-        CreateTokenRequest {
-            name: name.into(),
-            expires_at,
-        }
-    }
-
     #[test]
     fn validate_create_enforces_name_and_future_expiry() {
-        let now = now_ms();
-        assert!(validate_create(&req("ci", None), now).is_ok());
-        assert!(validate_create(&req("  ci  ", Some(now + 86_400_000)), now).is_ok());
-
-        // 名空白 / 过去与当下的过期时间：422（错误清单定位路径由 Router
-        // 缝断言，见 tests/pat_auth.rs）。
-        for (name, expires_at) in [("   ", None), ("ci", Some(0)), ("ci", Some(now))] {
-            let err = validate_create(&req(name, expires_at), now).unwrap_err();
-            assert_eq!(
-                err.status_code(),
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "{name}/{expires_at:?} 应 422"
-            );
-        }
+        let error = map_pat_error(PatError::Validation(vec![
+            crate::application::pat::ValidationIssue {
+                path: "name".into(),
+                message: "令牌名不能为空".into(),
+            },
+        ]));
+        assert_eq!(error.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 }

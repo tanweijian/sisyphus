@@ -1457,6 +1457,19 @@ mod tests {
         let config = Config::load(dir.path().to_path_buf(), Default::default(), env.clone())
             .expect("reload");
         let restarted = Runtime::new(config).await.expect("idempotent migration");
+        for (method, path) in [
+            (axum::http::Method::GET, "/auth/tokens"),
+            (axum::http::Method::POST, "/auth/tokens"),
+            (axum::http::Method::DELETE, "/auth/tokens/1"),
+        ] {
+            assert_eq!(
+                management_request(&restarted, &HeaderMap::new(), method.clone(), path, "")
+                    .await
+                    .status(),
+                StatusCode::UNAUTHORIZED,
+                "未认证 PAT 请求应 401：{method} {path}"
+            );
+        }
         let route_me = management_request(
             &restarted,
             &session_headers,
@@ -1499,6 +1512,27 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::CREATED);
+        let invalid_token = management_request(
+            &restarted,
+            &session_headers,
+            axum::http::Method::POST,
+            "/auth/tokens",
+            r#"{"name":"   "}"#,
+        )
+        .await;
+        assert_eq!(invalid_token.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let invalid_token: Value = serde_json::from_slice(
+            &axum::body::to_bytes(invalid_token.into_body(), 100_000)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(invalid_token["code"], "VALIDATION_FAILED");
+        assert!(
+            invalid_token["detail"]["errors"]
+                .as_array()
+                .is_some_and(|errors| errors.iter().any(|error| error["path"] == "name"))
+        );
         let token_response = management_request(
             &restarted,
             &session_headers,
@@ -1515,6 +1549,24 @@ mod tests {
         )
         .unwrap();
         let token = token_body["token"].as_str().unwrap();
+        let token_id = token_body["id"].as_i64().expect("PAT id");
+        let listed = management_request(
+            &restarted,
+            &session_headers,
+            axum::http::Method::GET,
+            "/auth/tokens",
+            "",
+        )
+        .await;
+        assert_eq!(listed.status(), StatusCode::OK);
+        let listed: Value = serde_json::from_slice(
+            &axum::body::to_bytes(listed.into_body(), 100_000)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(listed[0]["name"], "historical-cli");
+        assert!(listed[0].get("token").is_none());
         let mut bearer = HeaderMap::new();
         bearer.insert(
             header::AUTHORIZATION,
@@ -1523,6 +1575,41 @@ mod tests {
         let route_bearer =
             management_request(&restarted, &bearer, axum::http::Method::GET, "/auth/me", "").await;
         assert_eq!(route_bearer.status(), StatusCode::OK);
+        let revoked = management_request(
+            &restarted,
+            &session_headers,
+            axum::http::Method::DELETE,
+            &format!("/auth/tokens/{token_id}"),
+            "",
+        )
+        .await;
+        assert_eq!(revoked.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            management_request(&restarted, &bearer, axum::http::Method::GET, "/auth/me", "")
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let revoked_audit = management_request(
+            &restarted,
+            &session_headers,
+            axum::http::Method::GET,
+            "/audit?event=pat_revoked",
+            "",
+        )
+        .await;
+        assert_eq!(revoked_audit.status(), StatusCode::OK);
+        let revoked_entries: Value = serde_json::from_slice(
+            &axum::body::to_bytes(revoked_audit.into_body(), 100_000)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            revoked_entries
+                .as_array()
+                .is_some_and(|entries| entries.iter().any(|entry| entry["event"] == "pat_revoked"))
+        );
         let audit = management_request(
             &restarted,
             &session_headers,
