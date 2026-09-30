@@ -72,6 +72,7 @@ pub use docs::ApiDoc;
 
 use crate::api::error::ApiError;
 use crate::application::pat::Application as PatApplication;
+use crate::application::setup::Application as SetupApplication;
 use crate::auth::LoginRateLimiter;
 pub use crate::config::ArtifactTransferLimits;
 use crate::config::LogArchiveBackend;
@@ -111,26 +112,10 @@ pub struct AppState {
     pub builds: BuildRepo,
     /// Job repository owned by the persistence layer.
     pub jobs: JobRepo,
-    /// 首次初始化的后端中立仓储与事务能力。
-    pub setup: Arc<UserRepo>,
+    /// 后端中立的初始化引导应用能力。
+    pub(crate) setup_app: SetupApplication,
     /// Effective data directory, available to the Setup configuration view.
     pub data_dir: PathBuf,
-    /// Effective startup paths and their origins for the authorized Setup view.
-    pub setup_data_dir_source: crate::config::ConfigSource,
-    /// Effective path used to create or load the instance master key.
-    pub setup_master_key_path: PathBuf,
-    /// Source of the configured master-key path.
-    pub setup_master_key_source: crate::config::ConfigSource,
-    /// Effective local-artifact retention and its startup provenance.
-    pub setup_retention_days: i64,
-    /// Source of the effective local-artifact retention setting.
-    pub setup_retention_days_source: crate::config::ConfigSource,
-    /// Effective log-archive retention and its startup provenance.
-    pub setup_log_retention_days: i64,
-    /// Source of the effective log-archive retention setting.
-    pub setup_log_retention_days_source: crate::config::ConfigSource,
-    /// Startup configuration and override layers used to review Setup storage edits.
-    pub setup_config_snapshot: crate::config::Config,
     /// 项目元数据 repo。
     pub projects: ProjectRepo,
     /// pipeline 定义 repo。
@@ -197,11 +182,6 @@ pub struct AppState {
     /// 登录限流器（进程内状态：per-IP / per-username 双键，重启即清，
     /// 票 B2b-T2）。
     pub login_limiter: LoginRateLimiter,
-    /// Short-lived first-run authority, generated only for an uninitialized run.
-    pub setup_access: Option<SetupAccess>,
-    /// Serialize Setup completion so a losing request cannot persist settings
-    /// after another request has claimed initialization.
-    pub(crate) setup_completion: Arc<tokio::sync::Mutex<()>>,
     /// 用户自注册开关（config `[auth] registration_enabled`，默认关；
     /// register 端点的门，票 B2b-T4）。
     pub registration_enabled: bool,
@@ -220,6 +200,11 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Read and consume this run's one-shot Setup token.
+    pub fn take_setup_startup_token(&self) -> Option<String> {
+        self.setup_app.take_startup_token()
+    }
+
     pub(crate) async fn build_data_backend(
         &self,
         build_id: i64,
@@ -272,11 +257,27 @@ impl AppState {
         let bus = EventBus::new();
         let users = persistence.users();
         let setup = Arc::new(users.clone());
-        let setup_access = if setup.setup_needed().await? {
+        let setup_needed = setup.setup_needed().await?;
+        let setup_access = if setup_needed {
             Some(SetupAccess::new())
         } else {
             None
         };
+        let setup_completion = Arc::new(tokio::sync::Mutex::new(()));
+        let setup_config_snapshot = crate::config::merge(
+            data_dir.clone(),
+            &crate::config::Overrides::default(),
+            &crate::config::Overrides::default(),
+            &crate::config::FileConfig::default(),
+        )
+        .expect("default startup configuration");
+        let setup_app = SetupApplication::sqlite(
+            persistence.clone(),
+            setup_access.clone(),
+            setup_config_snapshot.clone(),
+            setup_completion.clone(),
+            setup_needed,
+        );
         // 指标 recorder 装配（ADR-0019，票 B5-T7）：组合根装配点安装全局
         // recorder（进程内只装一次）。装配后事件埋点与快照灌入即被记录，
         // `/metrics` 端点渲染同一 recorder。
@@ -286,22 +287,8 @@ impl AppState {
             persistence: persistence.clone(),
             builds: persistence.builds(),
             jobs: persistence.jobs(),
-            setup,
+            setup_app,
             data_dir: data_dir.clone(),
-            setup_data_dir_source: crate::config::ConfigSource::Default,
-            setup_master_key_path: data_dir.join(crate::config::MASTER_KEY_FILE_NAME),
-            setup_master_key_source: crate::config::ConfigSource::Default,
-            setup_retention_days: retention_days,
-            setup_retention_days_source: crate::config::ConfigSource::Default,
-            setup_log_retention_days: crate::config::DEFAULT_RETENTION_DAYS,
-            setup_log_retention_days_source: crate::config::ConfigSource::Default,
-            setup_config_snapshot: crate::config::merge(
-                data_dir.clone(),
-                &crate::config::Overrides::default(),
-                &crate::config::Overrides::default(),
-                &crate::config::FileConfig::default(),
-            )
-            .expect("default startup configuration"),
             projects: persistence.projects(),
             pipelines: persistence.pipelines(),
             users,
@@ -330,8 +317,6 @@ impl AppState {
             bus,
             master_key,
             login_limiter: LoginRateLimiter::new(),
-            setup_access,
-            setup_completion: Arc::new(tokio::sync::Mutex::new(())),
             registration_enabled,
             poll_interval_minutes,
             metrics_auth,
@@ -365,14 +350,7 @@ impl AppState {
 
     /// Keep the Setup read model aligned with the configuration used at startup.
     pub fn with_setup_paths(mut self, config: &crate::config::Config) -> Self {
-        self.setup_config_snapshot = config.clone();
-        self.setup_data_dir_source = config.data_dir_source;
-        self.setup_master_key_path = config.master_key_path.clone();
-        self.setup_master_key_source = config.master_key_source;
-        self.setup_retention_days = config.retention_days;
-        self.setup_retention_days_source = config.retention_days_source;
-        self.setup_log_retention_days = config.log_retention_days;
-        self.setup_log_retention_days_source = config.log_retention_days_source;
+        self.setup_app = self.setup_app.with_config(config.clone());
         self
     }
 
@@ -399,17 +377,15 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
     // 层内未命中统一走 JSON
     // 404（route_layer 不罩 fallback，未匹配路由维持 404 形态不因认证状态
     // 改变）。
-    let v1_public = Router::new()
-        .route("/auth/setup-status", get(auth::setup_status))
-        .route("/auth/setup/verify", post(auth::setup_verify))
-        .route("/auth/setup/config", get(auth::setup_config))
-        .route("/auth/setup/complete", post(auth::setup_complete))
-        .route("/auth/login", post(auth::login))
-        .route("/auth/register", post(auth::register))
-        // 注册码兑 token（票 #57）：Agent 凭注册码换长期 token，此刻没有
-        // token 只有注册码——公开端点（与 login 同档放行；注册码本身即
-        // 高熵随机，哈希匹配即身份）。
-        .route("/agent/register", post(agents::register));
+    let v1_public = auth::setup_routes(state.setup_app.clone()).merge(
+        Router::new()
+            .route("/auth/login", post(auth::login))
+            .route("/auth/register", post(auth::register))
+            // 注册码兑 token（票 #57）：Agent 凭注册码换长期 token，此刻没有
+            // token 只有注册码——公开端点（与 login 同档放行；注册码本身即
+            // 高熵随机，哈希匹配即身份）。
+            .route("/agent/register", post(agents::register)),
+    );
 
     // Agent 产物面（票 #74，ADR-0007）：独立 agent token 认证中间件
     // （Bearer sisa_ 族；PAT/会话 401）——不与用户面认证/CSRF 中间件叠加

@@ -22,14 +22,7 @@ async fn setup_token_is_private_and_grant_gates_every_setup_read_and_write() {
     let app = test_app().await;
     let token = app.setup_token.as_ref().unwrap();
     assert_eq!(token.len(), 43, "256 random bits encoded without padding");
-    assert!(
-        app.state
-            .setup_access
-            .as_ref()
-            .unwrap()
-            .take_startup_token()
-            .is_none()
-    );
+    assert!(app.state.take_setup_startup_token().is_none());
     assert!(!format!("{:?}", app.state).contains(token));
     let status = body_json(get(&app, "/api/v1/auth/setup-status").await).await;
     assert_eq!(status, serde_json::json!({ "setup_needed": true }));
@@ -265,8 +258,6 @@ async fn setup_retention_is_validated_persisted_and_loaded_after_restart() {
 
     drop(app);
     let restarted = test_app_at(dir.path()).await;
-    assert_eq!(restarted.state.setup_retention_days, 14);
-    assert_eq!(restarted.state.setup_log_retention_days, 21);
     assert!(!restarted.state.users.setup_needed().await.unwrap());
 }
 

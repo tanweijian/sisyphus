@@ -264,10 +264,7 @@ impl Server {
 
     /// 读取并销毁本次启动的 Setup token。
     pub fn take_setup_startup_token(&self) -> Option<String> {
-        self.http
-            .setup_access
-            .as_ref()
-            .and_then(|access| access.take_startup_token())
+        self.http.setup_app.take_startup_token()
     }
 
     /// 启动 S3 multipart 过期会话清理循环。

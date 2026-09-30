@@ -59,6 +59,29 @@ struct ContractApp {
 }
 
 impl ContractApp {
+    async fn unselected() -> Self {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
+        fs::create_dir_all(&root).expect("test root");
+        let dir = tempfile::tempdir_in(root).expect("unselected data directory");
+        let config = Config::load(
+            dir.path().to_path_buf(),
+            Overrides::default(),
+            Overrides::default(),
+        )
+        .expect("unselected test config");
+        assert!(matches!(config.database, DatabaseConfig::Unselected));
+        let (router, setup_token) = database_runtime::test_router(config)
+            .await
+            .expect("unselected router");
+        Self {
+            backend: Backend::Sqlite,
+            router,
+            setup_token,
+            _sqlite: None,
+            _postgres_dir: Some(dir),
+        }
+    }
+
     async fn sqlite() -> Self {
         let app = common::test_app().await;
         Self {
@@ -94,6 +117,107 @@ impl ContractApp {
             _postgres_dir: Some(dir),
         })
     }
+}
+
+#[tokio::test]
+async fn unselected_setup_rejects_a_wrong_token_with_the_shared_error_contract() {
+    let app = ContractApp::unselected().await;
+    let response = request(
+        &app,
+        "POST",
+        "/api/v1/auth/setup/verify",
+        Some(r#"{"token":"wrong"}"#),
+        None,
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let error = json(response).await;
+    assert_eq!(error["code"], "SETUP_TOKEN_INVALID");
+    assert_eq!(
+        error["message"],
+        "Setup Token 无效或已过期，请使用本次启动输出中的 Token"
+    );
+}
+
+#[tokio::test]
+async fn unselected_setup_config_uses_the_shared_typed_contract() {
+    let app = ContractApp::unselected().await;
+    let token = app.setup_token.as_ref().expect("setup token");
+    let verified = request(
+        &app,
+        "POST",
+        "/api/v1/auth/setup/verify",
+        Some(&serde_json::json!({ "token": token }).to_string()),
+        None,
+    )
+    .await;
+    assert_eq!(verified.status(), StatusCode::NO_CONTENT);
+    let setup_cookie = cookie(&verified);
+
+    let response = request(
+        &app,
+        "GET",
+        "/api/v1/auth/setup/config",
+        None,
+        Some(&setup_cookie),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let config = json(response).await;
+    assert_eq!(config["database"]["backend"]["value"], "unselected");
+    assert_eq!(config["database"]["backend"]["source"], "default");
+    assert_eq!(config["database"]["backend"]["editable"], true);
+    assert!(
+        config["database"]["backend"]
+            .get("restart_required")
+            .is_none()
+    );
+    assert!(config.get("database_backend").is_none());
+    assert!(config.get("postgres").is_none());
+}
+
+#[tokio::test]
+async fn unselected_sqlite_setup_completes_once_and_cannot_reopen() {
+    let app = ContractApp::unselected().await;
+    let token = app.setup_token.as_ref().expect("setup token");
+    let verified = request(
+        &app,
+        "POST",
+        "/api/v1/auth/setup/verify",
+        Some(&serde_json::json!({ "token": token }).to_string()),
+        None,
+    )
+    .await;
+    let setup_cookie = cookie(&verified);
+    let body = r#"{"username":"admin","password":"admin-password-1","database_backend":"sqlite"}"#;
+
+    let completed = request(
+        &app,
+        "POST",
+        "/api/v1/auth/setup/complete",
+        Some(body),
+        Some(&setup_cookie),
+    )
+    .await;
+    assert_eq!(completed.status(), StatusCode::CREATED);
+
+    let status = request(&app, "GET", "/api/v1/auth/setup-status", None, None).await;
+    assert_eq!(
+        json(status).await,
+        serde_json::json!({ "setup_needed": false })
+    );
+
+    let reopened = request(
+        &app,
+        "POST",
+        "/api/v1/auth/setup/complete",
+        Some(body),
+        Some(&setup_cookie),
+    )
+    .await;
+    assert_eq!(reopened.status(), StatusCode::NOT_FOUND);
+    assert_eq!(json(reopened).await["code"], "NOT_FOUND");
 }
 
 struct PostgresConnection {
@@ -185,10 +309,21 @@ fn cookie(resp: &Response) -> String {
         .to_owned()
 }
 
-async fn setup_and_login(app: &ContractApp) -> String {
+async fn setup_and_login(app: &ContractApp) -> (String, String) {
     let status = request(app, "GET", "/api/v1/auth/setup-status", None, None).await;
     assert_eq!(status.status(), StatusCode::OK);
     assert_eq!(json(status).await["setup_needed"], true);
+
+    let wrong = request(
+        app,
+        "POST",
+        "/api/v1/auth/setup/verify",
+        Some(r#"{"token":"wrong"}"#),
+        None,
+    )
+    .await;
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(json(wrong).await["code"], "SETUP_TOKEN_INVALID");
 
     let token = app.setup_token.as_ref().expect("setup token");
     let verified = request(
@@ -202,37 +337,130 @@ async fn setup_and_login(app: &ContractApp) -> String {
     assert_eq!(verified.status(), StatusCode::NO_CONTENT);
     let setup_cookie = cookie(&verified);
 
-    let body = match app.backend {
+    let config = request(
+        app,
+        "GET",
+        "/api/v1/auth/setup/config",
+        None,
+        Some(&setup_cookie),
+    )
+    .await;
+    assert_eq!(config.status(), StatusCode::OK);
+    let config = json(config).await;
+    assert!(config["data_dir"]["value"].is_string());
+    assert_eq!(config["s3"]["configured"], false);
+    match app.backend {
+        Backend::Sqlite => assert!(config.get("database").is_none()),
+        Backend::Postgres => assert_eq!(config["database"]["backend"]["value"], "postgresql"),
+    }
+
+    let first_body = match app.backend {
         Backend::Sqlite => {
             r#"{"username":"admin","password":"admin-password-1","database_backend":"sqlite"}"#
         }
         Backend::Postgres => r#"{"username":"admin","password":"admin-password-1"}"#,
     };
-    let completed = request(
+    let second_body = match app.backend {
+        Backend::Sqlite => {
+            r#"{"username":"second","password":"second-password-2","database_backend":"sqlite"}"#
+        }
+        Backend::Postgres => r#"{"username":"second","password":"second-password-2"}"#,
+    };
+    let (first, second) = tokio::join!(
+        request(
+            app,
+            "POST",
+            "/api/v1/auth/setup/complete",
+            Some(first_body),
+            Some(&setup_cookie),
+        ),
+        request(
+            app,
+            "POST",
+            "/api/v1/auth/setup/complete",
+            Some(second_body),
+            Some(&setup_cookie),
+        )
+    );
+    let (created, rejected) = if first.status() == StatusCode::CREATED {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(created.status(), StatusCode::CREATED);
+    assert_eq!(rejected.status(), StatusCode::NOT_FOUND);
+    assert_eq!(json(rejected).await["code"], "NOT_FOUND");
+    let winner = json(created).await["username"]
+        .as_str()
+        .expect("created username")
+        .to_owned();
+
+    let status = request(app, "GET", "/api/v1/auth/setup-status", None, None).await;
+    assert_eq!(json(status).await["setup_needed"], false);
+    let reopened = request(
         app,
         "POST",
         "/api/v1/auth/setup/complete",
-        Some(body),
+        Some(first_body),
         Some(&setup_cookie),
     )
     .await;
-    assert_eq!(
-        completed.status(),
-        StatusCode::CREATED,
-        "setup: {:?}",
-        json(completed).await
-    );
+    assert_eq!(reopened.status(), StatusCode::NOT_FOUND);
+    assert_eq!(json(reopened).await["code"], "NOT_FOUND");
+
+    let password = if winner == "admin" {
+        "admin-password-1"
+    } else {
+        "second-password-2"
+    };
 
     let login = request(
         app,
         "POST",
         "/api/v1/auth/login",
-        Some(r#"{"username":"admin","password":"admin-password-1"}"#),
+        Some(&serde_json::json!({ "username": winner, "password": password }).to_string()),
         None,
     )
     .await;
     assert_eq!(login.status(), StatusCode::OK);
-    cookie(&login)
+    (cookie(&login), winner)
+}
+
+#[tokio::test]
+async fn failed_postgres_connection_keeps_setup_open_for_a_sqlite_retry() {
+    let app = ContractApp::unselected().await;
+    let token = app.setup_token.as_ref().expect("setup token");
+    let verified = request(
+        &app,
+        "POST",
+        "/api/v1/auth/setup/verify",
+        Some(&serde_json::json!({ "token": token }).to_string()),
+        None,
+    )
+    .await;
+    let setup_cookie = cookie(&verified);
+    let failed = request(
+        &app,
+        "POST",
+        "/api/v1/auth/setup/complete",
+        Some(r#"{"username":"admin","password":"admin-password-1","database_backend":"postgresql","postgres":{"host":"127.0.0.1","port":1,"database":"missing","username":"app","password":"secret","tls":"disable"}}"#),
+        Some(&setup_cookie),
+    )
+    .await;
+    assert_eq!(failed.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(json(failed).await["code"], "VALIDATION_FAILED");
+    let status = request(&app, "GET", "/api/v1/auth/setup-status", None, None).await;
+    assert_eq!(json(status).await["setup_needed"], true);
+
+    let retried = request(
+        &app,
+        "POST",
+        "/api/v1/auth/setup/complete",
+        Some(r#"{"username":"admin","password":"admin-password-1","database_backend":"sqlite"}"#),
+        Some(&setup_cookie),
+    )
+    .await;
+    assert_eq!(retried.status(), StatusCode::CREATED);
 }
 
 async fn run_contract_suite(app: ContractApp) {
@@ -271,7 +499,7 @@ async fn run_contract_suite(app: ContractApp) {
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     assert_eq!(json(missing).await["code"], "NOT_FOUND");
 
-    let cookie = setup_and_login(&app).await;
+    let (cookie, winner) = setup_and_login(&app).await;
 
     let wrong_login = request(
         &app,
@@ -286,7 +514,7 @@ async fn run_contract_suite(app: ContractApp) {
 
     let me = request(&app, "GET", "/api/v1/auth/me", None, Some(&cookie)).await;
     assert_eq!(me.status(), StatusCode::OK);
-    assert_eq!(json(me).await["username"], "admin");
+    assert_eq!(json(me).await["username"], winner);
 
     let project = request(
         &app,

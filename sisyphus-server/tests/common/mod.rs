@@ -98,10 +98,7 @@ pub async fn test_app_at_with(data_dir: &Path, registration_enabled: bool) -> Te
     .expect("装配 AppState")
     .with_setup_paths(&config);
     TestApp {
-        setup_token: state
-            .setup_access
-            .as_ref()
-            .and_then(|access| access.take_startup_token()),
+        setup_token: state.take_setup_startup_token(),
         router: router(state.clone(), web.clone()),
         state,
         pool,
@@ -117,10 +114,7 @@ pub fn test_app_from_state(state: AppState, data_dir: &Path) -> TestApp {
     let web = data_dir.join(WEB_DIR);
     let pool = state.persistence.pool().clone();
     TestApp {
-        setup_token: state
-            .setup_access
-            .as_ref()
-            .and_then(|access| access.take_startup_token()),
+        setup_token: state.take_setup_startup_token(),
         router: router(state.clone(), web.clone()),
         state,
         pool,

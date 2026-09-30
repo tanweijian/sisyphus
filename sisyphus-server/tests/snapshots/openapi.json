@@ -10041,6 +10041,17 @@
             "$ref": "#/components/schemas/SetupPathResponse",
             "description": "Directory containing the database and local instance files."
           },
+          "database": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SetupDatabaseResponse",
+                "description": "Database choice is present while the installation can still select or repair a backend."
+              }
+            ]
+          },
           "local_artifacts": {
             "$ref": "#/components/schemas/SetupPathResponse",
             "description": "Local artifact directory, including artifacts created before S3 use."
@@ -10064,6 +10075,49 @@
           "s3": {
             "$ref": "#/components/schemas/SetupS3Response",
             "description": "Effective S3 fields; credentials are represented only by presence."
+          }
+        }
+      },
+      "SetupDatabaseResponse": {
+        "type": "object",
+        "description": "Relational backend selection and editable PostgreSQL connection fields.",
+        "required": [
+          "backend",
+          "postgres"
+        ],
+        "properties": {
+          "backend": {
+            "$ref": "#/components/schemas/SetupTextResponse",
+            "description": "Effective backend choice and its provenance."
+          },
+          "postgres": {
+            "$ref": "#/components/schemas/SetupPostgresResponse",
+            "description": "PostgreSQL fields displayed when that backend is selected or configurable."
+          }
+        }
+      },
+      "SetupNumberResponse": {
+        "type": "object",
+        "description": "Effective numeric setting with provenance and editability.",
+        "required": [
+          "value",
+          "source",
+          "editable"
+        ],
+        "properties": {
+          "editable": {
+            "type": "boolean",
+            "description": "Whether Setup may persist a replacement."
+          },
+          "source": {
+            "type": "string",
+            "description": "Configuration source."
+          },
+          "value": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Effective numeric value.",
+            "minimum": 0
           }
         }
       },
@@ -10143,6 +10197,49 @@
               "string",
               "null"
             ],
+            "description": "Dedicated application account."
+          }
+        }
+      },
+      "SetupPostgresResponse": {
+        "type": "object",
+        "description": "PostgreSQL Setup form fields.",
+        "required": [
+          "host",
+          "port",
+          "database",
+          "username",
+          "password",
+          "tls",
+          "ca_path"
+        ],
+        "properties": {
+          "ca_path": {
+            "$ref": "#/components/schemas/SetupTextResponse",
+            "description": "Optional trusted CA file path."
+          },
+          "database": {
+            "$ref": "#/components/schemas/SetupTextResponse",
+            "description": "Pre-created database name."
+          },
+          "host": {
+            "$ref": "#/components/schemas/SetupTextResponse",
+            "description": "Server host name or address."
+          },
+          "password": {
+            "$ref": "#/components/schemas/SetupSecretResponse",
+            "description": "Password presence and editability; the value is never returned."
+          },
+          "port": {
+            "$ref": "#/components/schemas/SetupNumberResponse",
+            "description": "Server TCP port."
+          },
+          "tls": {
+            "$ref": "#/components/schemas/SetupTextResponse",
+            "description": "TLS verification mode."
+          },
+          "username": {
+            "$ref": "#/components/schemas/SetupTextResponse",
             "description": "Dedicated application account."
           }
         }

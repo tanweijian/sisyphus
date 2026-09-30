@@ -19,6 +19,7 @@
 //!   [`super::tokens`]；用户管理（全局 admin）在 [`super::users`]（T4）。
 
 use axum::Json;
+use axum::Router;
 use axum::body::Bytes;
 use axum::extract::ConnectInfo;
 use axum::extract::Request;
@@ -28,6 +29,7 @@ use axum::http::StatusCode;
 use axum::http::header;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
 use serde::Deserialize;
 use serde::Serialize;
 use std::net::SocketAddr;
@@ -35,6 +37,7 @@ use utoipa::ToSchema;
 
 use super::AppState;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
+use crate::application::setup::{Application as SetupApplication, Error as SetupError};
 use crate::auth::{
     MIN_PASSWORD_LEN, REMEMBER_ME_MAX_AGE_SECS, SESSION_COOKIE_NAME, TokenFamily,
     generate_session_id, hash_password, session_id_hash, session_ttl_ms, token_family, token_hash,
@@ -172,6 +175,18 @@ pub struct SetupStatusResponse {
     pub setup_needed: bool,
 }
 
+pub(crate) fn setup_routes<S>(app: SetupApplication) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    Router::new()
+        .route("/auth/setup-status", get(setup_status))
+        .route("/auth/setup/verify", post(setup_verify))
+        .route("/auth/setup/config", get(setup_config))
+        .route("/auth/setup/complete", post(setup_complete))
+        .with_state(app)
+}
+
 /// Return the public, read-only setup state.
 #[utoipa::path(
     get,
@@ -179,11 +194,11 @@ pub struct SetupStatusResponse {
     tag = "auth",
     responses((status = 200, description = "是否需要初始化引导", body = SetupStatusResponse))
 )]
-pub async fn setup_status(
-    State(state): State<AppState>,
+pub(crate) async fn setup_status(
+    State(app): State<SetupApplication>,
 ) -> Result<Json<SetupStatusResponse>, ApiError> {
     Ok(Json(SetupStatusResponse {
-        setup_needed: state.setup.setup_needed().await?,
+        setup_needed: app.setup_needed().await.map_err(map_setup_error)?,
     }))
 }
 
@@ -206,22 +221,20 @@ pub struct SetupVerifyRequest {
         (status = 429, description = "验证尝试过多", body = ErrorBody),
     )
 )]
-pub async fn setup_verify(
-    State(state): State<AppState>,
+pub(crate) async fn setup_verify(
+    State(app): State<SetupApplication>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    if !state.setup.setup_needed().await? {
-        return Err(ApiError::not_found());
-    }
+    app.ensure_needed().await.map_err(map_setup_error)?;
     require_setup_origin(&headers)?;
     let req: SetupVerifyRequest = parse_body(&body)?;
-    let access = state
-        .setup_access
-        .as_ref()
-        .ok_or_else(ApiError::not_found)?;
-    match access.verify(&req.token, addr.ip(), now_ms()) {
+    match app
+        .verify(&req.token, addr.ip(), now_ms())
+        .await
+        .map_err(map_setup_error)?
+    {
         VerifyResult::Granted(grant) => {
             let mut response = StatusCode::NO_CONTENT.into_response();
             response.headers_mut().insert(
@@ -258,27 +271,31 @@ pub async fn setup_verify(
     }
 }
 
+fn map_setup_error(error: SetupError) -> ApiError {
+    match error {
+        SetupError::NotFound => ApiError::not_found(),
+        SetupError::Unauthorized => ApiError::unauthorized(),
+        SetupError::Validation { message, issues } => ApiError::validation(
+            message,
+            issues
+                .into_iter()
+                .map(|issue| ValidationIssue {
+                    path: issue.path,
+                    message: issue.message,
+                })
+                .collect(),
+        ),
+        SetupError::Conflict(message) => ApiError::conflict(message),
+        SetupError::Storage => ApiError::internal("setup application", &"持久化失败"),
+    }
+}
+
 fn require_setup_origin(headers: &HeaderMap) -> Result<(), ApiError> {
     if super::csrf::setup_write_allowed(headers) {
         Ok(())
     } else {
         Err(ApiError::csrf_rejected())
     }
-}
-
-async fn require_setup_grant(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
-    if !state.setup.setup_needed().await? {
-        return Err(ApiError::not_found());
-    }
-    let grant = cookie_value(headers, SETUP_COOKIE_NAME).unwrap_or_default();
-    if !state
-        .setup_access
-        .as_ref()
-        .is_some_and(|access| access.authorized(&grant, now_ms()))
-    {
-        return Err(ApiError::unauthorized());
-    }
-    Ok(())
 }
 
 /// Read the effective startup data directory under Setup authorization.
@@ -289,148 +306,24 @@ async fn require_setup_grant(state: &AppState, headers: &HeaderMap) -> Result<()
     responses((status = 200, description = "需要 Setup 授权的配置视图", body = SetupConfigResponse),
         (status = 401, description = "Setup 授权缺失或过期", body = ErrorBody))
 )]
-pub async fn setup_config(
-    State(state): State<AppState>,
+pub(crate) async fn setup_config(
+    State(app): State<SetupApplication>,
     headers: HeaderMap,
 ) -> Result<Json<SetupConfigResponse>, ApiError> {
-    require_setup_grant(&state, &headers).await?;
-    let file = read_setup_file(&state)?;
-    let file_s3 = file.storage.s3.as_ref();
-    let config = &state.setup_config_snapshot;
-    let env = &config.setup_env;
-    let s3 = config.s3.as_ref();
-    Ok(Json(SetupConfigResponse {
-        data_dir: SetupPathResponse::new(&state.data_dir, state.setup_data_dir_source),
-        local_artifacts: SetupPathResponse::new(
-            &state.data_dir.join(crate::config::ARTIFACTS_DIR),
-            state.setup_data_dir_source,
-        ),
-        master_key_path: SetupPathResponse::new(
-            &state.setup_master_key_path,
-            state.setup_master_key_source,
-        ),
-        retention_days: SetupRetentionResponse::new(
-            state.setup_retention_days,
-            state.setup_retention_days_source,
-        ),
-        log_retention_days: SetupRetentionResponse::new(
-            state.setup_log_retention_days,
-            state.setup_log_retention_days_source,
-        ),
-        build_data_backend: SetupTextResponse::new(
-            match config.build_data_backend {
-                crate::config::LogArchiveBackend::Local => "local".into(),
-                crate::config::LogArchiveBackend::S3 => "s3".into(),
-            },
-            setup_source(
-                config.setup_cli.build_data_backend.is_some()
-                    || config.setup_cli.log_archive_backend.is_some(),
-                env.build_data_backend.is_some() || env.log_archive_backend.is_some(),
-                file.storage.build_data_backend.is_some()
-                    || file.storage.log_archive_backend.is_some(),
-            ),
-        ),
-        s3: SetupS3Response {
-            configured: s3.is_some(),
-            endpoint: SetupTextResponse::new(
-                s3.map(|s| s.endpoint.clone()).unwrap_or_default(),
-                setup_source(
-                    config.setup_cli.s3_endpoint.is_some(),
-                    env.s3_endpoint.is_some(),
-                    file_s3.and_then(|s| s.endpoint.as_ref()).is_some(),
-                ),
-            ),
-            region: SetupTextResponse::new(
-                s3.map(|s| s.region.clone()).unwrap_or_default(),
-                setup_source(
-                    config.setup_cli.s3_region.is_some(),
-                    env.s3_region.is_some(),
-                    file_s3.and_then(|s| s.region.as_ref()).is_some(),
-                ),
-            ),
-            bucket: SetupTextResponse::new(
-                s3.map(|s| s.bucket.clone()).unwrap_or_default(),
-                setup_source(
-                    config.setup_cli.s3_bucket.is_some(),
-                    env.s3_bucket.is_some(),
-                    file_s3.and_then(|s| s.bucket.as_ref()).is_some(),
-                ),
-            ),
-            prefix: SetupTextResponse::new(
-                s3.map(|s| s.prefix.clone()).unwrap_or_default(),
-                setup_source(
-                    config.setup_cli.s3_prefix.is_some(),
-                    env.s3_prefix.is_some(),
-                    file_s3.and_then(|s| s.prefix.as_ref()).is_some(),
-                ),
-            ),
-            path_style: SetupBoolResponse::new(
-                s3.map(|s| s.path_style).unwrap_or(true),
-                setup_source(
-                    config.setup_cli.s3_path_style.is_some(),
-                    env.s3_path_style.is_some(),
-                    file_s3.and_then(|s| s.path_style).is_some(),
-                ),
-            ),
-            ca_path: SetupTextResponse::new(
-                s3.and_then(|s| s.ca_path.as_ref())
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default(),
-                setup_source(
-                    config.setup_cli.s3_ca_path.is_some(),
-                    env.s3_ca_path.is_some(),
-                    file_s3.and_then(|s| s.ca_path.as_ref()).is_some(),
-                ),
-            ),
-            access_key_id: SetupSecretResponse::new(
-                s3.is_some(),
-                setup_source(
-                    config.setup_cli.s3_access_key_id.is_some(),
-                    env.s3_access_key_id.is_some(),
-                    file_s3.and_then(|s| s.access_key_id.as_ref()).is_some(),
-                ),
-            ),
-            secret_access_key: SetupSecretResponse::new(
-                s3.is_some(),
-                setup_source(
-                    config.setup_cli.s3_secret_access_key.is_some(),
-                    env.s3_secret_access_key.is_some(),
-                    file_s3.and_then(|s| s.secret_access_key.as_ref()).is_some(),
-                ),
-            ),
-        },
-        restart_required: true,
-    }))
-}
-
-fn read_setup_file(state: &AppState) -> Result<crate::config::FileConfig, ApiError> {
-    let text = match std::fs::read_to_string(state.data_dir.join(crate::config::CONFIG_FILE_NAME)) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(crate::config::FileConfig::default());
-        }
-        Err(error) => return Err(ApiError::internal("read setup config", &error)),
-    };
-    crate::config::parse_toml(&text)
-        .map_err(|_| ApiError::validation("当前配置文件无法解析", vec![]))
-}
-
-fn setup_source(cli: bool, env: bool, file: bool) -> crate::config::ConfigSource {
-    use crate::config::ConfigSource;
-    if cli {
-        ConfigSource::Cli
-    } else if env {
-        ConfigSource::Environment
-    } else if file {
-        ConfigSource::File
-    } else {
-        ConfigSource::Default
-    }
+    let grant = cookie_value(&headers, SETUP_COOKIE_NAME).unwrap_or_default();
+    let view = app
+        .config(&grant, now_ms())
+        .await
+        .map_err(map_setup_error)?;
+    Ok(Json(view.into()))
 }
 
 /// Active startup paths; all are display-only until Server restart.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SetupConfigResponse {
+    /// Database choice is present while the installation can still select or repair a backend.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub database: Option<SetupDatabaseResponse>,
     /// Directory containing the database and local instance files.
     pub data_dir: SetupPathResponse,
     /// Local artifact directory, including artifacts created before S3 use.
@@ -449,6 +342,77 @@ pub struct SetupConfigResponse {
     pub restart_required: bool,
 }
 
+impl From<crate::application::setup::ConfigView> for SetupConfigResponse {
+    fn from(view: crate::application::setup::ConfigView) -> Self {
+        Self {
+            database: view.database.map(Into::into),
+            data_dir: SetupPathResponse::from_value(view.data_dir),
+            local_artifacts: SetupPathResponse::from_value(view.local_artifacts),
+            master_key_path: SetupPathResponse::from_value(view.master_key_path),
+            retention_days: SetupRetentionResponse::from_value(view.retention_days),
+            log_retention_days: SetupRetentionResponse::from_value(view.log_retention_days),
+            build_data_backend: SetupTextResponse::from_value(view.build_data_backend),
+            s3: SetupS3Response {
+                configured: view.s3.configured,
+                endpoint: SetupTextResponse::from_value(view.s3.endpoint),
+                region: SetupTextResponse::from_value(view.s3.region),
+                bucket: SetupTextResponse::from_value(view.s3.bucket),
+                prefix: SetupTextResponse::from_value(view.s3.prefix),
+                path_style: SetupBoolResponse::from_value(view.s3.path_style),
+                ca_path: SetupTextResponse::from_value(view.s3.ca_path),
+                access_key_id: SetupSecretResponse::from_value(view.s3.access_key_id),
+                secret_access_key: SetupSecretResponse::from_value(view.s3.secret_access_key),
+            },
+            restart_required: true,
+        }
+    }
+}
+
+/// Relational backend selection and editable PostgreSQL connection fields.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SetupDatabaseResponse {
+    /// Effective backend choice and its provenance.
+    pub backend: SetupTextResponse,
+    /// PostgreSQL fields displayed when that backend is selected or configurable.
+    pub postgres: SetupPostgresResponse,
+}
+
+impl From<crate::application::setup::DatabaseView> for SetupDatabaseResponse {
+    fn from(view: crate::application::setup::DatabaseView) -> Self {
+        Self {
+            backend: SetupTextResponse::from_value(view.backend),
+            postgres: SetupPostgresResponse {
+                host: SetupTextResponse::from_value(view.postgres.host),
+                port: SetupNumberResponse::from_value(view.postgres.port),
+                database: SetupTextResponse::from_value(view.postgres.database),
+                username: SetupTextResponse::from_value(view.postgres.username),
+                password: SetupSecretResponse::from_value(view.postgres.password),
+                tls: SetupTextResponse::from_value(view.postgres.tls),
+                ca_path: SetupTextResponse::from_value(view.postgres.ca_path),
+            },
+        }
+    }
+}
+
+/// PostgreSQL Setup form fields.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SetupPostgresResponse {
+    /// Server host name or address.
+    pub host: SetupTextResponse,
+    /// Server TCP port.
+    pub port: SetupNumberResponse,
+    /// Pre-created database name.
+    pub database: SetupTextResponse,
+    /// Dedicated application account.
+    pub username: SetupTextResponse,
+    /// Password presence and editability; the value is never returned.
+    pub password: SetupSecretResponse,
+    /// TLS verification mode.
+    pub tls: SetupTextResponse,
+    /// Optional trusted CA file path.
+    pub ca_path: SetupTextResponse,
+}
+
 /// Nonsecret effective text with provenance and editability.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SetupTextResponse {
@@ -461,14 +425,32 @@ pub struct SetupTextResponse {
 }
 
 impl SetupTextResponse {
-    fn new(value: String, source: crate::config::ConfigSource) -> Self {
+    fn from_value(value: crate::application::setup::Value<String>) -> Self {
         Self {
-            value,
-            source: source.as_str().into(),
-            editable: matches!(
-                source,
-                crate::config::ConfigSource::File | crate::config::ConfigSource::Default
-            ),
+            value: value.value,
+            source: value.source.as_str().into(),
+            editable: value.editable,
+        }
+    }
+}
+
+/// Effective numeric setting with provenance and editability.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SetupNumberResponse {
+    /// Effective numeric value.
+    pub value: u16,
+    /// Configuration source.
+    pub source: String,
+    /// Whether Setup may persist a replacement.
+    pub editable: bool,
+}
+
+impl SetupNumberResponse {
+    fn from_value(value: crate::application::setup::Value<u16>) -> Self {
+        Self {
+            value: value.value,
+            source: value.source.as_str().into(),
+            editable: value.editable,
         }
     }
 }
@@ -485,14 +467,11 @@ pub struct SetupBoolResponse {
 }
 
 impl SetupBoolResponse {
-    fn new(value: bool, source: crate::config::ConfigSource) -> Self {
+    fn from_value(value: crate::application::setup::Value<bool>) -> Self {
         Self {
-            value,
-            source: source.as_str().into(),
-            editable: matches!(
-                source,
-                crate::config::ConfigSource::File | crate::config::ConfigSource::Default
-            ),
+            value: value.value,
+            source: value.source.as_str().into(),
+            editable: value.editable,
         }
     }
 }
@@ -509,14 +488,11 @@ pub struct SetupSecretResponse {
 }
 
 impl SetupSecretResponse {
-    fn new(configured: bool, source: crate::config::ConfigSource) -> Self {
+    fn from_value(value: crate::application::setup::Secret) -> Self {
         Self {
-            configured,
-            source: source.as_str().into(),
-            editable: matches!(
-                source,
-                crate::config::ConfigSource::File | crate::config::ConfigSource::Default
-            ),
+            configured: value.configured,
+            source: value.source.as_str().into(),
+            editable: value.editable,
         }
     }
 }
@@ -556,11 +532,11 @@ pub struct SetupPathResponse {
 }
 
 impl SetupPathResponse {
-    fn new(path: &std::path::Path, source: crate::config::ConfigSource) -> Self {
+    fn from_value(value: crate::application::setup::Value<std::path::PathBuf>) -> Self {
         Self {
-            value: path.display().to_string(),
-            source: source.as_str().to_string(),
-            editable: false,
+            value: value.value.display().to_string(),
+            source: value.source.as_str().into(),
+            editable: value.editable,
         }
     }
 }
@@ -581,14 +557,11 @@ pub struct SetupRetentionResponse {
 }
 
 impl SetupRetentionResponse {
-    fn new(value: i64, source: crate::config::ConfigSource) -> Self {
+    fn from_value(value: crate::application::setup::Value<i64>) -> Self {
         Self {
-            value,
-            source: source.as_str().to_string(),
-            editable: matches!(
-                source,
-                crate::config::ConfigSource::File | crate::config::ConfigSource::Default
-            ),
+            value: value.value,
+            source: value.source.as_str().into(),
+            editable: value.editable,
             restart_required: true,
         }
     }
@@ -607,62 +580,27 @@ impl SetupRetentionResponse {
         (status = 422, description = "用户名或密码校验失败", body = ErrorBody),
     )
 )]
-pub async fn setup_complete(
-    State(state): State<AppState>,
+pub(crate) async fn setup_complete(
+    State(app): State<SetupApplication>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    // Lock before checking the grant: once one request claims Setup, a queued
-    // request must observe the completed state before it can persist config.
-    let _completion_guard = state.setup_completion.lock().await;
-    require_setup_grant(&state, &headers).await?;
+    let grant = cookie_value(&headers, SETUP_COOKIE_NAME).unwrap_or_default();
+    app.authorize(&grant, now_ms())
+        .await
+        .map_err(map_setup_error)?;
     require_setup_origin(&headers)?;
     let req: SetupCompleteRequest = parse_body(&body)?;
-    if req
-        .database_backend
-        .as_deref()
-        .is_some_and(|backend| backend != "sqlite")
-        || req.postgres.is_some()
-    {
-        return Err(ApiError::validation(
-            "已有 SQLite 安装不能通过 Setup 切换数据库后端",
-            vec![],
-        ));
-    }
-    validate_new_account(&req.username, &req.password)?;
-    validate_setup_retention(&state, &req)?;
-    let s3_patch = validate_setup_storage(&state, &req).await?;
-
-    let storage_changed = req.retention_days.is_some()
-        || req.log_retention_days.is_some()
-        || req.build_data_backend.is_some()
-        || s3_patch.is_some();
-    if storage_changed {
-        crate::config::persist_setup_settings(
-            &state.data_dir.join(crate::config::CONFIG_FILE_NAME),
-            req.retention_days,
-            req.log_retention_days,
-            req.build_data_backend.as_deref(),
-            s3_patch.as_ref(),
-        )
-        .map_err(|error| ApiError::internal("persist setup storage", &error))?;
-    }
-
-    let hash = hash_password(&req.password).await;
-    let user = state
-        .setup
-        .create_first_admin(req.username.trim(), &hash)
-        .await?
-        .ok_or_else(ApiError::not_found)?;
-    if let Some(access) = state.setup_access.as_ref() {
-        access.invalidate();
-    }
+    let completed = app
+        .complete(&grant, setup_complete_input(req))
+        .await
+        .map_err(map_setup_error)?;
     let mut response = (
         StatusCode::CREATED,
         Json(SetupCompleteResponse {
-            username: user.username,
-            is_admin: user.is_admin,
-            restart_required: storage_changed,
+            username: completed.username,
+            is_admin: completed.is_admin,
+            restart_required: completed.restart_required,
         }),
     )
         .into_response();
@@ -677,145 +615,36 @@ pub async fn setup_complete(
     Ok(response)
 }
 
-fn validate_setup_retention(state: &AppState, req: &SetupCompleteRequest) -> Result<(), ApiError> {
-    let mut issues = Vec::new();
-    for (path, value, source) in [
-        (
-            "retention_days",
-            req.retention_days,
-            state.setup_retention_days_source,
-        ),
-        (
-            "log_retention_days",
-            req.log_retention_days,
-            state.setup_log_retention_days_source,
-        ),
-    ] {
-        if let Some(days) = value {
-            if days < 1 {
-                issues.push(ValidationIssue {
-                    path: path.into(),
-                    message: "保留期天数须为大于等于 1 的整数".into(),
-                });
-            }
-            if !matches!(
-                source,
-                crate::config::ConfigSource::File | crate::config::ConfigSource::Default
-            ) {
-                issues.push(ValidationIssue {
-                    path: path.into(),
-                    message: "该值由命令行或环境变量控制，只读且不能由 Setup 覆盖".into(),
-                });
-            }
-        }
+fn setup_complete_input(req: SetupCompleteRequest) -> crate::application::setup::CompleteInput {
+    crate::application::setup::CompleteInput {
+        username: req.username,
+        password: req.password,
+        database_backend: req.database_backend,
+        postgres: req
+            .postgres
+            .map(|postgres| crate::application::setup::PostgresInput {
+                host: postgres.host,
+                port: postgres.port,
+                database: postgres.database,
+                username: postgres.username,
+                password: postgres.password,
+                tls: postgres.tls,
+                ca_path: postgres.ca_path,
+            }),
+        retention_days: req.retention_days,
+        log_retention_days: req.log_retention_days,
+        build_data_backend: req.build_data_backend,
+        s3: req.s3.map(|s3| crate::application::setup::S3Input {
+            endpoint: s3.endpoint,
+            region: s3.region,
+            bucket: s3.bucket,
+            prefix: s3.prefix,
+            access_key_id: s3.access_key_id,
+            secret_access_key: s3.secret_access_key,
+            path_style: s3.path_style,
+            ca_path: s3.ca_path,
+        }),
     }
-    if issues.is_empty() {
-        Ok(())
-    } else {
-        Err(ApiError::validation("保留期设置校验失败", issues))
-    }
-}
-
-async fn validate_setup_storage(
-    state: &AppState,
-    req: &SetupCompleteRequest,
-) -> Result<Option<crate::config::S3File>, ApiError> {
-    use crate::config::S3File;
-    let startup = &state.setup_config_snapshot;
-    let mut file = read_setup_file(state)?;
-    let env = &startup.setup_env;
-    let cli = &startup.setup_cli;
-    let mut issues = Vec::new();
-    if req.build_data_backend.is_some()
-        && (cli.build_data_backend.is_some()
-            || env.build_data_backend.is_some()
-            || cli.log_archive_backend.is_some()
-            || env.log_archive_backend.is_some())
-    {
-        issues.push(ValidationIssue {
-            path: "build_data_backend".into(),
-            message: "该值由命令行或环境变量控制，只读且不能由 Setup 覆盖".into(),
-        });
-    }
-    if let Some(backend) = &req.build_data_backend {
-        file.storage.build_data_backend = Some(backend.clone());
-        file.storage.log_archive_backend = None;
-    }
-    let mut patch = None;
-    if let Some(input) = &req.s3 {
-        let mut submitted = S3File::default();
-        let mut candidate = file.storage.s3.clone().unwrap_or_default();
-        macro_rules! text_field {
-            ($field:ident, $env:ident) => {
-                if let Some(value) = &input.$field {
-                    if cli.$env.is_some() || env.$env.is_some() {
-                        issues.push(ValidationIssue { path: concat!("s3.", stringify!($field)).into(), message: "该值由命令行或环境变量控制，只读且不能由 Setup 覆盖".into() });
-                    } else {
-                        submitted.$field = Some(value.clone());
-                        candidate.$field = Some(value.clone());
-                    }
-                }
-            };
-        }
-        text_field!(endpoint, s3_endpoint);
-        text_field!(region, s3_region);
-        text_field!(bucket, s3_bucket);
-        text_field!(prefix, s3_prefix);
-        text_field!(access_key_id, s3_access_key_id);
-        text_field!(secret_access_key, s3_secret_access_key);
-        if let Some(value) = input.path_style {
-            if cli.s3_path_style.is_some() || env.s3_path_style.is_some() {
-                issues.push(ValidationIssue {
-                    path: "s3.path_style".into(),
-                    message: "该值由命令行或环境变量控制，只读且不能由 Setup 覆盖".into(),
-                });
-            } else {
-                submitted.path_style = Some(value);
-                candidate.path_style = Some(value);
-            }
-        }
-        if let Some(value) = &input.ca_path {
-            if cli.s3_ca_path.is_some() || env.s3_ca_path.is_some() {
-                issues.push(ValidationIssue {
-                    path: "s3.ca_path".into(),
-                    message: "该值由命令行或环境变量控制，只读且不能由 Setup 覆盖".into(),
-                });
-            } else {
-                submitted.ca_path = Some(value.into());
-                candidate.ca_path = if value.trim().is_empty() {
-                    None
-                } else {
-                    Some(value.into())
-                };
-            }
-        }
-        file.storage.s3 = Some(candidate);
-        patch = Some(submitted);
-    }
-    if !issues.is_empty() {
-        return Err(ApiError::validation("存储设置包含只读字段", issues));
-    }
-    let merged = crate::config::merge(state.data_dir.clone(), cli, env, &file)
-        .map_err(|error| ApiError::validation(format!("存储配置校验失败：{error}"), vec![]))?;
-    if req.s3.is_some() && merged.s3.is_none() {
-        return Err(ApiError::validation("S3 必填字段未配置", vec![]));
-    }
-    if let Some(s3) = merged.s3.as_ref() {
-        let client = sisyphus_persistence::object_store::S3Client::new(s3)
-            .map_err(|_| ApiError::validation("S3 后端不可用，请检查配置和 CA 文件", vec![]))?;
-        client.head_bucket().await.map_err(|_| {
-            ApiError::validation("S3 后端不可用，请检查连接、凭据和 bucket", vec![])
-        })?;
-        let identity = sisyphus_persistence::object_store::S3BackendIdentity::from_config(s3);
-        if state.persistence.s3_identity_conflicts(&identity).await? {
-            return Err(ApiError::validation(
-                "S3 后端身份与已有对象引用不一致",
-                vec![],
-            ));
-        }
-    }
-    // The active state is unchanged until restart; only the submitted file fields are saved.
-    Ok(patch)
 }
 
 /// Setup completion response makes the restart boundary explicit to API clients.
