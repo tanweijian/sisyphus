@@ -6,20 +6,24 @@
 //! PostgreSQL integration tests in this crate.
 
 use std::{
+    convert::Infallible,
     fs,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::Path,
+    sync::Arc,
 };
 
 use axum::{
     Router,
-    body::Body,
+    body::{Body, Bytes},
     extract::ConnectInfo,
     http::{Request, StatusCode, header},
     response::Response,
 };
 use http_body_util::BodyExt;
+use sisyphus_persistence::object_store::{S3Client, S3Config};
 use sisyphus_server::{
+    api,
     config::{Config, Overrides},
     database_config::DatabaseConfig,
     database_runtime,
@@ -83,7 +87,9 @@ impl ContractApp {
     }
 
     async fn sqlite() -> Self {
-        let app = common::test_app().await;
+        let mut app = common::test_app().await;
+        app.state = app.state.clone().with_s3(Some(contract_s3_client()));
+        app.router = api::router(app.state.clone(), app.web.clone());
         Self {
             backend: Backend::Sqlite,
             router: app.router.clone(),
@@ -106,9 +112,10 @@ impl ContractApp {
         )
         .expect("postgres test config");
         assert!(matches!(config.database, DatabaseConfig::Postgres(_)));
-        let (router, setup_token) = database_runtime::test_router(config)
-            .await
-            .expect("postgres router");
+        let (router, setup_token) =
+            database_runtime::test_router_with_s3(config, Some(contract_s3_client()))
+                .await
+                .expect("postgres router");
         Some(Self {
             backend: Backend::Postgres,
             router,
@@ -117,6 +124,20 @@ impl ContractApp {
             _postgres_dir: Some(dir),
         })
     }
+}
+
+fn contract_s3_client() -> S3Client {
+    S3Client::new(&S3Config {
+        endpoint: "https://s3.contract.invalid".into(),
+        region: "contract-region".into(),
+        bucket: "contract-bucket".into(),
+        prefix: "contract-prefix".into(),
+        access_key_id: "contract-access-key-sentinel".into(),
+        secret_access_key: "contract-secret-key-sentinel".into(),
+        path_style: true,
+        ca_path: None,
+    })
+    .expect("contract S3 client")
 }
 
 #[tokio::test]
@@ -153,7 +174,7 @@ async fn unselected_setup_config_uses_the_shared_typed_contract() {
     )
     .await;
     assert_eq!(verified.status(), StatusCode::NO_CONTENT);
-    let setup_cookie = cookie(&verified);
+    let setup_cookie = response_cookie(&verified);
 
     let response = request(
         &app,
@@ -189,7 +210,7 @@ async fn unselected_sqlite_setup_completes_once_and_cannot_reopen() {
         None,
     )
     .await;
-    let setup_cookie = cookie(&verified);
+    let setup_cookie = response_cookie(&verified);
     let body = r#"{"username":"admin","password":"admin-password-1","database_backend":"sqlite"}"#;
 
     let completed = request(
@@ -262,6 +283,17 @@ async fn request(
     body: Option<&str>,
     cookie: Option<&str>,
 ) -> Response {
+    request_with_same_origin(app, method, path, body, cookie, true).await
+}
+
+async fn request_with_same_origin(
+    app: &ContractApp,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    cookie: Option<&str>,
+    same_origin: bool,
+) -> Response {
     let mut builder = Request::builder()
         .method(method)
         .uri(path)
@@ -272,7 +304,9 @@ async fn request(
     // The suite models the browser's same-origin request context.  Setup
     // verification is a public write endpoint and therefore needs this header
     // even before a cookie exists.
-    builder = builder.header("sec-fetch-site", "same-origin");
+    if same_origin {
+        builder = builder.header("sec-fetch-site", "same-origin");
+    }
     if let Some(cookie) = cookie {
         builder = builder.header(header::COOKIE, cookie);
     }
@@ -287,6 +321,32 @@ async fn request(
         .expect("oneshot")
 }
 
+async fn concurrent_disable_request(
+    app: &ContractApp,
+    path: &str,
+    cookie: &str,
+    body_barrier: Arc<tokio::sync::Barrier>,
+) -> Response {
+    let body = Body::from_stream(futures::stream::once(async move {
+        body_barrier.wait().await;
+        Ok::<Bytes, Infallible>(Bytes::from_static(br#"{"disabled":true}"#))
+    }));
+    let request = Request::builder()
+        .method("PATCH")
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, cookie)
+        .header("sec-fetch-site", "same-origin")
+        .extension(ConnectInfo(PEER))
+        .body(body)
+        .expect("concurrent disable request");
+    app.router
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("concurrent disable response")
+}
+
 async fn json(resp: Response) -> serde_json::Value {
     let body = resp
         .into_body()
@@ -297,7 +357,7 @@ async fn json(resp: Response) -> serde_json::Value {
     serde_json::from_slice(&body).expect("json response")
 }
 
-fn cookie(resp: &Response) -> String {
+fn response_cookie(resp: &Response) -> String {
     resp.headers()
         .get(header::SET_COOKIE)
         .expect("set-cookie")
@@ -335,7 +395,7 @@ async fn setup_and_login(app: &ContractApp) -> (String, String) {
     )
     .await;
     assert_eq!(verified.status(), StatusCode::NO_CONTENT);
-    let setup_cookie = cookie(&verified);
+    let setup_cookie = response_cookie(&verified);
 
     let config = request(
         app,
@@ -423,7 +483,7 @@ async fn setup_and_login(app: &ContractApp) -> (String, String) {
     )
     .await;
     assert_eq!(login.status(), StatusCode::OK);
-    (cookie(&login), winner)
+    (response_cookie(&login), winner)
 }
 
 #[tokio::test]
@@ -438,7 +498,7 @@ async fn failed_postgres_connection_keeps_setup_open_for_a_sqlite_retry() {
         None,
     )
     .await;
-    let setup_cookie = cookie(&verified);
+    let setup_cookie = response_cookie(&verified);
     let failed = request(
         &app,
         "POST",
@@ -487,6 +547,16 @@ async fn run_contract_suite(app: ContractApp) {
     assert_eq!(setup_status.status(), StatusCode::OK);
     assert_eq!(json(setup_status).await["setup_needed"], true);
 
+    let pre_setup_login = request(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        Some(r#"{"username":"pre-setup-user","password":"wrong-password"}"#),
+        None,
+    )
+    .await;
+    assert_eq!(pre_setup_login.status(), StatusCode::FORBIDDEN);
+
     let protected = request(&app, "GET", "/api/v1/projects", None, None).await;
     assert_eq!(protected.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(json(protected).await["code"], "UNAUTHORIZED");
@@ -500,6 +570,11 @@ async fn run_contract_suite(app: ContractApp) {
     assert_eq!(json(missing).await["code"], "NOT_FOUND");
 
     let (cookie, winner) = setup_and_login(&app).await;
+    let winner_password = if winner == "admin" {
+        "admin-password-1"
+    } else {
+        "second-password-2"
+    };
 
     let wrong_login = request(
         &app,
@@ -515,6 +590,176 @@ async fn run_contract_suite(app: ContractApp) {
     let me = request(&app, "GET", "/api/v1/auth/me", None, Some(&cookie)).await;
     assert_eq!(me.status(), StatusCode::OK);
     assert_eq!(json(me).await["username"], winner);
+
+    let unauthenticated_users = request(&app, "GET", "/api/v1/users", None, None).await;
+    assert_eq!(unauthenticated_users.status(), StatusCode::UNAUTHORIZED);
+
+    let csrf_rejected = request_with_same_origin(
+        &app,
+        "POST",
+        "/api/v1/users",
+        Some(r#"{"username":"csrf-must-not-exist","password":"password-123"}"#),
+        Some(&cookie),
+        false,
+    )
+    .await;
+    assert_eq!(csrf_rejected.status(), StatusCode::FORBIDDEN);
+
+    let viewer_body = r#"{"username":"contract-viewer","password":"viewer-password-1"}"#;
+    let viewer = request(
+        &app,
+        "POST",
+        "/api/v1/users",
+        Some(viewer_body),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(viewer.status(), StatusCode::CREATED);
+    assert_eq!(json(viewer).await["is_admin"], false);
+
+    let duplicate = request(
+        &app,
+        "POST",
+        "/api/v1/users",
+        Some(viewer_body),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(duplicate.status(), StatusCode::CONFLICT);
+
+    let viewer_login = request(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        Some(r#"{"username":"contract-viewer","password":"viewer-password-1"}"#),
+        None,
+    )
+    .await;
+    assert_eq!(viewer_login.status(), StatusCode::OK);
+    let viewer_cookie = response_cookie(&viewer_login);
+    let forbidden_users = request(&app, "GET", "/api/v1/users", None, Some(&viewer_cookie)).await;
+    assert_eq!(forbidden_users.status(), StatusCode::FORBIDDEN);
+
+    let password_changed = request(
+        &app,
+        "POST",
+        "/api/v1/auth/password",
+        Some(
+            &serde_json::json!({
+                "current_password": winner_password,
+                "new_password": "winner-password-new",
+            })
+            .to_string(),
+        ),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(password_changed.status(), StatusCode::NO_CONTENT);
+
+    let old_password = request(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        Some(&serde_json::json!({ "username": winner, "password": winner_password }).to_string()),
+        None,
+    )
+    .await;
+    assert_eq!(old_password.status(), StatusCode::UNAUTHORIZED);
+    let new_password = request(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        Some(
+            &serde_json::json!({
+                "username": winner,
+                "password": "winner-password-new",
+            })
+            .to_string(),
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(new_password.status(), StatusCode::OK);
+    let logout_cookie = response_cookie(&new_password);
+    let logout = request(
+        &app,
+        "POST",
+        "/api/v1/auth/logout",
+        None,
+        Some(&logout_cookie),
+    )
+    .await;
+    assert_eq!(logout.status(), StatusCode::NO_CONTENT);
+    let logged_out = request(&app, "GET", "/api/v1/auth/me", None, Some(&logout_cookie)).await;
+    assert_eq!(logged_out.status(), StatusCode::UNAUTHORIZED);
+
+    let smtp_secret = "smtp-contract-secret";
+    let smtp = request(
+        &app,
+        "PUT",
+        "/api/v1/config/smtp",
+        Some(
+            &serde_json::json!({
+                "host": "smtp.example.com",
+                "port": 587,
+                "username": "mailer",
+                "tls": "starttls",
+                "from_address": "ci@example.com",
+                "password": smtp_secret,
+            })
+            .to_string(),
+        ),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(smtp.status(), StatusCode::OK);
+    let smtp = json(smtp).await;
+    assert_eq!(smtp["configured"], true);
+    assert_eq!(smtp["config"]["password_set"], true);
+    assert!(!smtp.to_string().contains(smtp_secret));
+
+    let smtp_read = request(&app, "GET", "/api/v1/config/smtp", None, Some(&cookie)).await;
+    assert_eq!(smtp_read.status(), StatusCode::OK);
+    assert!(!json(smtp_read).await.to_string().contains(smtp_secret));
+
+    let s3 = request(&app, "GET", "/api/v1/config/s3", None, Some(&cookie)).await;
+    assert_eq!(s3.status(), StatusCode::OK);
+    let s3 = json(s3).await;
+    assert_eq!(s3["configured"], true);
+    assert_eq!(s3["config"]["endpoint"], "https://s3.contract.invalid");
+    assert_eq!(s3["config"]["bucket"], "contract-bucket");
+    let s3_dump = s3.to_string();
+    assert!(!s3_dump.contains("contract-access-key-sentinel"));
+    assert!(!s3_dump.contains("contract-secret-key-sentinel"));
+    assert!(!s3_dump.contains("access_key"));
+    assert!(!s3_dump.contains("secret_key"));
+
+    let audit = request(&app, "GET", "/api/v1/audit", None, Some(&cookie)).await;
+    assert_eq!(audit.status(), StatusCode::OK);
+    let audit = json(audit).await;
+    assert!(
+        audit
+            .as_array()
+            .expect("audit list")
+            .iter()
+            .any(|entry| entry["event"] == "user_created"
+                && entry["detail"]["username"] == "contract-viewer")
+    );
+    assert!(
+        audit
+            .as_array()
+            .expect("audit list")
+            .iter()
+            .any(|entry| entry["event"] == "smtp_config_changed")
+    );
+    assert!(
+        audit
+            .as_array()
+            .expect("audit list")
+            .iter()
+            .all(|entry| entry["actor"] != "pre-setup-user")
+    );
+    assert!(!audit.to_string().contains(smtp_secret));
 
     let project = request(
         &app,
@@ -562,6 +807,46 @@ async fn run_contract_suite(app: ContractApp) {
             .as_str()
             .is_some_and(|token| token.starts_with("sisa_")),
         "Agent token exchange must return an sisa_ token"
+    );
+
+    let backup_admin = request(
+        &app,
+        "POST",
+        "/api/v1/users",
+        Some(r#"{"username":"contract-backup-admin","password":"backup-password-1","is_admin":true}"#),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(backup_admin.status(), StatusCode::CREATED);
+
+    // Both requests must pass authentication before either handler can delete
+    // the caller's session. The gated bodies make the race exercise the
+    // repository's last-admin serialization rather than middleware timing.
+    let body_barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let disable_winner_path = format!("/api/v1/users/{winner}");
+    let (disable_winner, disable_backup) = tokio::join!(
+        concurrent_disable_request(&app, &disable_winner_path, &cookie, body_barrier.clone(),),
+        concurrent_disable_request(
+            &app,
+            "/api/v1/users/contract-backup-admin",
+            &cookie,
+            body_barrier,
+        )
+    );
+    let statuses = [disable_winner.status(), disable_backup.status()];
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|status| **status == StatusCode::OK)
+            .count(),
+        1
+    );
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|status| **status == StatusCode::PRECONDITION_FAILED)
+            .count(),
+        1
     );
 }
 

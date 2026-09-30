@@ -8,14 +8,11 @@ use sisyphus_persistence::object_store::S3BackendIdentity;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum::{
-    Json, Router,
-    body::Bytes,
-    extract::{ConnectInfo, State},
-    http::{HeaderMap, StatusCode, Uri, header},
-    response::{IntoResponse, Response},
-    routing::{get, post},
+    Router,
+    http::{HeaderMap, StatusCode, Uri},
+    response::IntoResponse,
+    routing::get,
 };
-use serde_json::{Value, json};
 use sisyphus_persistence::{
     PostgresPersistence,
     security::{postgres_auth::PostgresAuth, postgres_identity::PostgresIdentity},
@@ -25,21 +22,12 @@ use sisyphus_persistence::{
     postgres::{Connection, InstanceLock, PgError},
 };
 
-use crate::api::auth::CredentialsRequest;
-use crate::api::auth::MeResponse;
-use crate::api::csrf;
 use crate::api::error::ApiError;
-use crate::api::error::parse_body;
 use crate::api::web;
+use crate::application::identity::Application as IdentityApplication;
 use crate::application::setup::Application as SetupApplication;
-use crate::auth::LoginRateLimiter;
-use crate::auth::REMEMBER_ME_MAX_AGE_SECS;
 use crate::auth::SESSION_COOKIE_NAME;
-use crate::auth::generate_session_id;
-use crate::auth::hash_password;
 use crate::auth::session_id_hash;
-use crate::auth::session_ttl_ms;
-use crate::auth::verify_password;
 use crate::config::Config;
 use crate::config::WEB_DIR;
 use crate::database_config::DatabaseConfig;
@@ -73,7 +61,7 @@ struct Runtime {
     persistence: Arc<tokio::sync::RwLock<Option<PostgresPersistence>>>,
     database_lock: Arc<tokio::sync::Mutex<Option<InstanceLock>>>,
     setup_app: SetupApplication,
-    login_limiter: LoginRateLimiter,
+    identity_app: IdentityApplication,
     sessions: execution_grpc::PgSessions,
     s3: Option<Arc<S3Client>>,
 }
@@ -178,12 +166,18 @@ impl Runtime {
             completion.clone(),
             setup_needed,
         );
+        let identity_app = IdentityApplication::postgres(
+            persistence.clone(),
+            config.master_key_path.clone(),
+            config.registration_enabled,
+            s3.clone(),
+        );
         Ok(Self {
             config,
             persistence,
             database_lock,
             setup_app,
-            login_limiter: LoginRateLimiter::new(),
+            identity_app,
             sessions: execution_grpc::PgSessions::default(),
             s3,
         })
@@ -305,17 +299,21 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
 }
 
 fn router(runtime: Runtime, web_dir: PathBuf) -> Router {
-    let v1 = crate::api::auth::setup_routes(runtime.setup_app.clone()).merge(
-        Router::new()
-            .route("/auth/register", post(register))
-            .route("/auth/login", post(login))
-            .route("/auth/logout", post(logout))
-            .route("/auth/me", get(me))
-            .merge(management_api::router())
-            .merge(execution_api::router())
-            .merge(object_api::router())
-            .fallback(|| async { ApiError::not_found() }),
-    );
+    let v1 = crate::api::auth::setup_routes(runtime.setup_app.clone())
+        .merge(crate::api::identity_public_routes::<Runtime>(
+            runtime.identity_app.clone(),
+        ))
+        .merge(crate::api::identity_protected_routes::<Runtime>(
+            runtime.identity_app.clone(),
+            None,
+        ))
+        .merge(
+            Router::new()
+                .merge(management_api::router())
+                .merge(execution_api::router())
+                .merge(object_api::router())
+                .fallback(|| async { ApiError::not_found() }),
+        );
     Router::new()
         .nest("/api/v1", v1)
         .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
@@ -341,153 +339,27 @@ fn router(runtime: Runtime, web_dir: PathBuf) -> Router {
 /// the runtime is moved into the router because it is intentionally one-shot.
 #[doc(hidden)]
 pub async fn test_router(config: Config) -> Result<(Router, Option<String>), PgError> {
-    let runtime = Runtime::new(config).await?;
+    test_router_with_s3(config, None).await
+}
+
+/// Build the PostgreSQL REST composition root with a caller-provided S3 client.
+///
+/// Contract tests use this to inspect the configured, redacted S3 view without
+/// making startup perform a real bucket probe.
+#[doc(hidden)]
+pub async fn test_router_with_s3(
+    config: Config,
+    s3: Option<S3Client>,
+) -> Result<(Router, Option<String>), PgError> {
+    let mut runtime = Runtime::new(config).await?;
+    if let Some(s3) = s3 {
+        let s3 = Arc::new(s3);
+        runtime.s3 = Some(s3.clone());
+        runtime.identity_app = runtime.identity_app.clone().with_s3(Some(s3));
+    }
     let setup_token = runtime.setup_app.take_startup_token();
     let web_dir = runtime.config.data_dir.join(WEB_DIR);
     Ok((router(runtime, web_dir), setup_token))
-}
-
-async fn login(
-    State(runtime): State<Runtime>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let request: CredentialsRequest = parse_body(&body)?;
-    let username = request.username.trim();
-    let now = now_ms();
-    let ip = peer.ip().to_string();
-    let store = runtime
-        .persistence
-        .read()
-        .await
-        .clone()
-        .ok_or_else(|| ApiError::forbidden("请先完成数据库初始化"))?;
-    if auth_store(&store)
-        .setup_needed()
-        .await
-        .map_err(pg_api_error)?
-    {
-        return Err(ApiError::forbidden("请先完成数据库初始化"));
-    }
-    if let Some(remaining) = runtime.login_limiter.check_login(&ip, username, now) {
-        auth_store(&store)
-            .record_login(username, false, now)
-            .await
-            .map_err(pg_api_error)?;
-        return Err(ApiError::too_many_requests(remaining));
-    }
-    let user = auth_store(&store)
-        .user_by_name(username)
-        .await
-        .map_err(pg_api_error)?;
-    let valid = match &user {
-        Some(user) => {
-            !user.disabled && verify_password(&request.password, &user.password_hash).await
-        }
-        None => {
-            let dummy = hash_password("invalid-account").await;
-            verify_password(&request.password, &dummy).await;
-            false
-        }
-    };
-    if !valid {
-        runtime
-            .login_limiter
-            .record_login_failure(&ip, username, now);
-        auth_store(&store)
-            .record_login(username, false, now)
-            .await
-            .map_err(pg_api_error)?;
-        return Err(ApiError::unauthorized());
-    }
-    runtime.login_limiter.record_login_success(&ip, username);
-    auth_store(&store)
-        .record_login(username, true, now)
-        .await
-        .map_err(pg_api_error)?;
-    let user = user.expect("valid user");
-    let session_id = generate_session_id();
-    auth_store(&store)
-        .insert_session(
-            &session_id_hash(&session_id),
-            user.id,
-            now + session_ttl_ms(request.remember_me),
-            request.remember_me,
-        )
-        .await
-        .map_err(pg_api_error)?;
-    let mut response =
-        Json(json!({"username":user.username,"is_admin":user.is_admin})).into_response();
-    let max_age = if request.remember_me {
-        format!("; Max-Age={REMEMBER_ME_MAX_AGE_SECS}")
-    } else {
-        String::new()
-    };
-    response.headers_mut().insert(
-        header::SET_COOKIE,
-        format!("{SESSION_COOKIE_NAME}={session_id}; HttpOnly; SameSite=Lax; Path=/{max_age}")
-            .parse()
-            .expect("cookie"),
-    );
-    Ok(response)
-}
-
-async fn register(
-    State(runtime): State<Runtime>,
-    body: Bytes,
-) -> Result<(StatusCode, Json<MeResponse>), ApiError> {
-    if !runtime.config.registration_enabled {
-        return Err(ApiError::forbidden("注册开关未开启：账号由全局管理员创建"));
-    }
-    let store = runtime
-        .persistence
-        .read()
-        .await
-        .clone()
-        .ok_or_else(|| ApiError::forbidden("请先完成数据库初始化"))?;
-    if auth_store(&store)
-        .setup_needed()
-        .await
-        .map_err(pg_api_error)?
-    {
-        return Err(ApiError::forbidden(
-            "注册不可用：请先完成初始化引导（创建全局管理员）",
-        ));
-    }
-    if identity_store(&store)
-        .list_users()
-        .await
-        .map_err(ApiError::from)?
-        .is_empty()
-    {
-        return Err(ApiError::forbidden(
-            "注册不可用：请先完成初始化引导（创建全局管理员）",
-        ));
-    }
-    let request: CredentialsRequest = parse_body(&body)?;
-    crate::api::auth::validate_new_account(&request.username, &request.password)?;
-    let hash = hash_password(&request.password).await;
-    let user = identity_store(&store)
-        .create_user(request.username.trim(), &hash, false)
-        .await
-        .map_err(ApiError::from)?;
-    identity_store(&store)
-        .audit(
-            now_ms(),
-            &user.username,
-            "user_created",
-            None,
-            Some(&json!({"username": user.username}).to_string()),
-        )
-        .await
-        .map_err(ApiError::from)?;
-    Ok((
-        StatusCode::CREATED,
-        Json(MeResponse {
-            username: user.username,
-            is_admin: user.is_admin,
-        }),
-    ))
 }
 
 async fn authenticated(
@@ -522,47 +394,11 @@ async fn authenticated(
     Ok((hash, user))
 }
 
-async fn me(State(runtime): State<Runtime>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
-    let (_, user) = authenticated(&runtime, &headers).await?;
-    Ok(Json(
-        json!({"username":user.username,"is_admin":user.is_admin}),
-    ))
-}
-
-async fn logout(State(runtime): State<Runtime>, headers: HeaderMap) -> Result<Response, ApiError> {
-    if !csrf::cookie_write_allowed(&headers) {
-        return Err(ApiError::csrf_rejected());
-    }
-    let (hash, user) = authenticated(&runtime, &headers).await?;
-    if crate::api::auth::bearer_token(&headers).is_some() {
-        return Ok(StatusCode::NO_CONTENT.into_response());
-    }
-    let store = runtime
-        .persistence
-        .read()
-        .await
-        .clone()
-        .ok_or_else(ApiError::unauthorized)?;
-    auth_store(&store)
-        .delete_session(&hash)
-        .await
-        .map_err(pg_api_error)?;
-    identity_store(&store)
-        .audit(now_ms(), &user.username, "logout", None, None)
-        .await?;
-    let mut response = StatusCode::NO_CONTENT.into_response();
-    response.headers_mut().insert(
-        header::SET_COOKIE,
-        format!("{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
-            .parse()
-            .expect("cookie"),
-    );
-    Ok(response)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{extract::ConnectInfo, http::header, response::Response};
+    use serde_json::{Value, json};
 
     fn sample_pipeline() -> sisyphus_model::pipeline::Pipeline {
         use sisyphus_model::pipeline::{Job, Pipeline, Shell, Stage, Step};
@@ -623,6 +459,15 @@ mod tests {
         .oneshot(request)
         .await
         .expect("management response")
+    }
+
+    async fn response_json(response: Response) -> Value {
+        serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 100_000)
+                .await
+                .expect("response body"),
+        )
+        .expect("json response")
     }
 
     async fn authorized_headers(runtime: &Runtime) -> HeaderMap {
@@ -972,13 +817,15 @@ mod tests {
         assert_eq!(response.status(), StatusCode::CREATED);
         assert!(!runtime.setup_needed().await.unwrap());
         assert!(!dir.path().join(crate::config::DB_FILE_NAME).exists());
-        let response = login(
-            State(runtime.clone()),
-            ConnectInfo("127.0.0.1:12345".parse().unwrap()),
-            Bytes::from_static(br#"{"username":"owner","password":"owner-password"}"#),
+        let response = management_request(
+            &runtime,
+            &HeaderMap::new(),
+            axum::http::Method::POST,
+            "/auth/login",
+            r#"{"username":"owner","password":"owner-password"}"#,
         )
-        .await
-        .expect("login");
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
         let cookie = response.headers()[header::SET_COOKIE]
             .to_str()
             .unwrap()
@@ -987,13 +834,15 @@ mod tests {
             .unwrap();
         let mut session_headers = headers.clone();
         session_headers.insert(header::COOKIE, cookie.parse().unwrap());
-        assert_eq!(
-            me(State(runtime.clone()), session_headers.clone())
-                .await
-                .unwrap()
-                .0["username"],
-            "owner"
-        );
+        let me = management_request(
+            &runtime,
+            &session_headers,
+            axum::http::Method::GET,
+            "/auth/me",
+            "",
+        )
+        .await;
+        assert_eq!(response_json(me).await["username"], "owner");
         assert_eq!(
             management_request(
                 &runtime,
@@ -1049,13 +898,15 @@ mod tests {
             StatusCode::OK,
             "historical credential through router"
         );
-        assert_eq!(
-            me(State(restarted.clone()), session_headers.clone())
-                .await
-                .unwrap()
-                .0["username"],
-            "owner"
-        );
+        let me = management_request(
+            &restarted,
+            &session_headers,
+            axum::http::Method::GET,
+            "/auth/me",
+            "",
+        )
+        .await;
+        assert_eq!(response_json(me).await["username"], "owner");
         let response = management_request(
             &restarted,
             &session_headers,
@@ -1259,13 +1110,15 @@ mod tests {
             serde_json::from_slice::<Value>(&body).unwrap(),
             json!([{"name":"TOKEN"}])
         );
-        let viewer_login = login(
-            State(restarted.clone()),
-            ConnectInfo("127.0.0.1:12346".parse().unwrap()),
-            Bytes::from_static(br#"{"username":"builder","password":"builder-password"}"#),
+        let viewer_login = management_request(
+            &restarted,
+            &HeaderMap::new(),
+            axum::http::Method::POST,
+            "/auth/login",
+            r#"{"username":"builder","password":"builder-password"}"#,
         )
-        .await
-        .expect("viewer login");
+        .await;
+        assert_eq!(viewer_login.status(), StatusCode::OK);
         let viewer_cookie = viewer_login.headers()[header::SET_COOKIE]
             .to_str()
             .unwrap()
@@ -1465,13 +1318,15 @@ mod tests {
             .status(),
             StatusCode::CREATED
         );
-        let login_response = login(
-            State(runtime.clone()),
-            ConnectInfo("127.0.0.1:12347".parse().unwrap()),
-            Bytes::from_static(br#"{"username":"owner","password":"owner-password"}"#),
+        let login_response = management_request(
+            &runtime,
+            &HeaderMap::new(),
+            axum::http::Method::POST,
+            "/auth/login",
+            r#"{"username":"owner","password":"owner-password"}"#,
         )
-        .await
-        .unwrap();
+        .await;
+        assert_eq!(login_response.status(), StatusCode::OK);
         let cookie = login_response.headers()[header::SET_COOKIE]
             .to_str()
             .unwrap()

@@ -6,10 +6,11 @@ use axum::extract::State;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use super::AppState;
 use super::artifact_repository::S3BackendDto;
+use super::auth::map_identity_error;
 use super::error::{ApiError, ErrorBody};
 use super::policy::RequireGlobalAdmin;
+use crate::application::identity::Application as IdentityApplication;
 
 /// 脱敏的 S3 配置态。
 #[derive(Debug, Serialize, ToSchema)]
@@ -53,24 +54,21 @@ pub struct S3TestReportDto {
         (status = 403, description = "权限不足（需全局 admin）", body = ErrorBody),
     )
 )]
-pub async fn get(
-    State(state): State<AppState>,
+pub(crate) async fn get(
+    State(app): State<IdentityApplication>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
 ) -> Result<Json<S3ConfigState>, ApiError> {
-    Ok(Json(match state.s3.as_ref() {
-        Some(s3) => {
-            let view = s3.public_view();
-            S3ConfigState {
-                configured: true,
-                config: Some(S3BackendDto {
-                    endpoint: view.endpoint,
-                    region: view.region,
-                    bucket: view.bucket,
-                    prefix: view.prefix,
-                    path_style: view.path_style,
-                }),
-            }
-        }
+    Ok(Json(match app.s3_config() {
+        Some(view) => S3ConfigState {
+            configured: true,
+            config: Some(S3BackendDto {
+                endpoint: view.endpoint,
+                region: view.region,
+                bucket: view.bucket,
+                prefix: view.prefix,
+                path_style: view.path_style,
+            }),
+        },
         None => S3ConfigState {
             configured: false,
             config: None,
@@ -90,14 +88,11 @@ pub async fn get(
         (status = 409, description = "未配置 S3", body = ErrorBody),
     )
 )]
-pub async fn test_connection(
-    State(state): State<AppState>,
+pub(crate) async fn test_connection(
+    State(app): State<IdentityApplication>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
 ) -> Result<Json<S3TestReportDto>, ApiError> {
-    let Some(s3) = state.s3.as_ref() else {
-        return Err(ApiError::conflict("未配置 S3 后端，无法测试连接"));
-    };
-    let report = s3.test_connection().await;
+    let report = app.test_s3().await.map_err(map_identity_error)?;
     Ok(Json(S3TestReportDto {
         ok: report.ok,
         checks: report

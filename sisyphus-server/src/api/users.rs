@@ -21,12 +21,11 @@ use serde::Deserialize;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use super::AppState;
 use super::auth::AuthContext;
-use super::auth::{validate_new_account, validate_new_password};
+use super::auth::map_identity_error;
 use super::error::{ApiError, ErrorBody, parse_body};
 use super::policy::RequireGlobalAdmin;
-use crate::auth::hash_password;
+use crate::application::identity::{Application as IdentityApplication, CreateUserInput};
 use sisyphus_persistence::security::users::User;
 
 /// 用户管理视图（密码哈希永不出现；含 disabled——禁用行仍可见可管理）。
@@ -97,11 +96,11 @@ pub struct ResetPasswordRequest {
         (status = 403, description = "非全局管理员", body = ErrorBody),
     )
 )]
-pub async fn list(
-    State(state): State<AppState>,
+pub(crate) async fn list(
+    State(app): State<IdentityApplication>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
 ) -> Result<Json<Vec<UserResponse>>, ApiError> {
-    let users = state.users.list().await?;
+    let users = app.list_users().await.map_err(map_identity_error)?;
     Ok(Json(users.into_iter().map(Into::into).collect()))
 }
 
@@ -119,31 +118,24 @@ pub async fn list(
         (status = 422, description = "输入校验失败（用户名非空/字符集、密码最小 8 位）", body = ErrorBody),
     )
 )]
-pub async fn create(
-    State(state): State<AppState>,
+pub(crate) async fn create(
+    State(app): State<IdentityApplication>,
     RequireGlobalAdmin(auth): RequireGlobalAdmin,
     body: Bytes,
 ) -> Result<(StatusCode, Json<UserResponse>), ApiError> {
     let req: CreateUserRequest = parse_body(&body)?;
-    validate_new_account(&req.username, &req.password)?;
-
-    let hash = hash_password(&req.password).await;
-    let user = state
-        .users
-        .create(req.username.trim(), &hash, req.is_admin.unwrap_or(false))
-        .await?;
-    // 审计（票 B2b-T7，ADR-0015）：用户建立——actor 为认证操作人实名，
-    // detail 记目标用户名（历史字段永不悬空）。
-    state
-        .audit
-        .insert(
-            sisyphus_persistence::database::now_ms(),
+    let user = app
+        .create_user(
             &auth.username,
-            sisyphus_persistence::security::audit::AuditEvent::UserCreated,
-            None,
-            Some(&serde_json::json!({ "username": user.username }).to_string()),
+            CreateUserInput {
+                username: req.username,
+                password: req.password,
+                is_admin: req.is_admin.unwrap_or(false),
+                now: sisyphus_persistence::database::now_ms(),
+            },
         )
-        .await?;
+        .await
+        .map_err(map_identity_error)?;
     Ok((StatusCode::CREATED, Json(user.into())))
 }
 
@@ -165,39 +157,22 @@ pub async fn create(
         (status = 422, description = "请求体形态不符（缺 disabled 字段）", body = ErrorBody),
     )
 )]
-pub async fn patch(
-    State(state): State<AppState>,
+pub(crate) async fn patch(
+    State(app): State<IdentityApplication>,
     RequireGlobalAdmin(auth): RequireGlobalAdmin,
     Path(name): Path<String>,
     body: Bytes,
 ) -> Result<Json<UserResponse>, ApiError> {
     let req: PatchUserRequest = parse_body(&body)?;
-    let user = state
-        .users
-        .get_by_username(&name)
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found(format!("用户 {name} 不存在")))?;
-    let updated = state
-        .users
-        .set_disabled(user.id, req.disabled)
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found(format!("用户 {name} 不存在")))?;
-    // 审计（票 B2b-T7）：禁用/启用同记（detail 记目标用户名与动作）——
-    // 禁用是「即时踢线」的安全动作，启用是撤销动作。
-    state
-        .audit
-        .insert(
-            sisyphus_persistence::database::now_ms(),
+    let updated = app
+        .set_user_disabled(
             &auth.username,
-            if req.disabled {
-                sisyphus_persistence::security::audit::AuditEvent::UserDisabled
-            } else {
-                sisyphus_persistence::security::audit::AuditEvent::UserEnabled
-            },
-            None,
-            Some(&serde_json::json!({ "username": user.username }).to_string()),
+            &name,
+            req.disabled,
+            sisyphus_persistence::database::now_ms(),
         )
-        .await?;
+        .await
+        .map_err(map_identity_error)?;
     Ok(Json(updated.into()))
 }
 
@@ -217,33 +192,21 @@ pub async fn patch(
         (status = 422, description = "输入校验失败（新密码最小 8 位）", body = ErrorBody),
     )
 )]
-pub async fn reset_password(
-    State(state): State<AppState>,
+pub(crate) async fn reset_password(
+    State(app): State<IdentityApplication>,
     RequireGlobalAdmin(auth): RequireGlobalAdmin,
     Path(name): Path<String>,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
     let req: ResetPasswordRequest = parse_body(&body)?;
-    validate_new_password("new_password", &req.new_password)?;
-
-    let user = state
-        .users
-        .get_by_username(&name)
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found(format!("用户 {name} 不存在")))?;
-    let hash = hash_password(&req.new_password).await;
-    state.users.set_password(user.id, &hash).await?;
-    // 审计（票 B2b-T7）：管理员代办重置密码（detail 记目标用户名）。
-    state
-        .audit
-        .insert(
-            sisyphus_persistence::database::now_ms(),
-            &auth.username,
-            sisyphus_persistence::security::audit::AuditEvent::PasswordReset,
-            None,
-            Some(&serde_json::json!({ "username": user.username }).to_string()),
-        )
-        .await?;
+    app.reset_password(
+        &auth.username,
+        &name,
+        &req.new_password,
+        sisyphus_persistence::database::now_ms(),
+    )
+    .await
+    .map_err(map_identity_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -268,19 +231,14 @@ pub struct DirectoryEntryResponse {
         (status = 403, description = "非项目或全局 admin（viewer / runner / 无角色不可读）", body = ErrorBody),
     )
 )]
-pub async fn directory(
-    State(state): State<AppState>,
+pub(crate) async fn directory(
+    State(app): State<IdentityApplication>,
     axum::Extension(auth): axum::Extension<AuthContext>,
 ) -> Result<Json<Vec<DirectoryEntryResponse>>, ApiError> {
-    if !auth.is_admin && !state.members.is_any_project_admin(auth.user_id).await? {
-        return Err(ApiError::forbidden(
-            "用户目录仅项目或全局管理员可读（成员分配用）",
-        ));
-    }
-    let entries = state
-        .users
-        .list_directory()
-        .await?
+    let entries = app
+        .directory(auth.user_id, auth.is_admin)
+        .await
+        .map_err(map_identity_error)?
         .into_iter()
         .map(|(id, username)| DirectoryEntryResponse { id, username })
         .collect();

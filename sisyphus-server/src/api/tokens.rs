@@ -13,7 +13,6 @@ use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::AppState;
 use super::auth::AuthContext;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use crate::application::pat::{Application, CreateInput, Error as PatError, Listed};
@@ -81,13 +80,13 @@ pub struct CreatedTokenResponse {
         (status = 422, description = "输入校验失败（名非空、过期时间须晚于当前时间）", body = ErrorBody),
     )
 )]
-pub async fn create(
-    State(state): State<AppState>,
+pub(crate) async fn create(
+    State(app): State<Application>,
     axum::Extension(auth): axum::Extension<AuthContext>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<CreatedTokenResponse>), ApiError> {
     let req: CreateTokenRequest = parse_body(&body)?;
-    create_with_app(&state.pat_app, &auth, req).await
+    create_with_app(&app, &auth, req).await
 }
 
 /// 列出当前用户全部 PAT（按创建时间升序；无值形态）。
@@ -100,11 +99,11 @@ pub async fn create(
         (status = 401, description = "未认证", body = ErrorBody),
     )
 )]
-pub async fn list(
-    State(state): State<AppState>,
+pub(crate) async fn list(
+    State(app): State<Application>,
     axum::Extension(auth): axum::Extension<AuthContext>,
 ) -> Result<Json<Vec<TokenResponse>>, ApiError> {
-    list_with_app(&state.pat_app, &auth).await
+    list_with_app(&app, &auth).await
 }
 
 /// 吊销 PAT（删行，下一请求即 401）。
@@ -119,12 +118,12 @@ pub async fn list(
         (status = 404, description = "id 不存在或不属于当前用户（不暴露存在性）", body = ErrorBody),
     )
 )]
-pub async fn revoke(
-    State(state): State<AppState>,
+pub(crate) async fn revoke(
+    State(app): State<Application>,
     axum::Extension(auth): axum::Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    revoke_with_app(&state.pat_app, &auth, id).await
+    revoke_with_app(&app, &auth, id).await
 }
 
 /// 将 SQLite/ PostgreSQL 适配器共用的创建应用能力接入 HTTP。

@@ -16,12 +16,13 @@ use axum::extract::State;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::AppState;
-use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
+use super::auth::map_identity_error;
+use super::error::{ApiError, ErrorBody, parse_body};
 use super::policy::RequireGlobalAdmin;
+use crate::application::identity::{
+    Application as IdentityApplication, PutSmtpInput, SmtpConfigView,
+};
 use sisyphus_persistence::database::now_ms;
-use sisyphus_persistence::security::audit::AuditEvent;
-use sisyphus_persistence::smtp_config::SmtpConfigRow;
 use sisyphus_persistence::smtp_config::SmtpTls;
 
 // ---------------------------------------------------------------------------
@@ -45,16 +46,15 @@ pub struct SmtpConfigResponse {
     pub password_set: bool,
 }
 
-impl SmtpConfigResponse {
-    /// 由 repo 行转脱敏形态（丢弃 `password_ciphertext`，留 `password_set` 布尔）。
-    fn from_row(row: SmtpConfigRow) -> Self {
+impl From<SmtpConfigView> for SmtpConfigResponse {
+    fn from(row: SmtpConfigView) -> Self {
         Self {
             host: row.host,
             port: row.port,
             username: row.username,
             tls: row.tls,
             from_address: row.from_address,
-            password_set: row.password_ciphertext.is_some(),
+            password_set: row.password_set,
         }
     }
 }
@@ -104,15 +104,15 @@ pub struct SmtpConfigRequest {
         (status = 403, description = "权限不足（需全局 admin）", body = ErrorBody),
     )
 )]
-pub async fn get(
-    State(state): State<AppState>,
+pub(crate) async fn get(
+    State(app): State<IdentityApplication>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
 ) -> Result<Json<SmtpConfigState>, ApiError> {
-    let config = state
-        .smtp_config
-        .get()
-        .await?
-        .map(SmtpConfigResponse::from_row);
+    let config = app
+        .smtp_config()
+        .await
+        .map_err(map_identity_error)?
+        .map(Into::into);
     Ok(Json(SmtpConfigState {
         configured: config.is_some(),
         config,
@@ -132,104 +132,29 @@ pub async fn get(
         (status = 422, description = "输入校验失败", body = ErrorBody),
     )
 )]
-pub async fn put(
-    State(state): State<AppState>,
+pub(crate) async fn put(
+    State(app): State<IdentityApplication>,
     RequireGlobalAdmin(auth): RequireGlobalAdmin,
     body: Bytes,
 ) -> Result<Json<SmtpConfigState>, ApiError> {
     let req: SmtpConfigRequest = parse_body(&body)?;
-    validate(&req)?;
-
-    // 密码语义：None=保留旧、Some(非空)=更新、Some(空)=清空。保留旧需读回现有密文。
-    let existing = state.smtp_config.get().await?;
-    let password_changed = req.password.is_some();
-    let ciphertext: Option<Vec<u8>> = match req.password.as_deref() {
-        Some(p) if !p.is_empty() => Some(
-            crate::security::encrypt(&state.master_key, p.as_bytes())
-                .map_err(|e| ApiError::internal("smtp password encrypt", &e))?,
-        ),
-        // 空串 = 清空（落 NULL）。
-        Some(_) => None,
-        // None = 保留旧密文（未配置则为 None）。
-        None => existing.and_then(|r| r.password_ciphertext),
-    };
-
-    state
-        .smtp_config
-        .set(
-            &req.host,
-            req.port,
-            req.username.as_deref(),
-            ciphertext.as_deref(),
-            req.tls,
-            &req.from_address,
+    let config = app
+        .put_smtp(
             &auth.username,
-            now_ms(),
+            PutSmtpInput {
+                host: req.host,
+                port: req.port,
+                username: req.username,
+                tls: req.tls,
+                from_address: req.from_address,
+                password: req.password,
+                now: now_ms(),
+            },
         )
-        .await?;
-
-    // 审计（ADR-0015）：全局配置变更是审计事件。detail 只记非机密配置字段 +
-    // `password_changed` 布尔；密码值永不落审计（与机密同纪律），username 视作
-    // 凭据邻近、不记（与 SCM 凭据只记 set/clear 动作同保守取）。
-    state
-        .audit
-        .insert(
-            now_ms(),
-            &auth.username,
-            AuditEvent::SmtpConfigChanged,
-            None,
-            Some(
-                &serde_json::json!({
-                    "host": req.host,
-                    "port": req.port,
-                    "tls": req.tls.as_str(),
-                    "from_address": req.from_address,
-                    "password_changed": password_changed,
-                })
-                .to_string(),
-            ),
-        )
-        .await?;
-
-    // 回脱敏态（由刚写入的值构造——权威且免再读）。
+        .await
+        .map_err(map_identity_error)?;
     Ok(Json(SmtpConfigState {
         configured: true,
-        config: Some(SmtpConfigResponse {
-            host: req.host,
-            port: req.port,
-            username: req.username,
-            tls: req.tls,
-            from_address: req.from_address,
-            password_set: ciphertext.is_some(),
-        }),
+        config: Some(config.into()),
     }))
-}
-
-/// 输入校验：host/from 非空、port 合法区间。`tls` 经 serde 枚举反序列化已校验
-/// （非法值由 `parse_body` 落 422）。
-pub(crate) fn validate(req: &SmtpConfigRequest) -> Result<(), ApiError> {
-    let mut issues = Vec::new();
-    if req.host.trim().is_empty() {
-        issues.push(ValidationIssue {
-            path: "host".into(),
-            message: "SMTP 主机不能为空".into(),
-        });
-    }
-    if !(1..=65535).contains(&req.port) {
-        issues.push(ValidationIssue {
-            path: "port".into(),
-            message: "端口须在 1..=65535".into(),
-        });
-    }
-    if req.from_address.trim().is_empty() {
-        issues.push(ValidationIssue {
-            path: "from_address".into(),
-            message: "发件人地址不能为空".into(),
-        });
-    }
-    if issues.is_empty() {
-        Ok(())
-    } else {
-        Err(ApiError::validation("SMTP 配置校验失败", issues))
-    }
 }

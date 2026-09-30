@@ -14,9 +14,10 @@ use axum::extract::{Query, State};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use super::AppState;
+use super::auth::map_identity_error;
 use super::error::{ApiError, ErrorBody, ValidationIssue};
 use super::policy::RequireGlobalAdmin;
+use crate::application::identity::Application as IdentityApplication;
 use sisyphus_persistence::security::audit::AuditEvent;
 use sisyphus_persistence::security::audit::AuditQuery;
 
@@ -85,15 +86,18 @@ pub struct AuditEntryResponse {
         (status = 422, description = "过滤/分页参数非法（未知事件类型、limit 越界等）", body = ErrorBody),
     )
 )]
-pub async fn list(
-    State(state): State<AppState>,
+pub(crate) async fn list(
+    State(app): State<IdentityApplication>,
     RequireGlobalAdmin(_auth): RequireGlobalAdmin,
     Query(params): Query<AuditParams>,
 ) -> Result<Json<Vec<AuditEntryResponse>>, ApiError> {
     let filter = parse_filter(&params)?;
     let (limit, offset) = parse_paging(&params)?;
 
-    let entries = state.audit.query(&filter, limit, offset).await?;
+    let entries = app
+        .query_audit(filter, limit, offset)
+        .await
+        .map_err(map_identity_error)?;
     let mut out = Vec::with_capacity(entries.len());
     for entry in entries {
         let detail = match entry.detail.as_deref() {

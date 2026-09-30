@@ -71,9 +71,9 @@ use sisyphus_persistence::{
 pub use docs::ApiDoc;
 
 use crate::api::error::ApiError;
+use crate::application::identity::Application as IdentityApplication;
 use crate::application::pat::Application as PatApplication;
 use crate::application::setup::Application as SetupApplication;
-use crate::auth::LoginRateLimiter;
 pub use crate::config::ArtifactTransferLimits;
 use crate::config::LogArchiveBackend;
 use crate::engine::Engine;
@@ -128,6 +128,8 @@ pub struct AppState {
     pub pats: PatRepo,
     /// 后端中立的 PAT 应用能力；HTTP handler 不直接操作 PAT 仓储。
     pub(crate) pat_app: PatApplication,
+    /// 后端中立的用户身份与全局管理应用能力。
+    pub(crate) identity_app: IdentityApplication,
     /// 当前用户的流水线收藏 repo（票 #137）。
     pub favorites: FavoriteRepo,
     /// 项目成员 repo（授权面 + 成员管理端点，票 B2b-T5）。
@@ -179,9 +181,6 @@ pub struct AppState {
     /// [`crate::security::ensure_master_key`] 生成/读回后注入，机密写入路径
     /// 加密用。
     pub master_key: MasterKey,
-    /// 登录限流器（进程内状态：per-IP / per-username 双键，重启即清，
-    /// 票 B2b-T2）。
-    pub login_limiter: LoginRateLimiter,
     /// 用户自注册开关（config `[auth] registration_enabled`，默认关；
     /// register 端点的门，票 B2b-T4）。
     pub registration_enabled: bool,
@@ -295,6 +294,12 @@ impl AppState {
             sessions: persistence.sessions(),
             pats: persistence.pats(),
             pat_app: PatApplication::sqlite(persistence.pats(), persistence.audit()),
+            identity_app: IdentityApplication::sqlite(
+                persistence.clone(),
+                master_key,
+                registration_enabled,
+                None,
+            ),
             favorites: persistence.favorites(),
             members: persistence.members(),
             secrets: persistence.secrets(),
@@ -316,7 +321,6 @@ impl AppState {
             engine: Engine::from_persistence(&persistence, master_key, bus.clone()),
             bus,
             master_key,
-            login_limiter: LoginRateLimiter::new(),
             registration_enabled,
             poll_interval_minutes,
             metrics_auth,
@@ -328,6 +332,7 @@ impl AppState {
     /// 注入可选 S3 客户端（启动校验通过后由 main 调用）。
     pub fn with_s3(mut self, s3: Option<S3Client>) -> Self {
         self.s3 = s3.map(Arc::new);
+        self.identity_app = self.identity_app.clone().with_s3(self.s3.clone());
         self.log_archive_backend = if self.s3.is_some() {
             LogArchiveBackend::S3
         } else {
@@ -367,6 +372,56 @@ impl AppState {
     }
 }
 
+/// 两种数据库后端共用的公开身份 handler。
+pub(crate) fn identity_public_routes<S>(app: IdentityApplication) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    Router::new()
+        .route("/auth/login", post(auth::login))
+        .route("/auth/register", post(auth::register))
+        .with_state(app)
+}
+
+/// 两种数据库后端共用的身份、用户、审计和全局配置 handler。
+pub(crate) fn identity_protected_routes<S>(
+    identity: IdentityApplication,
+    pats: Option<PatApplication>,
+) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    let routes = Router::new()
+        .route("/auth/logout", post(auth::logout))
+        .route("/auth/me", get(auth::me))
+        .route("/auth/password", post(auth::change_password))
+        .route("/users", get(users::list).post(users::create))
+        .route("/users/directory", get(users::directory))
+        .route("/users/{name}", patch(users::patch))
+        .route("/users/{name}/password", put(users::reset_password))
+        .route("/audit", get(audit::list))
+        .route("/config/smtp", get(smtp_config::get).put(smtp_config::put))
+        .route("/config/s3", get(s3_config::get))
+        .route(
+            "/config/s3/test-connection",
+            post(s3_config::test_connection),
+        )
+        .with_state(identity.clone());
+    let routes = if let Some(pats) = pats {
+        routes.merge(
+            Router::new()
+                .route("/auth/tokens", get(tokens::list).post(tokens::create))
+                .route("/auth/tokens/{id}", delete(tokens::revoke))
+                .with_state(pats),
+        )
+    } else {
+        routes
+    };
+    routes
+        .route_layer(from_fn(csrf::csrf_protect))
+        .route_layer(from_fn_with_state(identity, auth::require_auth))
+}
+
 /// REST Router 组合根：与二进制 main 相同的装配，测试经
 /// `tower::ServiceExt::oneshot` 进程内驱动（Spec B2a：不起 socket、
 /// 不 spawn 进程）。`web_override_dir` 是静态资源本地覆盖目录
@@ -377,14 +432,21 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
     // 层内未命中统一走 JSON
     // 404（route_layer 不罩 fallback，未匹配路由维持 404 形态不因认证状态
     // 改变）。
-    let v1_public = auth::setup_routes(state.setup_app.clone()).merge(
-        Router::new()
-            .route("/auth/login", post(auth::login))
-            .route("/auth/register", post(auth::register))
-            // 注册码兑 token（票 #57）：Agent 凭注册码换长期 token，此刻没有
-            // token 只有注册码——公开端点（与 login 同档放行；注册码本身即
-            // 高熵随机，哈希匹配即身份）。
-            .route("/agent/register", post(agents::register)),
+    let v1_public = auth::setup_routes(state.setup_app.clone())
+        .merge(identity_public_routes::<AppState>(
+            state.identity_app.clone(),
+        ))
+        .merge(
+            Router::new()
+                // 注册码兑 token（票 #57）：Agent 凭注册码换长期 token，此刻没有
+                // token 只有注册码——公开端点（与 login 同档放行；注册码本身即
+                // 高熵随机，哈希匹配即身份）。
+                .route("/agent/register", post(agents::register)),
+        );
+
+    let v1_identity = identity_protected_routes::<AppState>(
+        state.identity_app.clone(),
+        Some(state.pat_app.clone()),
     );
 
     // Agent 产物面（票 #74，ADR-0007）：独立 agent token 认证中间件
@@ -445,20 +507,11 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
         ));
 
     let v1_protected = Router::new()
-        .route("/auth/logout", post(auth::logout))
-        .route("/auth/me", get(auth::me))
-        .route("/auth/password", post(auth::change_password))
-        .route("/auth/tokens", get(tokens::list).post(tokens::create))
-        .route("/auth/tokens/{id}", delete(tokens::revoke))
         .route("/user/pipeline-favorites", get(favorites::list))
         .route(
             "/user/pipeline-favorites/{name}/{pipeline}",
             put(favorites::add).delete(favorites::remove),
         )
-        .route("/users", get(users::list).post(users::create))
-        .route("/users/directory", get(users::directory))
-        .route("/users/{name}", patch(users::patch))
-        .route("/users/{name}/password", put(users::reset_password))
         .route("/projects", get(projects::list).post(projects::create))
         .route("/pipelines", get(pipelines::list))
         // SCM 探测（创建期，ad-hoc 凭据不落库，全局 admin）：测试连接 + 分支枚举预填
@@ -563,12 +616,6 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
             "/projects/{name}/pipelines/{pipeline}/triggers/{kind}",
             get(triggers::get_one).patch(triggers::patch),
         )
-        .route("/audit", get(audit::list))
-        // 全局 SMTP 配置（票 B5-T5，ADR-0014/0015：全局 admin 档；读脱敏 / 写全量 +
-        // 密码加密落库 + 变更入审计）。
-        .route("/config/smtp", get(smtp_config::get).put(smtp_config::put))
-        .route("/config/s3", get(s3_config::get))
-        .route("/config/s3/test-connection", post(s3_config::test_connection))
         .route(
             "/artifact-repository/artifacts",
             get(artifact_repository::list),
@@ -602,14 +649,18 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
         // CSRF（403）在其内层，只拦「已过认证且以 cookie 认证」的非安全
         // 方法请求——Bearer 面天然免疫（票 B2b-T2）。
         .route_layer(from_fn(csrf::csrf_protect))
-        .route_layer(from_fn_with_state(state.clone(), auth::require_auth));
+        .route_layer(from_fn_with_state(
+            state.identity_app.clone(),
+            auth::require_auth,
+        ));
 
     // metrics 鉴权开关在 with_state 移走 state 前取值（构造 /metrics 路由
     // 仍要读）。
     let metrics_auth = state.metrics_auth;
-    let metrics_state = state.clone();
+    let metrics_state = state.identity_app.clone();
     let v1 = v1_public
         .merge(v1_agent_artifacts)
+        .merge(v1_identity)
         .merge(v1_protected)
         .fallback(api_not_found)
         .with_state(state);

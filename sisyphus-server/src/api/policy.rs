@@ -61,13 +61,13 @@ pub struct RequireAdmin(pub ProjectAccess);
 /// 存在，无「不可见」语义（与项目域的 404 双源同形不同题）。
 pub struct RequireGlobalAdmin(pub AuthContext);
 
-impl FromRequestParts<AppState> for RequireGlobalAdmin {
+impl<S> FromRequestParts<S> for RequireGlobalAdmin
+where
+    S: Send + Sync,
+{
     type Rejection = ApiError;
 
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let axum::Extension(auth) =
             axum::Extension::<AuthContext>::from_request_parts(parts, state)
                 .await

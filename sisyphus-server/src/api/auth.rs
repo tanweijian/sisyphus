@@ -35,20 +35,16 @@ use serde::Serialize;
 use std::net::SocketAddr;
 use utoipa::ToSchema;
 
-use super::AppState;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
-use crate::application::setup::{Application as SetupApplication, Error as SetupError};
-use crate::auth::{
-    MIN_PASSWORD_LEN, REMEMBER_ME_MAX_AGE_SECS, SESSION_COOKIE_NAME, TokenFamily,
-    generate_session_id, hash_password, session_id_hash, session_ttl_ms, token_family, token_hash,
-    verify_password,
+use crate::application::identity::{
+    Application as IdentityApplication, Error as IdentityError, LoginInput, ValidationKind,
 };
+use crate::application::setup::{Application as SetupApplication, Error as SetupError};
+#[cfg(test)]
+use crate::auth::MIN_PASSWORD_LEN;
+use crate::auth::{REMEMBER_ME_MAX_AGE_SECS, SESSION_COOKIE_NAME};
 use crate::setup_access::{COOKIE_NAME as SETUP_COOKIE_NAME, TTL_SECS, VerifyResult};
-use sisyphus_persistence::database::StoreError;
 use sisyphus_persistence::database::now_ms;
-
-/// session id 撞主键的换号重试次数（32 字节随机碰撞，概率上不可达）。
-const SESSION_ID_ATTEMPTS: usize = 3;
 
 /// 认证通过的请求上下文（中间件注入请求扩展，handler 经 `Extension` 取）。
 #[derive(Debug, Clone)]
@@ -675,39 +671,15 @@ pub struct SetupCompleteResponse {
         (status = 422, description = "输入校验失败（用户名非空/字符集、密码最小 8 位）", body = ErrorBody),
     )
 )]
-pub async fn register(
-    State(state): State<AppState>,
+pub(crate) async fn register(
+    State(app): State<IdentityApplication>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<MeResponse>), ApiError> {
-    // 开关判定先行（关时对任何输入一律 403，不借校验错误泄露开关状态）。
-    if !state.registration_enabled {
-        return Err(ApiError::forbidden("注册开关未开启：账号由全局管理员创建"));
-    }
-    if state.users.count().await? == 0 {
-        return Err(ApiError::forbidden(
-            "注册不可用：请先完成初始化引导（创建全局管理员）",
-        ));
-    }
     let req: CredentialsRequest = parse_body(&body)?;
-    validate_new_account(&req.username, &req.password)?;
-
-    let hash = hash_password(&req.password).await;
-    let user = state
-        .users
-        .create(req.username.trim(), &hash, false)
-        .await?;
-    // 审计（票 B2b-T7）：自注册建号与全局 admin 建号同为 user_created
-    // （detail 同形态：记目标用户名）。
-    state
-        .audit
-        .insert(
-            now_ms(),
-            &user.username,
-            sisyphus_persistence::security::audit::AuditEvent::UserCreated,
-            None,
-            Some(&serde_json::json!({ "username": user.username }).to_string()),
-        )
-        .await?;
+    let user = app
+        .register(req.username, req.password, now_ms())
+        .await
+        .map_err(map_identity_error)?;
     Ok((
         StatusCode::CREATED,
         Json(MeResponse {
@@ -734,90 +706,32 @@ pub async fn register(
         (status = 429, description = "登录尝试过于频繁（per-IP / per-username 连续 5 败进入冷却，随连续触发递增、封顶 15 分钟）", body = ErrorBody),
     )
 )]
-pub async fn login(
-    State(state): State<AppState>,
+pub(crate) async fn login(
+    State(app): State<IdentityApplication>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let req: CredentialsRequest = parse_body(&body)?;
-    let ip = addr.ip().to_string();
-    let username = req.username.trim().to_string();
-
-    // 限流双键：直连 IP 与用户名（用户名 trim 后与查找同形）。任一冷却
-    // 中即 429——正确密码也不放行（暴破拖慢是本面的唯一目标）。
-    let now = now_ms();
-    if let Some(retry_after_ms) = state.login_limiter.check_login(&ip, &username, now) {
-        // 审计（票 B2b-T7）：限流触达也是失败认证——暴破被拖慢的轨迹要能
-        // 从审计面看到（登录失败事件，actor 为被尝试的用户名）。
-        record_login_failure(&state, &username, now).await?;
-        return Ok(rate_limited(retry_after_ms));
-    }
-
-    let user = match state.users.get_by_username(&username).await? {
-        Some(user) => user,
-        None => {
-            // 防用户枚举的时间侧信道：用户不存在时也跑一次真哈希校验，
-            // 与「用户在、密码错」分支耗时一致（响应形态本就一致）。
-            verify_password(&req.password, &dummy_hash().await).await;
-            state
-                .login_limiter
-                .record_login_failure(&ip, &username, now);
-            record_login_failure(&state, &username, now).await?;
-            return Err(ApiError::unauthorized());
-        }
+    let login = match app
+        .login(LoginInput {
+            ip: addr.ip().to_string(),
+            username: req.username,
+            password: req.password,
+            remember_me: req.remember_me,
+            now: now_ms(),
+        })
+        .await
+    {
+        Ok(login) => login,
+        Err(IdentityError::RateLimited(remaining)) => return Ok(rate_limited(remaining)),
+        Err(error) => return Err(map_identity_error(error)),
     };
-    if user.disabled || !verify_password(&req.password, &user.password_hash).await {
-        state
-            .login_limiter
-            .record_login_failure(&ip, &username, now);
-        record_login_failure(&state, &username, now).await?;
-        return Err(ApiError::unauthorized());
-    }
-    state.login_limiter.record_login_success(&ip, &username);
-    record_login_success(&state, &username, now).await?;
-
-    // 会话形态由 remember_me 分岔（票 #114）：勾选 → 30 天滑动 + 持久 cookie；
-    // 缺省 → 7 天滑动 + 会话级 cookie。形态落库（remember_me 列），中间件凭
-    // session 行还原滑动 TTL 与续发 cookie，不读 cookie 属性。
-    let remember_me = req.remember_me;
-    let ttl_ms = session_ttl_ms(remember_me);
-
-    // 建会话：撞主键（概率上不可达）换 id 重试。
-    let mut session_id = None;
-    for _ in 0..SESSION_ID_ATTEMPTS {
-        let id = generate_session_id();
-        match state
-            .sessions
-            .insert(
-                &session_id_hash(&id),
-                user.id,
-                now,
-                now + ttl_ms,
-                remember_me,
-            )
-            .await
-        {
-            Ok(()) => {
-                session_id = Some(id);
-                break;
-            }
-            Err(StoreError::Unique(_)) => continue,
-            Err(e) => return Err(e.into()),
-        }
-    }
-    let Some(session_id) = session_id else {
-        return Err(ApiError::internal(
-            "session create",
-            &"连续撞主键，随机源疑似异常",
-        ));
-    };
-
     let me = MeResponse {
-        username: user.username,
-        is_admin: user.is_admin,
+        username: login.user.username,
+        is_admin: login.user.is_admin,
     };
     let mut resp = (StatusCode::OK, Json(me)).into_response();
-    set_session_cookie(&mut resp, &session_id, remember_me);
+    set_session_cookie(&mut resp, &login.session_id, login.remember_me);
     Ok(resp)
 }
 
@@ -834,26 +748,20 @@ pub async fn login(
         (status = 401, description = "未认证", body = ErrorBody),
     )
 )]
-pub async fn logout(
-    State(state): State<AppState>,
+pub(crate) async fn logout(
+    State(app): State<IdentityApplication>,
     axum::Extension(auth): axum::Extension<AuthContext>,
 ) -> Result<Response, ApiError> {
     let mut resp = StatusCode::NO_CONTENT.into_response();
-    if let AuthChannel::Session { id_hash } = &auth.channel {
-        state.sessions.delete(id_hash).await?;
+    let id_hash = match &auth.channel {
+        AuthChannel::Session { id_hash } => Some(id_hash.as_str()),
+        AuthChannel::Pat => None,
+    };
+    app.logout(id_hash, &auth.username, now_ms())
+        .await
+        .map_err(map_identity_error)?;
+    if id_hash.is_some() {
         clear_session_cookie(&mut resp);
-        // 审计（票 B2b-T7）：只记真正结束了会话的登出（cookie 通道）；
-        // Bearer 通道无事可做，不制造空事件。
-        state
-            .audit
-            .insert(
-                now_ms(),
-                &auth.username,
-                sisyphus_persistence::security::audit::AuditEvent::Logout,
-                None,
-                None,
-            )
-            .await?;
     }
     Ok(resp)
 }
@@ -899,26 +807,15 @@ pub struct ChangePasswordRequest {
         (status = 422, description = "输入校验失败（新密码最小 8 位）", body = ErrorBody),
     )
 )]
-pub async fn change_password(
-    State(state): State<AppState>,
+pub(crate) async fn change_password(
+    State(app): State<IdentityApplication>,
     axum::Extension(auth): axum::Extension<AuthContext>,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
     let req: ChangePasswordRequest = parse_body(&body)?;
-    validate_new_password("new_password", &req.new_password)?;
-
-    // 认证中间件刚核过用户行，这里按 id 再取一次（拿哈希做核验）；行缺失
-    // 兜 401 与中间件同形。
-    let user = state
-        .users
-        .get_by_id(auth.user_id)
-        .await?
-        .ok_or_else(ApiError::unauthorized)?;
-    if !verify_password(&req.current_password, &user.password_hash).await {
-        return Err(ApiError::forbidden("当前密码不正确"));
-    }
-    let hash = hash_password(&req.new_password).await;
-    state.users.set_password(auth.user_id, &hash).await?;
+    app.change_password(auth.user_id, &req.current_password, &req.new_password)
+        .await
+        .map_err(map_identity_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -931,24 +828,19 @@ pub async fn change_password(
 /// cookie 面。会话通道认证通过即顺延（remember_me 30 天 / 缺省 7 天滑动
 /// 过期，票 #114）并随响应续发同形态 cookie（持久会话刷新 Max-Age / 会话级
 /// 会话续发不带 Max-Age）；PAT 通道无会话动作。
-pub async fn require_auth(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
+pub(crate) async fn require_auth(
+    State(app): State<IdentityApplication>,
+    mut req: Request,
+    next: Next,
+) -> Response {
     let now = now_ms();
 
     // Bearer PAT 面：族边界（两族不混用，Agent 族走自己的认证面）→ 哈希
     // 查行（过期与吊销同表为 None）→ 属主未禁用。
     if let Some(token) = bearer_token(req.headers()) {
-        if token_family(&token) != Some(TokenFamily::Pat) {
-            return ApiError::unauthorized().into_response();
-        }
-        let hash = token_hash(&token);
-        let pat = match state.pats.find_valid_by_hash(&hash, now).await {
-            Ok(Some(pat)) => pat,
-            Ok(None) => return ApiError::unauthorized().into_response(),
-            Err(e) => return ApiError::internal("token lookup", &e).into_response(),
-        };
-        let user = match active_user_or_reject(&state, pat.user_id).await {
+        let user = match app.authenticate_pat(&token, now).await {
             Ok(user) => user,
-            Err(e) => return e.into_response(),
+            Err(error) => return map_identity_error(error).into_response(),
         };
         req.extensions_mut().insert(AuthContext {
             user_id: user.id,
@@ -964,32 +856,17 @@ pub async fn require_auth(State(state): State<AppState>, mut req: Request, next:
     let Some(session_id) = cookie_value(req.headers(), SESSION_COOKIE_NAME) else {
         return ApiError::unauthorized().into_response();
     };
-    let hash = session_id_hash(&session_id);
-
-    let session = match state.sessions.get_valid(&hash, now).await {
-        Ok(Some(session)) => session,
-        Ok(None) => return ApiError::unauthorized().into_response(),
-        Err(e) => return ApiError::internal("session lookup", &e).into_response(),
+    let authenticated = match app.authenticate_session(&session_id, now).await {
+        Ok(authenticated) => authenticated,
+        Err(error) => return map_identity_error(error).into_response(),
     };
-    // 会话形态跨请求还原自 session 行（票 #114）：滑动 TTL 与续发 cookie 形态
-    // 都按 remember_me 分岔——持久会话顺延 30 天 + 续发带 Max-Age 的 cookie；
-    // 会话级会话顺延 7 天 + 续发不带 Max-Age 的 cookie（保持「关浏览器即失效」）。
-    let remember_me = session.remember_me;
-    let user = match active_user_or_reject(&state, session.user_id).await {
-        Ok(user) => user,
-        Err(e) => return e.into_response(),
-    };
-    let ttl_ms = session_ttl_ms(remember_me);
-    if let Err(e) = state.sessions.touch(&hash, now + ttl_ms).await {
-        return ApiError::internal("session touch", &e).into_response();
-    }
 
     req.extensions_mut().insert(AuthContext {
-        user_id: user.id,
-        username: user.username,
-        is_admin: user.is_admin,
+        user_id: authenticated.user.id,
+        username: authenticated.user.username,
+        is_admin: authenticated.user.is_admin,
         channel: AuthChannel::Session {
-            id_hash: hash.clone(),
+            id_hash: authenticated.id_hash,
         },
     });
     let resp = next.run(req).await;
@@ -999,7 +876,11 @@ pub async fn require_auth(State(state): State<AppState>, mut req: Request, next:
     // handler 已带 Set-Cookie 时（logout 的清空头）不覆盖。
     if !resp.headers().contains_key(header::SET_COOKIE) {
         let mut resp = resp;
-        set_session_cookie(&mut resp, &session_id, remember_me);
+        set_session_cookie(
+            &mut resp,
+            &authenticated.session_id,
+            authenticated.remember_me,
+        );
         return resp;
     }
     resp
@@ -1010,14 +891,37 @@ pub async fn require_auth(State(state): State<AppState>, mut req: Request, next:
 ///
 /// 返回 `ApiError` 而非 `Response`：把渲染推迟到调用处，避免 `Result<_, Response>`
 /// 的 Err 变体过大触发 clippy::result_large_err。
-async fn active_user_or_reject(
-    state: &AppState,
-    user_id: i64,
-) -> Result<sisyphus_persistence::security::users::User, ApiError> {
-    match state.users.get_by_id(user_id).await {
-        Ok(Some(user)) if !user.disabled => Ok(user),
-        Ok(_) => Err(ApiError::unauthorized()),
-        Err(e) => Err(ApiError::internal("user lookup", &e)),
+pub(crate) fn map_identity_error(error: IdentityError) -> ApiError {
+    match error {
+        IdentityError::Validation(kind, issues) => {
+            let message = match kind {
+                ValidationKind::Credentials => "凭据输入校验失败",
+                ValidationKind::Password => "密码输入校验失败",
+                ValidationKind::Smtp => "SMTP 配置校验失败",
+            };
+            ApiError::validation(
+                message,
+                issues
+                    .into_iter()
+                    .map(|issue| ValidationIssue {
+                        path: issue.path,
+                        message: issue.message,
+                    })
+                    .collect(),
+            )
+        }
+        IdentityError::Unauthorized => ApiError::unauthorized(),
+        IdentityError::Forbidden(message) => ApiError::forbidden(message),
+        IdentityError::NotFound(message) => ApiError::resource_not_found(message),
+        IdentityError::Precondition(message) => ApiError::precondition_failed(message),
+        IdentityError::Conflict(message) => ApiError::conflict(message),
+        IdentityError::RateLimited(remaining) => ApiError::too_many_requests(remaining),
+        IdentityError::S3NotConfigured => ApiError::conflict("未配置 S3 后端，无法测试连接"),
+        IdentityError::Storage => ApiError::internal("identity application", &"持久化失败"),
+        IdentityError::SessionGeneration => {
+            ApiError::internal("session create", &"连续撞主键，随机源疑似异常")
+        }
+        IdentityError::Encryption => ApiError::internal("identity encryption", &"加密失败"),
     }
 }
 
@@ -1037,6 +941,7 @@ pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<String> {
 
 /// 建号面的输入校验（setup / register / 全局 admin 建号共用）：用户名
 /// 非空 + 字符集/长度，密码最小长度 8（无复杂度规则，ADR-0014）。
+#[cfg(test)]
 pub(crate) fn validate_new_account(username: &str, password: &str) -> Result<(), ApiError> {
     let mut issues = Vec::new();
     if let Some(issue) = username_issue(username) {
@@ -1054,6 +959,7 @@ pub(crate) fn validate_new_account(username: &str, password: &str) -> Result<(),
 
 /// 单个新密码的校验（自助改密 / 代办重置：只验要写入的那个密码，字段
 /// 路径由调用侧给——两处请求体字段名不同）。
+#[cfg(test)]
 pub(crate) fn validate_new_password(path: &str, password: &str) -> Result<(), ApiError> {
     match password_issue(path, password) {
         Some(issue) => Err(ApiError::validation("密码输入校验失败", vec![issue])),
@@ -1064,6 +970,7 @@ pub(crate) fn validate_new_password(path: &str, password: &str) -> Result<(), Ap
 /// 用户名问题项：trim 后非空、1..=64 字符、限字母数字与 `_ . -`——用户名
 /// 会进 URL 路径（`/users/{name}`）与登录名，放行 `/`、空格等会让建出来
 /// 的号无法寻址。空名与非法字符集合并为一条 issue（同一修正动作）。
+#[cfg(test)]
 fn username_issue(username: &str) -> Option<ValidationIssue> {
     let trimmed = username.trim();
     let charset_ok = !trimmed.is_empty()
@@ -1078,6 +985,7 @@ fn username_issue(username: &str) -> Option<ValidationIssue> {
 }
 
 /// 密码问题项：最小长度 8，无复杂度规则（ADR-0014）。
+#[cfg(test)]
 fn password_issue(path: &str, password: &str) -> Option<ValidationIssue> {
     (password.chars().count() < MIN_PASSWORD_LEN).then(|| ValidationIssue {
         path: path.into(),
@@ -1133,49 +1041,6 @@ fn insert_set_cookie(resp: &mut Response, cookie: &str) {
     let value =
         axum::http::HeaderValue::from_str(cookie).expect("cookie 只含 base64url 与 ASCII 属性");
     resp.headers_mut().insert(header::SET_COOKIE, value);
-}
-
-/// 登录成功审计事件（login handler 记账；时间取业务写入同一取值）。
-async fn record_login_success(state: &AppState, username: &str, now: i64) -> Result<(), ApiError> {
-    state
-        .audit
-        .insert(
-            now,
-            username,
-            sisyphus_persistence::security::audit::AuditEvent::LoginSuccess,
-            None,
-            None,
-        )
-        .await?;
-    Ok(())
-}
-
-/// 登录失败审计事件（失败即记账；用户不存在与密码错误同记，detail 无目标
-/// 区分——与 401 响应形态一致）。
-async fn record_login_failure(state: &AppState, username: &str, now: i64) -> Result<(), ApiError> {
-    state
-        .audit
-        .insert(
-            now,
-            username,
-            sisyphus_persistence::security::audit::AuditEvent::LoginFailure,
-            None,
-            None,
-        )
-        .await?;
-    Ok(())
-}
-
-/// 用户枚举诱饵哈希（惰性生成一次，经 spawn_blocking 不占执行器线程；
-/// 与真实验证同参数，等耗时）。
-async fn dummy_hash() -> String {
-    static DUMMY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    if let Some(hash) = DUMMY.get() {
-        return hash.clone();
-    }
-    let hash = hash_password("dummy-password").await;
-    let _ = DUMMY.set(hash.clone());
-    hash
 }
 
 #[cfg(test)]

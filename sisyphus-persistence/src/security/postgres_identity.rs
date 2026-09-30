@@ -166,6 +166,18 @@ impl PostgresIdentity {
         .transpose()
     }
 
+    /// Look up a user by its stable id.
+    pub async fn user_by_id(
+        &self,
+        id: i64,
+    ) -> Result<Option<crate::security::users::User>, StoreError> {
+        let row = sqlx::query("SELECT id, username, password_hash, is_admin, disabled, created_at, updated_at FROM users WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(user).transpose()
+    }
+
     /// List all users, including disabled accounts.
     pub async fn list_users(&self) -> Result<Vec<crate::security::users::User>, StoreError> {
         let rows = sqlx::query("SELECT id, username, password_hash, is_admin, disabled, created_at, updated_at FROM users ORDER BY username")

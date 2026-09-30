@@ -46,9 +46,6 @@ use crate::api::projects::ProjectResponse;
 use crate::api::projects::UpdateProjectRequest;
 use crate::api::secrets::PutSecretRequest;
 use crate::api::secrets::SecretNameResponse;
-use crate::api::smtp_config::SmtpConfigRequest;
-use crate::api::smtp_config::SmtpConfigResponse;
-use crate::api::smtp_config::SmtpConfigState;
 use crate::api::triggers::CreateTriggerRequest;
 use crate::api::triggers::PatchTriggerRequest;
 use crate::security::ensure_master_key;
@@ -59,10 +56,6 @@ pub(super) fn router() -> Router<Runtime> {
         .route("/auth/tokens", get(list_tokens).post(create_token))
         .route("/auth/tokens/{id}", delete(revoke_token))
         .route("/projects", get(list_projects).post(create_project))
-        .route("/users", get(list_users).post(create_user))
-        .route("/users/directory", get(user_directory))
-        .route("/users/{name}", axum::routing::patch(patch_user))
-        .route("/users/{name}/password", put(reset_user_password))
         .route("/projects/scm-probe", post(scm_probe))
         .route("/projects/scm-branches", post(scm_branches))
         .route("/projects/{name}/test-connection", post(test_connection))
@@ -97,8 +90,6 @@ pub(super) fn router() -> Router<Runtime> {
             put(put_secret).delete(delete_secret),
         )
         .route("/projects/{name}/scm-credential", put(put_scm_credential))
-        .route("/config/smtp", get(get_smtp).put(put_smtp))
-        .route("/audit", get(list_audit))
         .route(
             "/projects/{name}/pipelines/{pipeline}/triggers",
             get(list_triggers).post(create_trigger),
@@ -196,131 +187,6 @@ fn pat_auth_context(user: &User) -> AuthContext {
         // already applied the cookie/Bearer authentication policy.
         channel: AuthChannel::Pat,
     }
-}
-
-async fn list_users(
-    State(runtime): State<Runtime>,
-    headers: HeaderMap,
-) -> Result<Json<Vec<crate::api::users::UserResponse>>, ApiError> {
-    let (user, store) = context(&runtime, &headers).await?;
-    require_global_admin(&user)?;
-    Ok(Json(
-        identity(&store)
-            .list_users()
-            .await?
-            .into_iter()
-            .map(Into::into)
-            .collect(),
-    ))
-}
-
-async fn create_user(
-    State(runtime): State<Runtime>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<(StatusCode, Json<crate::api::users::UserResponse>), ApiError> {
-    let (actor, store) = context(&runtime, &headers).await?;
-    require_global_admin(&actor)?;
-    require_write(&headers)?;
-    let req: crate::api::users::CreateUserRequest = parse_body(&body)?;
-    crate::api::auth::validate_new_account(&req.username, &req.password)?;
-    let hash = crate::auth::hash_password(&req.password).await;
-    let user = identity(&store)
-        .create_user(req.username.trim(), &hash, req.is_admin.unwrap_or(false))
-        .await?;
-    identity(&store)
-        .audit(
-            now_ms(),
-            &actor.username,
-            "user_created",
-            None,
-            Some(&json!({"username":user.username}).to_string()),
-        )
-        .await?;
-    Ok((StatusCode::CREATED, Json(user.into())))
-}
-
-async fn user_directory(
-    State(runtime): State<Runtime>,
-    headers: HeaderMap,
-) -> Result<Json<Vec<crate::api::users::DirectoryEntryResponse>>, ApiError> {
-    let (user, store) = context(&runtime, &headers).await?;
-    if !user.is_admin && !store.is_any_project_admin(user.id).await? {
-        return Err(ApiError::forbidden(
-            "用户目录仅项目或全局管理员可读（成员分配用）",
-        ));
-    }
-    Ok(Json(
-        identity(&store)
-            .list_user_directory()
-            .await?
-            .into_iter()
-            .map(|(id, username)| crate::api::users::DirectoryEntryResponse { id, username })
-            .collect(),
-    ))
-}
-
-async fn patch_user(
-    State(runtime): State<Runtime>,
-    headers: HeaderMap,
-    Path(name): Path<String>,
-    body: Bytes,
-) -> Result<Json<crate::api::users::UserResponse>, ApiError> {
-    let (actor, store) = context(&runtime, &headers).await?;
-    require_global_admin(&actor)?;
-    require_write(&headers)?;
-    let req: crate::api::users::PatchUserRequest = parse_body(&body)?;
-    let user = identity(&store)
-        .user_by_name(&name)
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found(format!("用户 {name} 不存在")))?;
-    let updated = identity(&store)
-        .set_user_disabled(user.id, req.disabled)
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found(format!("用户 {name} 不存在")))?;
-    identity(&store)
-        .audit(
-            now_ms(),
-            &actor.username,
-            if req.disabled {
-                "user_disabled"
-            } else {
-                "user_enabled"
-            },
-            None,
-            Some(&json!({"username":name}).to_string()),
-        )
-        .await?;
-    Ok(Json(updated.into()))
-}
-
-async fn reset_user_password(
-    State(runtime): State<Runtime>,
-    headers: HeaderMap,
-    Path(name): Path<String>,
-    body: Bytes,
-) -> Result<StatusCode, ApiError> {
-    let (actor, store) = context(&runtime, &headers).await?;
-    require_global_admin(&actor)?;
-    require_write(&headers)?;
-    let req: crate::api::users::ResetPasswordRequest = parse_body(&body)?;
-    crate::api::auth::validate_new_password("new_password", &req.new_password)?;
-    let user = identity(&store)
-        .user_by_name(&name)
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found(format!("用户 {name} 不存在")))?;
-    let hash = crate::auth::hash_password(&req.new_password).await;
-    identity(&store).set_user_password(user.id, &hash).await?;
-    identity(&store)
-        .audit(
-            now_ms(),
-            &actor.username,
-            "password_reset",
-            None,
-            Some(&json!({"username":name}).to_string()),
-        )
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 pub(super) async fn project_access(
@@ -996,111 +862,6 @@ fn scm_probe_error(error: crate::scm::ProbeError) -> ApiError {
         ),
         other => ApiError::validation(other.message(), vec![]),
     }
-}
-
-fn smtp_response(row: sisyphus_persistence::smtp_config::SmtpConfigRow) -> SmtpConfigResponse {
-    SmtpConfigResponse {
-        host: row.host,
-        port: row.port,
-        username: row.username,
-        tls: row.tls,
-        from_address: row.from_address,
-        password_set: row.password_ciphertext.is_some(),
-    }
-}
-
-async fn get_smtp(
-    State(runtime): State<Runtime>,
-    headers: HeaderMap,
-) -> Result<Json<SmtpConfigState>, ApiError> {
-    let (user, store) = context(&runtime, &headers).await?;
-    require_global_admin(&user)?;
-    let config = store.get_smtp_config().await?.map(smtp_response);
-    Ok(Json(SmtpConfigState {
-        configured: config.is_some(),
-        config,
-    }))
-}
-
-async fn put_smtp(
-    State(runtime): State<Runtime>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Json<SmtpConfigState>, ApiError> {
-    let (user, store) = context(&runtime, &headers).await?;
-    require_global_admin(&user)?;
-    require_write(&headers)?;
-    let req: SmtpConfigRequest = parse_body(&body)?;
-    crate::api::smtp_config::validate(&req)?;
-    let existing = store.get_smtp_config().await?;
-    let changed = req.password.is_some();
-    let ciphertext = match req.password.as_deref() {
-        Some(password) if !password.is_empty() => {
-            let key = ensure_master_key(&runtime.config.master_key_path)
-                .map_err(|e| ApiError::internal("master key", &e))?;
-            Some(
-                crate::security::encrypt(&key, password.as_bytes())
-                    .map_err(|e| ApiError::internal("smtp password encrypt", &e))?,
-            )
-        }
-        Some(_) => None,
-        None => existing.and_then(|row| row.password_ciphertext),
-    };
-    store
-        .set_smtp_config(
-            &req.host,
-            req.port,
-            req.username.as_deref(),
-            ciphertext.as_deref(),
-            req.tls,
-            &req.from_address,
-            &user.username,
-            now_ms(),
-        )
-        .await?;
-    identity(&store).audit(now_ms(), &user.username, "smtp_config_changed", None,
-        Some(&json!({"host":req.host,"port":req.port,"tls":req.tls.as_str(),"from_address":req.from_address,"password_changed":changed}).to_string())).await?;
-    Ok(Json(SmtpConfigState {
-        configured: true,
-        config: Some(SmtpConfigResponse {
-            host: req.host,
-            port: req.port,
-            username: req.username,
-            tls: req.tls,
-            from_address: req.from_address,
-            password_set: ciphertext.is_some(),
-        }),
-    }))
-}
-
-async fn list_audit(
-    State(runtime): State<Runtime>,
-    headers: HeaderMap,
-    Query(params): Query<crate::api::audit::AuditParams>,
-) -> Result<Json<Vec<crate::api::audit::AuditEntryResponse>>, ApiError> {
-    let (user, store) = context(&runtime, &headers).await?;
-    require_global_admin(&user)?;
-    let filter = crate::api::audit::parse_filter(&params)?;
-    let (limit, offset) = crate::api::audit::parse_paging(&params)?;
-    let rows = identity(&store).query_audit(&filter, limit, offset).await?;
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        let detail = row
-            .detail
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()
-            .map_err(|e| ApiError::internal("audit detail parse", &e))?;
-        out.push(crate::api::audit::AuditEntryResponse {
-            id: row.id,
-            ts: row.ts,
-            actor: row.actor,
-            event: row.event,
-            project: row.project_name,
-            detail,
-        });
-    }
-    Ok(Json(out))
 }
 
 fn trigger_kind(value: &str) -> Result<TriggerKind, ApiError> {

@@ -1,7 +1,14 @@
 //! PostgreSQL Setup, login and session repositories.
 
+use crate::database::StoreError;
 use crate::{database::now_ms, postgres::PgError, security::users::User};
 use sqlx::{PgPool, Row};
+
+fn unique(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .is_some_and(|error| error.is_unique_violation())
+}
 
 /// PostgreSQL Setup and login persistence over an infrastructure pool.
 #[derive(Debug, Clone)]
@@ -107,6 +114,30 @@ impl PostgresAuth {
         Ok(())
     }
 
+    /// Insert a session using the application seam's deterministic clock.
+    pub async fn insert_session_at(
+        &self,
+        id_hash: &str,
+        user_id: i64,
+        created_at: i64,
+        expires_at: i64,
+        remember_me: bool,
+    ) -> Result<(), StoreError> {
+        let result = sqlx::query("INSERT INTO sessions (id_hash, user_id, created_at, expires_at, remember_me) VALUES ($1, $2, $3, $4, $5)")
+            .bind(id_hash)
+            .bind(user_id)
+            .bind(created_at)
+            .bind(expires_at)
+            .bind(remember_me)
+            .execute(&self.pool)
+            .await;
+        match result {
+            Ok(_) => Ok(()),
+            Err(error) if unique(&error) => Err(StoreError::Unique("session id 已存在".into())),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Record a login attempt without disclosing whether the account exists.
     pub async fn record_login(
         &self,
@@ -171,6 +202,49 @@ impl PostgresAuth {
                 .try_get("updated_at")
                 .map_err(|e: sqlx::Error| PgError::Query(e.to_string()))?,
         }))
+    }
+
+    /// Authenticate a session at a caller-supplied time and extend its sliding expiry.
+    pub async fn session_user_at(
+        &self,
+        id_hash: &str,
+        now: i64,
+        session_expires_at: i64,
+        remembered_expires_at: i64,
+    ) -> Result<Option<(User, bool)>, StoreError> {
+        let row = sqlx::query("SELECT u.id, u.username, u.password_hash, u.is_admin, u.disabled, u.created_at, u.updated_at, s.remember_me FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = $1 AND s.expires_at > $2")
+            .bind(id_hash)
+            .bind(now)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(row) = row else { return Ok(None) };
+        let disabled: bool = row.try_get("disabled")?;
+        if disabled {
+            return Ok(None);
+        }
+        let remember_me: bool = row.try_get("remember_me")?;
+        let expires_at = if remember_me {
+            remembered_expires_at
+        } else {
+            session_expires_at
+        };
+        sqlx::query("UPDATE sessions SET expires_at = $1 WHERE id_hash = $2")
+            .bind(expires_at)
+            .bind(id_hash)
+            .execute(&self.pool)
+            .await?;
+        Ok(Some((
+            User {
+                id: row.try_get("id")?,
+                username: row.try_get("username")?,
+                password_hash: row.try_get("password_hash")?,
+                is_admin: row.try_get("is_admin")?,
+                disabled,
+                created_at: row.try_get("created_at")?,
+                updated_at: row.try_get("updated_at")?,
+            },
+            remember_me,
+        )))
     }
 
     /// End a session immediately.
