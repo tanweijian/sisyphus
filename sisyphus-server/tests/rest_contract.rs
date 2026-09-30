@@ -1,0 +1,353 @@
+//! Shared SQLite/PostgreSQL REST contract baseline.
+//!
+//! The scenarios below deliberately use only the composed Router and real
+//! HTTP requests.  The PostgreSQL case is ignored unless a disposable test
+//! database is supplied through `SISYPHUS_TEST_POSTGRES_*`, matching the other
+//! PostgreSQL integration tests in this crate.
+
+use std::{
+    fs,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::Path,
+};
+
+use axum::{
+    Router,
+    body::Body,
+    extract::ConnectInfo,
+    http::{Request, StatusCode, header},
+    response::Response,
+};
+use http_body_util::BodyExt;
+use sisyphus_server::{
+    config::{Config, Overrides},
+    database_config::DatabaseConfig,
+    database_runtime,
+};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+mod common;
+
+const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 52_000);
+
+/// Deliberate compatibility exceptions.  Every entry is asserted explicitly
+/// by the suite instead of being hidden behind a backend-specific early return.
+///
+/// PostgreSQL still exposes the pre-existing bare liveness response while the
+/// SQLite API router exposes the newer JSON health response.  #190 records the
+/// difference so a later application-seam migration can remove it deliberately.
+const CONTRACT_EXCEPTIONS: &[&str] =
+    &["GET /healthz: SQLite returns 200 {status:ok}; PostgreSQL retains 204"];
+
+#[derive(Clone, Copy, Debug)]
+enum Backend {
+    Sqlite,
+    Postgres,
+}
+
+struct ContractApp {
+    backend: Backend,
+    router: Router,
+    setup_token: Option<String>,
+    // Keep the SQLite TestApp alive so its temporary data directory remains
+    // available for the whole contract run.
+    _sqlite: Option<common::TestApp>,
+    // PostgreSQL uses a data directory for the local installation identity and
+    // setup files; keep its TempDir alive for the same reason.
+    _postgres_dir: Option<TempDir>,
+}
+
+impl ContractApp {
+    async fn sqlite() -> Self {
+        let app = common::test_app().await;
+        Self {
+            backend: Backend::Sqlite,
+            router: app.router.clone(),
+            setup_token: app.setup_token.clone(),
+            _sqlite: Some(app),
+            _postgres_dir: None,
+        }
+    }
+
+    async fn postgres() -> Option<Self> {
+        let connection = postgres_connection()?;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
+        fs::create_dir_all(&root).expect("test root");
+        let dir = tempfile::tempdir_in(root).expect("postgres data directory");
+        write_postgres_config(dir.path(), &connection);
+        let config = Config::load(
+            dir.path().to_path_buf(),
+            Overrides::default(),
+            Overrides::default(),
+        )
+        .expect("postgres test config");
+        assert!(matches!(config.database, DatabaseConfig::Postgres(_)));
+        let (router, setup_token) = database_runtime::test_router(config)
+            .await
+            .expect("postgres router");
+        Some(Self {
+            backend: Backend::Postgres,
+            router,
+            setup_token,
+            _sqlite: None,
+            _postgres_dir: Some(dir),
+        })
+    }
+}
+
+struct PostgresConnection {
+    host: String,
+    port: u16,
+    database: String,
+    username: String,
+    password: String,
+    tls: String,
+}
+
+fn postgres_connection() -> Option<PostgresConnection> {
+    let read = |name: &str| std::env::var(format!("SISYPHUS_TEST_POSTGRES_{name}")).ok();
+    Some(PostgresConnection {
+        host: read("HOST")?,
+        port: read("PORT")?.parse().ok()?,
+        database: read("DATABASE")?,
+        username: read("USERNAME")?,
+        password: read("PASSWORD")?,
+        tls: read("TLS").unwrap_or_else(|| "disable".into()),
+    })
+}
+
+fn write_postgres_config(data_dir: &Path, connection: &PostgresConnection) {
+    let escape = |value: &str| value.replace('\\', "\\\\").replace('"', "\\\"");
+    let text = format!(
+        "[database]\nbackend = \"postgresql\"\n\n[database.postgres]\nhost = \"{}\"\nport = {}\ndatabase = \"{}\"\nusername = \"{}\"\npassword = \"{}\"\ntls = \"{}\"\n",
+        escape(&connection.host),
+        connection.port,
+        escape(&connection.database),
+        escape(&connection.username),
+        escape(&connection.password),
+        escape(&connection.tls),
+    );
+    fs::write(data_dir.join("config.toml"), text).expect("postgres config");
+}
+
+async fn request(
+    app: &ContractApp,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    cookie: Option<&str>,
+) -> Response {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .extension(ConnectInfo(PEER));
+    if body.is_some() {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+    }
+    // The suite models the browser's same-origin request context.  Setup
+    // verification is a public write endpoint and therefore needs this header
+    // even before a cookie exists.
+    builder = builder.header("sec-fetch-site", "same-origin");
+    if let Some(cookie) = cookie {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    app.router
+        .clone()
+        .oneshot(
+            builder
+                .body(Body::from(body.unwrap_or_default().to_owned()))
+                .expect("request"),
+        )
+        .await
+        .expect("oneshot")
+}
+
+async fn json(resp: Response) -> serde_json::Value {
+    let body = resp
+        .into_body()
+        .collect()
+        .await
+        .expect("response body")
+        .to_bytes();
+    serde_json::from_slice(&body).expect("json response")
+}
+
+fn cookie(resp: &Response) -> String {
+    resp.headers()
+        .get(header::SET_COOKIE)
+        .expect("set-cookie")
+        .to_str()
+        .expect("ascii cookie")
+        .split(';')
+        .next()
+        .expect("cookie pair")
+        .to_owned()
+}
+
+async fn setup_and_login(app: &ContractApp) -> String {
+    let status = request(app, "GET", "/api/v1/auth/setup-status", None, None).await;
+    assert_eq!(status.status(), StatusCode::OK);
+    assert_eq!(json(status).await["setup_needed"], true);
+
+    let token = app.setup_token.as_ref().expect("setup token");
+    let verified = request(
+        app,
+        "POST",
+        "/api/v1/auth/setup/verify",
+        Some(&serde_json::json!({ "token": token }).to_string()),
+        None,
+    )
+    .await;
+    assert_eq!(verified.status(), StatusCode::NO_CONTENT);
+    let setup_cookie = cookie(&verified);
+
+    let body = match app.backend {
+        Backend::Sqlite => {
+            r#"{"username":"admin","password":"admin-password-1","database_backend":"sqlite"}"#
+        }
+        Backend::Postgres => r#"{"username":"admin","password":"admin-password-1"}"#,
+    };
+    let completed = request(
+        app,
+        "POST",
+        "/api/v1/auth/setup/complete",
+        Some(body),
+        Some(&setup_cookie),
+    )
+    .await;
+    assert_eq!(
+        completed.status(),
+        StatusCode::CREATED,
+        "setup: {:?}",
+        json(completed).await
+    );
+
+    let login = request(
+        app,
+        "POST",
+        "/api/v1/auth/login",
+        Some(r#"{"username":"admin","password":"admin-password-1"}"#),
+        None,
+    )
+    .await;
+    assert_eq!(login.status(), StatusCode::OK);
+    cookie(&login)
+}
+
+async fn run_contract_suite(app: ContractApp) {
+    // Public liveness endpoint: the only currently documented backend
+    // exception is kept visible here and in CONTRACT_EXCEPTIONS above.
+    let health = request(&app, "GET", "/healthz", None, None).await;
+    match app.backend {
+        Backend::Sqlite => {
+            assert_eq!(health.status(), StatusCode::OK);
+            assert_eq!(json(health).await, serde_json::json!({ "status": "ok" }));
+        }
+        Backend::Postgres => assert_eq!(health.status(), StatusCode::NO_CONTENT),
+    }
+    assert!(
+        CONTRACT_EXCEPTIONS
+            .iter()
+            .any(|entry| entry.starts_with("GET /healthz:"))
+    );
+
+    // Public auth status, protected route, Agent registration validation and
+    // the unified API 404 all run before setup and exercise different route
+    // classes without relying on backend internals.
+    let setup_status = request(&app, "GET", "/api/v1/auth/setup-status", None, None).await;
+    assert_eq!(setup_status.status(), StatusCode::OK);
+    assert_eq!(json(setup_status).await["setup_needed"], true);
+
+    let protected = request(&app, "GET", "/api/v1/projects", None, None).await;
+    assert_eq!(protected.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(json(protected).await["code"], "UNAUTHORIZED");
+
+    let agent = request(&app, "POST", "/api/v1/agent/register", Some("{}"), None).await;
+    assert_eq!(agent.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(json(agent).await["code"], "VALIDATION_FAILED");
+
+    let missing = request(&app, "GET", "/api/v1/contract-does-not-exist", None, None).await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert_eq!(json(missing).await["code"], "NOT_FOUND");
+
+    let cookie = setup_and_login(&app).await;
+
+    let wrong_login = request(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        Some(r#"{"username":"admin","password":"wrong-password"}"#),
+        None,
+    )
+    .await;
+    assert_eq!(wrong_login.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(json(wrong_login).await["code"], "UNAUTHORIZED");
+
+    let me = request(&app, "GET", "/api/v1/auth/me", None, Some(&cookie)).await;
+    assert_eq!(me.status(), StatusCode::OK);
+    assert_eq!(json(me).await["username"], "admin");
+
+    let project = request(
+        &app,
+        "POST",
+        "/api/v1/projects",
+        Some(r#"{"name":"contract-project","scm_type":"git","scm_url":"https://example.com/repo","default_branch":"main"}"#),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(project.status(), StatusCode::CREATED);
+    assert_eq!(json(project).await["name"], "contract-project");
+
+    // Agent-token endpoint: create an Agent through the protected admin route,
+    // then exercise the public one-time registration-code exchange.
+    let created_agent = request(
+        &app,
+        "POST",
+        "/api/v1/agents",
+        Some(r#"{"name":"contract-agent"}"#),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(created_agent.status(), StatusCode::CREATED);
+    let created_agent = json(created_agent).await;
+    let register_code = created_agent["register_code"]
+        .as_str()
+        .expect("registration code");
+    let exchanged = request(
+        &app,
+        "POST",
+        "/api/v1/agent/register",
+        Some(
+            &serde_json::json!({
+                "name": "contract-agent",
+                "register_code": register_code,
+            })
+            .to_string(),
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(exchanged.status(), StatusCode::OK);
+    assert!(
+        json(exchanged).await["token"]
+            .as_str()
+            .is_some_and(|token| token.starts_with("sisa_")),
+        "Agent token exchange must return an sisa_ token"
+    );
+}
+
+#[tokio::test]
+async fn sqlite_rest_contract_baseline() {
+    run_contract_suite(ContractApp::sqlite().await).await;
+}
+
+#[tokio::test]
+#[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields and a disposable database"]
+async fn postgres_rest_contract_baseline() {
+    let Some(app) = ContractApp::postgres().await else {
+        eprintln!("PostgreSQL contract skipped: SISYPHUS_TEST_POSTGRES_* is not configured");
+        return;
+    };
+    run_contract_suite(app).await;
+}

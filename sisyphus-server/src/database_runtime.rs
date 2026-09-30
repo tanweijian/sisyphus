@@ -348,6 +348,24 @@ fn router(runtime: Runtime, web_dir: PathBuf) -> Router {
         .with_state(runtime)
 }
 
+/// Build the PostgreSQL REST composition root for in-process contract tests.
+///
+/// The production binary calls [`serve`] and keeps the runtime alive alongside
+/// the gRPC service. Contract tests only need the fully composed HTTP router;
+/// Axum owns the cloned runtime state after this function returns, so no socket
+/// or background server task is required. The setup token is returned before
+/// the runtime is moved into the router because it is intentionally one-shot.
+#[doc(hidden)]
+pub async fn test_router(config: Config) -> Result<(Router, Option<String>), PgError> {
+    let runtime = Runtime::new(config).await?;
+    let setup_token = runtime
+        .setup_access
+        .as_ref()
+        .and_then(SetupAccess::take_startup_token);
+    let web_dir = runtime.config.data_dir.join(WEB_DIR);
+    Ok((router(runtime, web_dir), setup_token))
+}
+
 async fn setup_status(State(runtime): State<Runtime>) -> Result<Json<Value>, ApiError> {
     Ok(Json(json!({"setup_needed": runtime.setup_needed().await?})))
 }
