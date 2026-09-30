@@ -26,20 +26,6 @@ impl JobEndEvent {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::JobEndEvent;
-
-    #[test]
-    fn job_end_sse_shape_matches_frontend_contract() {
-        let end = JobEndEvent::new(8, "failed", Some(2));
-        assert_eq!(
-            serde_json::to_string(&end).unwrap(),
-            r#"{"type":"job_end","seq":8,"status":"failed","exit_code":2}"#
-        );
-    }
-}
-
 /// proto `LogEvent` 序列 → server 日志事件模型（ADR-0013）：
 /// - `OutputChunk` → 输出块（stream 标记；字节 UTF-8 有损解码——SSE/JSON
 ///   传输面是文本，ANSI 色码原样保留）；
@@ -89,4 +75,18 @@ pub(crate) fn log_events_from_proto(
             }),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::JobEndEvent;
+
+    #[test]
+    fn job_end_sse_shape_matches_frontend_contract() {
+        let end = JobEndEvent::new(8, "failed", Some(2));
+        assert_eq!(
+            serde_json::to_string(&end).unwrap(),
+            r#"{"type":"job_end","seq":8,"status":"failed","exit_code":2}"#
+        );
+    }
 }

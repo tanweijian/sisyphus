@@ -43,12 +43,14 @@ use sisyphus_store::projects::repository::ScmType;
 use std::io::Write;
 use tower::ServiceExt;
 
+type MultipartUploads = HashMap<String, (String, HashMap<u32, Vec<u8>>)>;
+
 #[derive(Clone)]
 struct Mock {
     access_key: String,
     bucket: String,
     objects: Arc<Mutex<HashMap<String, Vec<u8>>>>,
-    uploads: Arc<Mutex<HashMap<String, (String, HashMap<u32, Vec<u8>>)>>>,
+    uploads: Arc<Mutex<MultipartUploads>>,
     next_upload: Arc<AtomicUsize>,
     fail_deletes: Arc<AtomicBool>,
     ranges: Arc<Mutex<Vec<String>>>,

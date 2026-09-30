@@ -29,6 +29,19 @@ fn definition(stage: &str) -> Value {
 }
 
 pub(super) async fn run(app: &ContractApp, admin: &str, viewer: &str, operator: &str) {
+    let metrics_before = request(app, "GET", "/metrics", None, Some(viewer)).await;
+    assert_eq!(metrics_before.status(), StatusCode::OK);
+    let metrics_before = String::from_utf8(
+        metrics_before
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    let cancelled_before = cancelled_count(&metrics_before);
     call(app, Some(admin), "POST", "/api/v1/projects", Some(value!({"name":"execution-project", "scm_type":"git", "scm_url":"https://example.com/execution.git", "default_branch":"main"})), StatusCode::CREATED).await;
     let builds = format!("{PIPELINE}/builds");
     let triggers = format!("{PIPELINE}/triggers");
@@ -573,7 +586,7 @@ pub(super) async fn run(app: &ContractApp, admin: &str, viewer: &str, operator: 
         "{metrics}"
     );
     assert!(
-        metrics.contains("sisyphus_builds_terminal_total{result=\"cancelled\"} 3"),
+        cancelled_count(&metrics) - cancelled_before == 3,
         "idempotent cancellation counts each actual terminal transition once: {metrics}"
     );
 
@@ -692,6 +705,16 @@ pub(super) async fn run(app: &ContractApp, admin: &str, viewer: &str, operator: 
     )
     .await;
     assert_eq!(rerun["stages"][0]["jobs"][0]["status"], "queued");
+}
+
+fn cancelled_count(metrics: &str) -> u64 {
+    metrics
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("sisyphus_builds_terminal_total{result=\"cancelled\"} ")
+                .map(|value| value.parse().expect("cancelled counter"))
+        })
+        .unwrap_or(0)
 }
 
 async fn drive_via_rerun(app: &ContractApp, admin: &str, builds: &str, number: i64) {

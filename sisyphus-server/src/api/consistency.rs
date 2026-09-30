@@ -37,13 +37,7 @@ pub(crate) async fn get(
     Query(query): Query<ConsistencyQuery>,
 ) -> Result<Json<ConsistencyReport>, ApiError> {
     let report = state
-        .object_app
-        .check_consistency(
-            state.artifacts.root(),
-            state.s3.as_deref(),
-            query.deep_hash.unwrap_or(false),
-        )
+        .check_consistency(query.deep_hash.unwrap_or(false))
         .await?;
-    crate::metrics::report_consistency(&report);
     Ok(Json(report))
 }

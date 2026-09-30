@@ -183,15 +183,6 @@ async fn resolve_management(
     })
 }
 
-/// 动作的人读名（403 message 用；与矩阵同处演进）。
-fn permission_label(permission: Permission) -> &'static str {
-    match permission {
-        Permission::View => "查看项目",
-        Permission::Run => "触发/取消构建",
-        Permission::Manage => "项目管理操作",
-    }
-}
-
 impl FromRequestParts<crate::execution::Application> for RequireViewer {
     type Rejection = ApiError;
     async fn from_request_parts(
@@ -231,30 +222,5 @@ async fn resolve_execution(
     state: &crate::execution::Application,
     permission: Permission,
 ) -> Result<ProjectAccess, ApiError> {
-    let axum::Extension(auth) = axum::Extension::<AuthContext>::from_request_parts(parts, state)
-        .await
-        .map_err(|_| ApiError::unauthorized())?;
-    let Path(params) = Path::<HashMap<String, String>>::from_request_parts(parts, state)
-        .await
-        .map_err(|error| ApiError::internal("path params", &error))?;
-    let name = params
-        .get("name")
-        .ok_or_else(|| ApiError::internal("path params", &"路由缺 {name} 参数"))?;
-    let (project, role) = state
-        .project_role(name, auth.user_id, auth.is_admin)
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found(format!("项目 {name} 不存在")))?;
-    let role: Role = role.into();
-    if !role.satisfies(permission) {
-        return Err(ApiError::forbidden(format!(
-            "项目 {name} 权限不足：{} 需要 {} 及以上档位",
-            permission_label(permission),
-            permission.min_role().as_str()
-        )));
-    }
-    Ok(ProjectAccess {
-        project,
-        role,
-        operator: auth.username,
-    })
+    resolve_management(parts, &state.management_app, permission).await
 }

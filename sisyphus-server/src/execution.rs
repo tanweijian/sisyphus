@@ -7,10 +7,7 @@ use crate::{
     config::LogArchiveBackend,
     engine::{Engine, StartBuildInput, TriggerDetail},
 };
-use sisyphus_model::{
-    pipeline::{Pipeline, Revision},
-    role::Role,
-};
+use sisyphus_model::pipeline::{Pipeline, Revision};
 use sisyphus_store::{
     PostgresStore, SqliteStore,
     database::StoreError,
@@ -68,6 +65,7 @@ enum Backend {
 #[derive(Clone)]
 pub(crate) struct Application {
     backend: Backend,
+    pub(crate) management_app: crate::management::Application,
     poll_interval_minutes: i64,
 }
 
@@ -99,9 +97,15 @@ pub(crate) enum TriggerSpecInput {
 }
 
 impl Application {
-    pub(crate) fn sqlite(store: SqliteStore, engine: Engine, poll_interval_minutes: i64) -> Self {
+    pub(crate) fn sqlite(
+        store: SqliteStore,
+        engine: Engine,
+        poll_interval_minutes: i64,
+        management_app: crate::management::Application,
+    ) -> Self {
         Self {
             backend: Backend::Sqlite { store, engine },
+            management_app,
             poll_interval_minutes,
         }
     }
@@ -110,6 +114,7 @@ impl Application {
         master_key_path: PathBuf,
         data_backend: LogArchiveBackend,
         poll_interval_minutes: i64,
+        management_app: crate::management::Application,
     ) -> Self {
         Self {
             backend: Backend::Postgres {
@@ -118,6 +123,7 @@ impl Application {
                 data_backend,
             },
             poll_interval_minutes,
+            management_app,
         }
     }
     async fn postgres_store(&self) -> Result<PostgresStore, Error> {
@@ -136,40 +142,6 @@ impl Application {
             unreachable!()
         };
         PgEngine::new(store, master_key_path.clone(), *data_backend)
-    }
-    /// Return the project and membership; the transport declares the required permission.
-    pub(crate) async fn project_role(
-        &self,
-        name: &str,
-        user_id: i64,
-        is_admin: bool,
-    ) -> Result<Option<(Project, Role)>, Error> {
-        let (project, role) = match &self.backend {
-            Backend::Sqlite { store, .. } => {
-                let Some(project) = store.projects().get_by_name(name).await? else {
-                    return Ok(None);
-                };
-                let role = if is_admin {
-                    Some(Role::Admin)
-                } else {
-                    store.members().role_of(project.id, user_id).await?
-                };
-                (project, role)
-            }
-            Backend::Postgres { .. } => {
-                let management = self.postgres_store().await?.business_management();
-                let Some(project) = management.get_project_by_name(name).await? else {
-                    return Ok(None);
-                };
-                let role = if is_admin {
-                    Some(Role::Admin)
-                } else {
-                    management.role_of(project.id, user_id).await?
-                };
-                (project, role)
-            }
-        };
-        Ok(role.map(|role| (project, role)))
     }
     pub(crate) async fn pipelines(
         &self,

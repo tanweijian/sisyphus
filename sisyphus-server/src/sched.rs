@@ -798,6 +798,30 @@ impl Scheduler {
     }
 }
 
+/// Shared waiting classification for both scheduler adapters and overview snapshots.
+pub(crate) fn waiting_reason(
+    agents: &[AgentRow],
+    required: &[String],
+) -> Result<String, StoreError> {
+    let online: Vec<&AgentRow> = agents.iter().filter(|a| a.online && !a.disabled).collect();
+    if online.is_empty() {
+        return Ok("等待匹配 agent：无在线 agent".into());
+    }
+    let mut online_labels: HashSet<String> = HashSet::new();
+    for agent in online {
+        online_labels.extend(agent.all_labels()?);
+    }
+    let missing: Vec<&String> = required
+        .iter()
+        .filter(|r| !online_labels.contains(*r))
+        .collect();
+    if !missing.is_empty() {
+        let names: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
+        return Ok(format!("等待匹配 agent：缺标签 {}", names.join(", ")));
+    }
+    Ok("等待匹配 agent：在线 agent 无空槽".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1410,28 +1434,4 @@ mod tests {
             "重建时对未回执者补发一次"
         );
     }
-}
-
-/// Shared waiting classification for both scheduler adapters and overview snapshots.
-pub(crate) fn waiting_reason(
-    agents: &[AgentRow],
-    required: &[String],
-) -> Result<String, StoreError> {
-    let online: Vec<&AgentRow> = agents.iter().filter(|a| a.online && !a.disabled).collect();
-    if online.is_empty() {
-        return Ok("等待匹配 agent：无在线 agent".into());
-    }
-    let mut online_labels: HashSet<String> = HashSet::new();
-    for agent in online {
-        online_labels.extend(agent.all_labels()?);
-    }
-    let missing: Vec<&String> = required
-        .iter()
-        .filter(|r| !online_labels.contains(*r))
-        .collect();
-    if !missing.is_empty() {
-        let names: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
-        return Ok(format!("等待匹配 agent：缺标签 {}", names.join(", ")));
-    }
-    Ok("等待匹配 agent：在线 agent 无空槽".into())
 }

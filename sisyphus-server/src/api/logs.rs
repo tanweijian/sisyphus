@@ -31,7 +31,6 @@ use super::builds::load_build;
 use super::error::{ApiError, ErrorBody, ValidationIssue};
 use super::policy::RequireViewer;
 use crate::api::artifacts::AgentAuth;
-use crate::config::LogArchiveBackend;
 use crate::events::Event;
 use crate::log_events::JobEndEvent;
 use crate::log_events::log_events_from_proto;
@@ -44,7 +43,6 @@ use sisyphus_store::logs;
 use sisyphus_store::logs::ArchiveIndex;
 use sisyphus_store::logs::LogLocation;
 use sisyphus_store::logs::LogStreamEvent;
-use tokio::io::AsyncWriteExt;
 
 /// SSE 尾随状态机（`futures::stream::unfold` 的折叠态）。
 struct LogTail {
@@ -201,52 +199,13 @@ pub(crate) async fn agent_archive_grant(
     Path((job_id, attempt)): Path<(i64, i32)>,
     Json(request): Json<ArchiveGrantRequest>,
 ) -> Result<Json<ArchiveGrantResponse>, ApiError> {
-    let job = state
-        .agent_job(agent.agent_id, job_id)
-        .await?
-        .filter(|job| job.attempt == attempt)
-        .ok_or_else(|| ApiError::resource_not_found(format!("任务 {job_id} 不存在")))?;
-    if state
-        .archive_status(job_id, attempt)
-        .await?
-        .is_some_and(|archive| archive.state == "lost")
-    {
-        return Ok(Json(ArchiveGrantResponse {
-            backend: "local",
-            state: "lost",
-            url: None,
-        }));
-    }
-    state
-        .archive_record_execution_end(job_id, attempt, request.index.execution_finished_at_ms)
+    let grant = state
+        .grant_log_archive(agent.agent_id, job_id, attempt, &request.index)
         .await?;
-    if state.build_data_backend(job.build_id).await? == LogArchiveBackend::Local {
-        state
-            .archive_record_local_summary(job_id, attempt, &request.index)
-            .await
-            .map_err(archive_store_error)?;
-        return Ok(Json(ArchiveGrantResponse {
-            backend: "local",
-            state: "pending",
-            url: None,
-        }));
-    }
-    let s3 = state
-        .s3
-        .as_ref()
-        .ok_or_else(|| ApiError::conflict("S3 日志后端未配置"))?;
-    let key = state
-        .archive_grant_s3(job_id, attempt, s3.prefix(), &request.index)
-        .await
-        .map_err(archive_store_error)?;
-    let url = key
-        .map(|key| s3.presign_put(&key, 300))
-        .transpose()
-        .map_err(|e| ApiError::internal("签发日志归档直传 URL", &e))?;
     Ok(Json(ArchiveGrantResponse {
-        backend: "s3",
-        state: if url.is_some() { "pending" } else { "ready" },
-        url,
+        backend: grant.backend,
+        state: grant.state,
+        url: grant.url,
     }))
 }
 
@@ -255,45 +214,14 @@ pub(crate) async fn agent_archive_complete(
     Extension(agent): Extension<AgentAuth>,
     Path((job_id, attempt)): Path<(i64, i32)>,
 ) -> Result<Json<ArchiveUploadResponse>, ApiError> {
-    let job = state
-        .agent_job(agent.agent_id, job_id)
-        .await?
-        .filter(|job| job.attempt == attempt)
-        .ok_or_else(|| ApiError::resource_not_found(format!("任务 {job_id} 不存在")))?;
-    if state.build_data_backend(job.build_id).await? != LogArchiveBackend::S3 {
-        return Err(ApiError::conflict("本构建使用本地存储"));
-    }
     state
-        .archive_publish_s3(
-            job_id,
-            attempt,
-            state.artifact_transfer_limits.copy_object_limit,
-            state.artifact_transfer_limits.copy_part_size,
-        )
-        .await
-        .map_err(archive_store_error)?;
+        .complete_log_archive(agent.agent_id, job_id, attempt)
+        .await?;
     Ok(Json(ArchiveUploadResponse {
         job_id,
         attempt,
         state: "ready".into(),
     }))
-}
-
-fn archive_store_error(error: sisyphus_store::database::StoreError) -> ApiError {
-    match error {
-        sisyphus_store::database::StoreError::Conflict(message) => ApiError::conflict(message),
-        sisyphus_store::database::StoreError::NotFound(message) => {
-            ApiError::resource_not_found(message)
-        }
-        sisyphus_store::database::StoreError::Invalid(message) => ApiError::validation(
-            "日志归档参数非法",
-            vec![ValidationIssue {
-                path: "archive".into(),
-                message,
-            }],
-        ),
-        other => ApiError::internal("登记日志归档", &other),
-    }
 }
 
 /// Agent 终态归档上传：正文流式落临时文件，Server 校验大小/SHA-256 后原子登记 ready。
@@ -305,18 +233,9 @@ pub(crate) async fn agent_archive_upload(
     Query(query): Query<ArchiveUploadQuery>,
     request: Request,
 ) -> Result<Json<ArchiveUploadResponse>, ApiError> {
-    let job = state
-        .agent_job(agent.agent_id, job_id)
-        .await?
-        .filter(|job| job.attempt == attempt)
-        .ok_or_else(|| ApiError::resource_not_found(format!("任务 {job_id} 不存在")))?;
-    if state.build_data_backend(job.build_id).await? != LogArchiveBackend::Local {
-        return Err(ApiError::conflict("本构建使用 S3，请使用直传许可"));
-    }
     state
-        .archive_mark_pending(job_id, attempt)
-        .await
-        .map_err(|e| ApiError::internal("登记待归档日志", &e))?;
+        .prepare_log_archive_upload(agent.agent_id, job_id, attempt)
+        .await?;
     let index_raw = request
         .headers()
         .get("x-sisyphus-archive-index")
@@ -340,47 +259,18 @@ pub(crate) async fn agent_archive_upload(
             }],
         )
     })?;
-    let root = state.archive_root().join("tmp");
+    let stream = request
+        .into_body()
+        .into_data_stream()
+        .map(|chunk| {
+            chunk
+                .map(|bytes| bytes.to_vec())
+                .map_err(std::io::Error::other)
+        })
+        .boxed();
     state
-        .archive_record_execution_end(job_id, attempt, index.execution_finished_at_ms)
+        .upload_log_archive(job_id, attempt, &index, query.size, &query.sha256, stream)
         .await?;
-    tokio::fs::create_dir_all(&root)
-        .await
-        .map_err(|e| ApiError::internal("创建日志归档临时目录", &e))?;
-    let temp = root.join(format!(
-        "{job_id}-{attempt}-{}.upload",
-        sisyphus_store::database::now_ms()
-    ));
-    let mut file = tokio::fs::File::create(&temp)
-        .await
-        .map_err(|e| ApiError::internal("创建日志归档临时文件", &e))?;
-    let mut stream = request.into_body().into_data_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| ApiError::internal("接收日志归档", &e))?;
-        file.write_all(&chunk)
-            .await
-            .map_err(|e| ApiError::internal("写入日志归档", &e))?;
-    }
-    file.sync_all()
-        .await
-        .map_err(|e| ApiError::internal("同步日志归档", &e))?;
-    if let Err(error) = state
-        .archive_publish(job_id, attempt, &temp, query.size, &query.sha256, &index)
-        .await
-    {
-        let _ = tokio::fs::remove_file(&temp).await;
-        return Err(match error {
-            sisyphus_store::database::StoreError::Conflict(message) => ApiError::conflict(message),
-            sisyphus_store::database::StoreError::Invalid(message) => ApiError::validation(
-                "日志归档参数非法",
-                vec![ValidationIssue {
-                    path: "archive".into(),
-                    message,
-                }],
-            ),
-            other => ApiError::internal("登记日志归档", &other),
-        });
-    }
     Ok(Json(ArchiveUploadResponse {
         job_id,
         attempt,

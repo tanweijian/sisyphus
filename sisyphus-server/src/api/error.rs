@@ -248,6 +248,29 @@ impl From<sisyphus_store::artifacts::publication::PublicationError> for ApiError
     }
 }
 
+impl From<crate::transfer::Error> for ApiError {
+    fn from(error: crate::transfer::Error) -> Self {
+        use crate::transfer::Error;
+        match error {
+            Error::Validation(message, issues) => Self::validation(
+                message,
+                issues
+                    .into_iter()
+                    .map(|issue| ValidationIssue {
+                        path: issue.path,
+                        message: issue.message,
+                    })
+                    .collect(),
+            ),
+            Error::NotFound(message) => Self::resource_not_found(message),
+            Error::Conflict(message) => Self::conflict(message),
+            Error::Internal(context, message) => Self::internal(context, &message),
+            Error::Store(error) => error.into(),
+            Error::Publication(error) => error.into(),
+        }
+    }
+}
+
 /// 解析 JSON 请求体：语法/形态错误统一落 422 校验形态（不经 axum 默认的
 /// 纯文本拒绝，`/api` 面错误形态全程可被客户端稳定解析）。
 pub(crate) fn parse_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {

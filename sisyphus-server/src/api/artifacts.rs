@@ -33,7 +33,6 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
-use sisyphus_model::validate::BuildSnapshot;
 use utoipa::ToSchema;
 
 use super::auth::bearer_token;
@@ -45,10 +44,8 @@ use crate::transfer::Application as TransferApplication;
 use sisyphus_store::artifacts::ArtifactBackend;
 use sisyphus_store::artifacts::ArtifactMeta;
 use sisyphus_store::artifacts::ArtifactState;
-use sisyphus_store::artifacts::ArtifactStore;
 use sisyphus_store::artifacts::repository::ArtifactSetEntry;
 use sisyphus_store::artifacts::repository::ArtifactSetRow;
-use sisyphus_store::object_store::ObjectStore;
 
 /// Agent 面认证通过的上下文（中间件注入请求扩展）。
 #[derive(Debug, Clone)]
@@ -234,136 +231,6 @@ pub struct ArtifactSetsResponse {
     pub items: Vec<ArtifactSetResponse>,
 }
 
-pub(crate) fn valid_set_path(path: &str) -> bool {
-    !path.is_empty()
-        && path.len() <= 1024
-        && !path.contains('\\')
-        && path.split('/').all(|segment| {
-            let base = segment.split('.').next().unwrap_or("").to_ascii_uppercase();
-            !segment.is_empty()
-                && segment != "."
-                && segment != ".."
-                && !segment.ends_with(['.', ' '])
-                && !segment
-                    .chars()
-                    .any(|c| c.is_control() || ":*?\"<>|".contains(c))
-                && !matches!(
-                    base.as_str(),
-                    "CON"
-                        | "PRN"
-                        | "AUX"
-                        | "NUL"
-                        | "COM1"
-                        | "COM2"
-                        | "COM3"
-                        | "COM4"
-                        | "COM5"
-                        | "COM6"
-                        | "COM7"
-                        | "COM8"
-                        | "COM9"
-                        | "LPT1"
-                        | "LPT2"
-                        | "LPT3"
-                        | "LPT4"
-                        | "LPT5"
-                        | "LPT6"
-                        | "LPT7"
-                        | "LPT8"
-                        | "LPT9"
-                )
-        })
-}
-
-fn validate_set_entries(
-    state: &TransferApplication,
-    entries: &[ArtifactSetInput],
-) -> Result<Vec<ArtifactSetEntry>, ApiError> {
-    let mut paths = std::collections::HashSet::new();
-    let mut total = 0_u64;
-    let mut files = 0;
-    for entry in entries {
-        if !valid_set_path(&entry.path) || !paths.insert(entry.path.to_lowercase()) {
-            return Err(ApiError::validation(
-                "产物集路径非法或跨平台冲突",
-                vec![ValidationIssue {
-                    path: "entries.path".into(),
-                    message: entry.path.clone(),
-                }],
-            ));
-        }
-        if entry.kind == sisyphus_store::artifacts::repository::ArtifactEntryKind::File {
-            files += 1;
-            total = total.saturating_add(entry.size);
-            if entry.size > state.artifact_transfer_limits.single_file_limit
-                || entry.size > i64::MAX as u64
-                || entry.sha256.len() != 64
-                || !entry.sha256.bytes().all(|b| b.is_ascii_hexdigit())
-            {
-                return Err(ApiError::validation(
-                    "产物集文件大小或摘要非法",
-                    vec![ValidationIssue {
-                        path: "entries".into(),
-                        message: entry.path.clone(),
-                    }],
-                ));
-            }
-        } else if entry.kind != sisyphus_store::artifacts::repository::ArtifactEntryKind::Directory
-            || entry.size != 0
-            || !entry.sha256.is_empty()
-            || entry.executable
-        {
-            return Err(ApiError::validation(
-                "产物集目录条目非法",
-                vec![ValidationIssue {
-                    path: "entries".into(),
-                    message: entry.path.clone(),
-                }],
-            ));
-        }
-    }
-    if files > 10_000 || total > state.artifact_transfer_limits.task_limit {
-        return Err(ApiError::validation(
-            "产物集超出文件数或任务大小限额",
-            vec![ValidationIssue {
-                path: "entries".into(),
-                message: format!("{files} files, {total} bytes"),
-            }],
-        ));
-    }
-    for entry in entries {
-        let mut parent = entry.path.as_str();
-        while let Some((prefix, _)) = parent.rsplit_once('/') {
-            if entries.iter().any(|other| {
-                other.kind == sisyphus_store::artifacts::repository::ArtifactEntryKind::File
-                    && other.path.to_lowercase() == prefix.to_lowercase()
-            }) {
-                return Err(ApiError::validation(
-                    "文件不能作为目录父级",
-                    vec![ValidationIssue {
-                        path: "entries.path".into(),
-                        message: entry.path.clone(),
-                    }],
-                ));
-            }
-            parent = prefix;
-        }
-    }
-    let mut result = entries
-        .iter()
-        .map(|entry| ArtifactSetEntry {
-            path: entry.path.clone(),
-            kind: entry.kind,
-            size: entry.size as i64,
-            sha256: entry.sha256.to_ascii_lowercase(),
-            executable: entry.executable,
-            artifact_name: None,
-        })
-        .collect::<Vec<_>>();
-    result.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(result)
-}
-
 /// 为获派任务创建或复用不可变的目录产物清单。
 #[utoipa::path(post, path = "/api/v1/agent/artifacts/{job_id}/sets", tag = "artifacts",
     params(("job_id" = i64, Path, description = "获派任务 ID")), request_body = ArtifactSetRequest,
@@ -377,33 +244,20 @@ pub(crate) async fn agent_create_set(
     body: axum::body::Bytes,
 ) -> Result<Json<ArtifactSetResponse>, ApiError> {
     let job = load_own_job(&state, &agent, job_id).await?;
-    let _guard = state.lock_artifact_upload(job.build_id).await?;
     let req: ArtifactSetRequest = parse_body(&body)?;
     validate_name(&req.name)?;
-    if req.name.starts_with(".set-") {
-        return Err(ApiError::conflict("内部文件名不能声明为产物集"));
-    }
-    ensure_declared_upload(&state, &job, &req.name).await?;
-    if state
-        .find_including_pending_for_job(job.build_id, job.id, job.attempt, &req.name)
-        .await?
-        .is_some()
-    {
-        return Err(ApiError::conflict("同名产物已经作为普通文件上传"));
-    }
-    let entries = validate_set_entries(&state, &req.entries)?;
-    let (set, entries) = state
-        .create_set(job.build_id, job.id, job.attempt, &req.name, &entries)
-        .await
-        .map_err(|e| {
-            ApiError::validation(
-                "产物集清单冲突",
-                vec![ValidationIssue {
-                    path: "entries".into(),
-                    message: e.to_string(),
-                }],
-            )
-        })?;
+    let input = req
+        .entries
+        .into_iter()
+        .map(|entry| crate::transfer::SetEntryInput {
+            path: entry.path,
+            kind: entry.kind,
+            size: entry.size,
+            sha256: entry.sha256,
+            executable: entry.executable,
+        })
+        .collect::<Vec<_>>();
+    let (set, entries) = state.declare_artifact_set(&job, &req.name, &input).await?;
     Ok(Json(set_response(&state, set, entries).await?))
 }
 
@@ -419,20 +273,11 @@ pub(crate) async fn agent_publish_set(
     Path((job_id, set_id)): Path<(i64, i64)>,
 ) -> Result<StatusCode, ApiError> {
     let job = load_own_job(&state, &agent, job_id).await?;
-    let _guard = state.lock_artifact_upload(job.build_id).await?;
-    let set = state
-        .set(set_id)
-        .await?
-        .filter(|s| s.job_id == job.id && s.attempt == job.attempt)
-        .ok_or_else(|| ApiError::resource_not_found("产物集不存在"))?;
-    if set.state == sisyphus_store::artifacts::repository::ArtifactSetState::Ready {
-        return Ok(StatusCode::OK);
-    }
-    state
-        .publish_set(set_id)
-        .await
-        .map_err(|e| ApiError::conflict(e.to_string()))?;
-    Ok(StatusCode::CREATED)
+    Ok(if state.publish_artifact_set(&job, set_id).await? {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    })
 }
 
 /// 构建详情的完整目录产物及文件可用状态。
@@ -480,20 +325,9 @@ pub(crate) async fn delete_set(
     ApiError,
 > {
     let build = load_build(&state, &access.project.id, &pipeline, number).await?;
-    if !build.status.is_terminal() {
-        return Err(ApiError::conflict(format!(
-            "构建 #{number} 运行中/排队中，不可删除产物集"
-        )));
-    }
     let job = state
-        .enqueue_set(access.project.id, build.id, set_id, &access.operator)
-        .await
-        .map_err(|error| match error {
-            sisyphus_store::database::StoreError::NotFound(_) => {
-                ApiError::resource_not_found("产物集不存在")
-            }
-            other => ApiError::internal("产物集删除入队", &other),
-        })?;
+        .delete_artifact_set(access.project.id, &build, number, set_id, &access.operator)
+        .await?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
@@ -519,30 +353,9 @@ pub(crate) async fn download_set_file(
     Query(query): Query<SetFileQuery>,
 ) -> Result<Response, ApiError> {
     let build = load_build(&state, &access.project.id, &pipeline, number).await?;
-    let set = state
-        .set(set_id)
-        .await?
-        .filter(|s| {
-            s.build_id == build.id
-                && s.state == sisyphus_store::artifacts::repository::ArtifactSetState::Ready
-        })
-        .ok_or_else(|| ApiError::resource_not_found("产物集不存在"))?;
-    let entry = state
-        .set_entries(set.id)
-        .await?
-        .into_iter()
-        .find(|e| {
-            e.path == query.path
-                && e.kind == sisyphus_store::artifacts::repository::ArtifactEntryKind::File
-        })
-        .ok_or_else(|| ApiError::resource_not_found("产物文件不存在"))?;
-    let name = entry
-        .artifact_name
-        .ok_or_else(|| ApiError::resource_not_found("产物文件不存在"))?;
     let meta = state
-        .find(build.id, &name)
-        .await?
-        .ok_or_else(|| ApiError::conflict("产物正文尚未就绪"))?;
+        .artifact_set_file(build.id, set_id, &query.path)
+        .await?;
     artifact_response(&state, meta).await
 }
 
@@ -650,52 +463,16 @@ pub(crate) async fn agent_preflight(
     body: axum::body::Bytes,
 ) -> Result<StatusCode, ApiError> {
     let job = load_own_job(&state, &agent, job_id).await?;
-
-    if state.build_data_backend(job.build_id).await? == crate::config::BuildDataBackend::Local {
+    if !state.requires_artifact_preflight(&job).await? {
         return Ok(StatusCode::NO_CONTENT);
     }
     let request: ArtifactPreflightRequest = parse_body(&body)?;
-    let mut seen = std::collections::HashSet::new();
-    let mut total = 0_u64;
-    for file in &request.files {
-        validate_name(&file.name)?;
-        ensure_declared_upload(&state, &job, &file.name).await?;
-        ensure_no_set_collision(&state, &job, &file.name).await?;
-        if !seen.insert(&file.name) {
-            return Err(ApiError::validation(
-                "上传清单含重复产物名",
-                vec![ValidationIssue {
-                    path: "files".into(),
-                    message: format!("重复的产物名：{}", file.name),
-                }],
-            ));
-        }
-        if file.size > state.artifact_transfer_limits.single_file_limit {
-            return Err(ApiError::validation(
-                "产物超过单文件限额",
-                vec![ValidationIssue {
-                    path: "files".into(),
-                    message: format!(
-                        "{} 为 {} 字节，限额 {} 字节",
-                        file.name, file.size, state.artifact_transfer_limits.single_file_limit
-                    ),
-                }],
-            ));
-        }
-        total = total.saturating_add(file.size);
-    }
-    if total > state.artifact_transfer_limits.task_limit {
-        return Err(ApiError::validation(
-            "产物超过单任务限额",
-            vec![ValidationIssue {
-                path: "files".into(),
-                message: format!(
-                    "任务合计 {total} 字节，限额 {} 字节",
-                    state.artifact_transfer_limits.task_limit
-                ),
-            }],
-        ));
-    }
+    let files = request
+        .files
+        .into_iter()
+        .map(|file| (file.name, file.size))
+        .collect::<Vec<_>>();
+    state.check_artifact_preflight(&job, &files).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -726,49 +503,11 @@ pub(crate) async fn agent_upload(
 ) -> Result<(StatusCode, Json<ArtifactUploadedResponse>), ApiError> {
     validate_name(&name)?;
     let job = load_own_job(&state, &agent, job_id).await?;
-    if state.build_data_backend(job.build_id).await? == crate::config::BuildDataBackend::S3 {
-        return Err(ApiError::conflict(
-            "本构建使用 S3：请经预签名临时对象直传后再 complete",
-        ));
-    }
-    // Keep local upload bytes and SQLite cleanup's metadata snapshot serialized.
-    let _guard = state.lock_artifact_upload(job.build_id).await?;
-
-    let expected = if name.starts_with(".set-") {
-        ensure_declared_upload(&state, &job, &name).await?;
-        if state
-            .find_for_job(job.build_id, job.id, job.attempt, &name)
-            .await?
-            .is_some()
-        {
-            return Err(ApiError::conflict("已校验的集合文件不能覆盖"));
-        }
-        state
-            .pending_set_file(job.build_id, job.id, job.attempt, &name)
-            .await?
-    } else {
-        ensure_no_set_collision(&state, &job, &name).await?;
-        None
-    };
-
-    // 请求体流 → 字节流缝（axum DataStream 的错误归一为 io::Error；Bytes
-    // → Vec 与缝的元素型对齐）。
     let stream = body
         .into_data_stream()
         .map(|r| r.map(|b| b.to_vec()).map_err(std::io::Error::other))
         .boxed();
-    if let Some(expected) = &expected {
-        enforce_transfer_limits(&state, &job, &name, expected.size as u64).await?;
-    }
-    let meta = state
-        .upload_local(
-            &upload_target(&job, &name),
-            stream,
-            expected
-                .as_ref()
-                .map(|e| (e.size as u64, e.sha256.as_str())),
-        )
-        .await?;
+    let meta = state.upload_job_artifact(&job, &name, stream).await?;
     Ok((
         StatusCode::CREATED,
         Json(ArtifactUploadedResponse {
@@ -806,29 +545,13 @@ pub(crate) async fn agent_upload_url(
 ) -> Result<Json<ArtifactUploadUrlResponse>, ApiError> {
     validate_name(&name)?;
     let job = load_own_job(&state, &agent, job_id).await?;
-    if state.build_data_backend(job.build_id).await? != crate::config::BuildDataBackend::S3 {
-        return Err(ApiError::conflict("本构建使用本地存储"));
-    }
-    state
-        .s3
-        .as_ref()
-        .ok_or_else(|| ApiError::conflict("未配置 S3，无法签发直传 URL"))?;
-    cleanup_expired_multipart_uploads(&state).await?;
-    let _guard = state.lock_artifact_upload(job.build_id).await?;
-    ensure_declared_upload(&state, &job, &name).await?;
-    ensure_no_set_collision(&state, &job, &name).await?;
-    let request: ArtifactUploadGrantRequest = parse_body(&body)?;
-    ensure_set_file_content(&state, &job, &name, request.size, None).await?;
-    enforce_transfer_limits(&state, &job, &name, request.size).await?;
-
-    let grant = state
-        .grant(
-            &upload_target(&job, &name),
-            request.size,
-            state.artifact_transfer_limits.into(),
-            PRESIGN_SECS,
-        )
+    let _guard = state
+        .prepare_artifact_s3(&job, "未配置 S3，无法签发直传 URL")
         .await?;
+    state.ensure_declared_upload(&job, &name).await?;
+    state.ensure_no_set_collision(&job, &name).await?;
+    let request: ArtifactUploadGrantRequest = parse_body(&body)?;
+    let grant = state.grant_job_artifact(&job, &name, request.size).await?;
     Ok(Json(upload_grant_response(grant)))
 }
 /// Agent 提交清单：流式核验临时对象 SHA-256，复制到最终 key 后 ready。
@@ -858,44 +581,26 @@ pub(crate) async fn agent_complete(
 ) -> Result<(StatusCode, Json<ArtifactUploadedResponse>), ApiError> {
     validate_name(&name)?;
     let job = load_own_job(&state, &agent, job_id).await?;
-    if state.build_data_backend(job.build_id).await? != crate::config::BuildDataBackend::S3 {
-        return Err(ApiError::conflict("本构建使用本地存储"));
-    }
-    state
-        .s3
-        .as_ref()
-        .ok_or_else(|| ApiError::conflict("未配置 S3，无法完成直传"))?;
-    cleanup_expired_multipart_uploads(&state).await?;
-    let _guard = state.lock_artifact_upload(job.build_id).await?;
+    let _guard = state
+        .prepare_artifact_s3(&job, "未配置 S3，无法完成直传")
+        .await?;
     let req: ArtifactCompleteRequest = parse_body(&body)?;
     let sha = req.sha256.to_ascii_lowercase();
-
-    let ready = state
-        .find_including_pending_for_job(job.build_id, job.id, job.attempt, &name)
-        .await?
-        .is_some_and(|meta| {
-            meta.state == ArtifactState::Ready && meta.backend == ArtifactBackend::S3
-        });
-    if !ready {
-        ensure_declared_upload(&state, &job, &name).await?;
-        ensure_set_file_content(&state, &job, &name, req.size, Some(&sha)).await?;
-        enforce_transfer_limits(&state, &job, &name, req.size).await?;
-    }
     let parts = req
         .parts
         .iter()
         .map(|part| (part.part_number, part.etag.clone()))
         .collect::<Vec<_>>();
     let (meta, published) = state
-        .complete(
-            &upload_target(&job, &name),
+        .complete_job_artifact(
+            &job,
+            &name,
             CompleteUpload {
                 size: req.size,
                 sha256: &sha,
                 upload_id: req.upload_id.as_deref(),
                 parts: &parts,
             },
-            state.artifact_transfer_limits.into(),
         )
         .await?;
     Ok((
@@ -910,13 +615,6 @@ pub(crate) async fn agent_complete(
             sha256: meta.sha256,
         }),
     ))
-}
-/// abort 并删除全部已过期 multipart 会话。失败行保留，供后台/下次请求重试。
-pub(crate) async fn cleanup_expired_multipart_uploads(
-    state: &TransferApplication,
-) -> Result<(), ApiError> {
-    state.cleanup_expired().await?;
-    Ok(())
 }
 /// Agent 依赖产物下载（agent token 鉴权，票 #74）：拉取本次构建内其它
 /// 任务的产物。`job_id` 定位构建，`source_job`/`name` 定位产物（声明的
@@ -944,75 +642,12 @@ pub(crate) async fn agent_download(
     Path((job_id, source_job, name)): Path<(i64, String, String)>,
 ) -> Result<Response, ApiError> {
     let job = load_own_job(&state, &agent, job_id).await?;
-    let build_id = job.build_id;
-
-    // 来源任务名校验（清晰报错定位：声明错名与产物未上传是两种失败）。
-    let jobs = state.list_jobs(build_id).await?;
-    if !jobs.iter().any(|j| j.name == source_job) {
-        return Err(ApiError::resource_not_found(format!(
-            "来源任务 {source_job} 在本次构建内不存在"
-        )));
-    }
-
-    if let Some(set) = state
-        .list_sets(build_id)
-        .await?
-        .into_iter()
-        .filter(|s| {
-            s.name == name
-                && jobs
-                    .iter()
-                    .any(|j| j.id == s.job_id && j.name == source_job)
-        })
-        .max_by_key(|s| s.attempt)
-    {
-        let entries = state.set_entries(set.id).await?;
-        ensure_declared_download(&state, &job, &source_job, &name).await?;
-        return Ok(Json(set_response(&state, set, entries).await?).into_response());
-    }
-
-    let mut source_attempts: Vec<&sisyphus_store::execution::JobRow> = jobs
-        .iter()
-        .filter(|candidate| candidate.name == source_job)
-        .collect();
-    if source_attempts.is_empty() {
-        return Err(ApiError::resource_not_found(format!(
-            "来源任务 {source_job} 不存在"
-        )));
-    }
-    source_attempts.sort_by_key(|candidate| std::cmp::Reverse(candidate.attempt));
-    let mut meta = None;
-    for source in source_attempts {
-        if let Some(found) = state
-            .find_for_job(build_id, source.id, source.attempt, &name)
-            .await?
-            && found.state != ArtifactState::Pending
-        {
-            meta = Some(found);
-            break;
+    match state.artifact_dependency(&job, &source_job, &name).await? {
+        crate::transfer::Dependency::Set(set, entries) => {
+            Ok(Json(set_response(&state, set, entries).await?).into_response())
         }
+        crate::transfer::Dependency::File(meta) => artifact_response(&state, meta).await,
     }
-    // 迁移前的本地历史产物没有任务归属，只能按构建/名称兼容读取；新上传
-    // 一旦带有归属就不会走此回退，避免跨任务同名串读。
-    if meta.is_none()
-        && let Some(legacy) = state.find(build_id, &name).await?
-        && legacy.job_id.is_none()
-    {
-        meta = Some(legacy);
-    }
-    let meta = meta.ok_or_else(|| {
-        // 「依赖产物尚不存在」的清晰报错（票 #74 AC）：Agent 侧据此
-        // 任务失败，不静默空等。
-        ApiError::resource_not_found(format!(
-            "依赖产物尚不存在：任务 {source_job} 的产物 {name} 未上传"
-        ))
-    })?;
-    if name.starts_with(".set-") {
-        return Err(ApiError::resource_not_found(
-            "目录产物只能在整组 ready 后读取",
-        ));
-    }
-    artifact_response(&state, meta).await
 }
 
 // ---------------------------------------------------------------------------
@@ -1042,41 +677,9 @@ pub(crate) async fn list(
     Path((_project, pipeline, number)): Path<(String, String, i64)>,
 ) -> Result<Json<BuildArtifactsResponse>, ApiError> {
     let build = load_build(&state, &access.project.id, &pipeline, number).await?;
-    let entries = state
-        .list_with_created_at(build.id)
-        .await
-        .map_err(|e| ApiError::internal("产物列表查询", &e))?;
+    let entries = state.visible_artifacts(build.id).await?;
     let mut items = Vec::with_capacity(entries.len());
-    for mut entry in entries {
-        if entry.meta.name.starts_with(".set-") {
-            continue;
-        }
-        if entry.meta.backend == ArtifactBackend::Local {
-            let observed = state
-                .artifacts
-                .inspect_state(&entry.meta)
-                .await
-                .map_err(|e| ApiError::internal("产物状态检查", &e))?;
-            if observed != entry.meta.state {
-                if let (Some(job_id), Some(attempt)) = (entry.meta.job_id, entry.meta.attempt) {
-                    state
-                        .set_state_for_job(
-                            entry.meta.build_id,
-                            job_id,
-                            attempt,
-                            &entry.meta.name,
-                            observed,
-                        )
-                        .await
-                } else {
-                    state
-                        .set_state(entry.meta.build_id, &entry.meta.name, observed)
-                        .await
-                }
-                .map_err(|e| ApiError::internal("产物状态更新", &e))?;
-                entry.meta.state = observed;
-            }
-        }
+    for entry in entries {
         let state_dto = dto_state(&state, &entry.meta);
         items.push(ArtifactDto {
             name: entry.meta.name,
@@ -1122,25 +725,7 @@ pub(crate) async fn download(
     if artifact.starts_with(".set-") {
         return Err(ApiError::resource_not_found("产物不存在"));
     }
-    let matches: Vec<_> = state
-        .list_by_build(build.id)
-        .await?
-        .into_iter()
-        .filter(|meta| meta.name == artifact)
-        .collect();
-    let meta = match matches.as_slice() {
-        [] => {
-            return Err(ApiError::resource_not_found(format!(
-                "产物 {artifact} 不存在"
-            )));
-        }
-        [meta] => meta.clone(),
-        _ => {
-            return Err(ApiError::conflict(format!(
-                "产物 {artifact} 存在多个任务版本，请使用任务范围接口"
-            )));
-        }
-    };
+    let meta = state.artifact_by_name(build.id, &artifact).await?;
     artifact_response(&state, meta).await
 }
 
@@ -1162,195 +747,22 @@ async fn load_own_job(
     Ok(job)
 }
 
-/// 任务上传声明：优先 jobs.spec_json，缺省回落到构建快照。
-async fn ensure_declared_upload(
-    state: &TransferApplication,
-    job: &sisyphus_store::execution::JobRow,
-    name: &str,
-) -> Result<(), ApiError> {
-    if name.starts_with(".set-") {
-        if state
-            .pending_set_file(job.build_id, job.id, job.attempt, name)
-            .await?
-            .is_some()
-        {
-            return Ok(());
-        }
-        return Err(ApiError::resource_not_found("产物集文件不存在"));
-    }
-    if declared_uploads(job).contains(&name.to_string()) {
-        return Ok(());
-    }
-    let build = state
-        .get_build(job.build_id)
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found(format!("构建 {} 不存在", job.build_id)))?;
-    let snapshot: BuildSnapshot = serde_json::from_str(&build.snapshot)
-        .map_err(|e| ApiError::internal("解析构建快照", &e))?;
-    let declared = snapshot
-        .pipeline
-        .stages
-        .get(job.stage_index as usize)
-        .and_then(|s| s.jobs.iter().find(|j| j.name == job.name))
-        .map(|j| {
-            j.artifact_uploads
-                .iter()
-                .map(|u| u.name.clone())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    if declared.iter().any(|n| n == name) {
-        return Ok(());
-    }
-    Err(ApiError::validation(
-        "产物名不在本任务上传声明内",
-        vec![ValidationIssue {
-            path: "name".into(),
-            message: format!("任务 {} 未声明上传 {name}", job.name),
-        }],
-    ))
-}
-
-async fn ensure_no_set_collision(
-    state: &TransferApplication,
-    job: &sisyphus_store::execution::JobRow,
-    name: &str,
-) -> Result<(), ApiError> {
-    if !name.starts_with(".set-")
-        && state
-            .set_by_name(job.id, job.attempt, name)
-            .await?
-            .is_some()
-    {
-        return Err(ApiError::conflict("同名产物已经作为目录清单创建"));
-    }
-    Ok(())
-}
-
-async fn ensure_declared_download(
-    state: &TransferApplication,
-    job: &sisyphus_store::execution::JobRow,
-    source_job: &str,
-    name: &str,
-) -> Result<(), ApiError> {
-    let from_spec = job
-        .spec_json
-        .as_deref()
-        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
-        .and_then(|value| {
-            value
-                .get("artifact_downloads")
-                .and_then(|v| v.as_array())
-                .cloned()
-        })
-        .is_some_and(|items| {
-            items.iter().any(|item| {
-                item.get("job").and_then(|v| v.as_str()) == Some(source_job)
-                    && item.get("name").and_then(|v| v.as_str()) == Some(name)
-            })
-        });
-    if from_spec {
-        return Ok(());
-    }
-    let build = state
-        .get_build(job.build_id)
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found(format!("构建 {} 不存在", job.build_id)))?;
-    let snapshot: BuildSnapshot = serde_json::from_str(&build.snapshot)
-        .map_err(|e| ApiError::internal("解析构建快照", &e))?;
-    let declared = snapshot
-        .pipeline
-        .stages
-        .get(job.stage_index as usize)
-        .and_then(|stage| {
-            stage
-                .jobs
-                .iter()
-                .find(|candidate| candidate.name == job.name)
-        })
-        .is_some_and(|candidate| {
-            candidate
-                .artifact_downloads
-                .iter()
-                .any(|download| download.job == source_job && download.name == name)
-        });
-    if declared {
-        return Ok(());
-    }
-    Err(ApiError::resource_not_found("依赖产物不在本任务下载声明内"))
-}
-
-async fn ensure_set_file_content(
-    state: &TransferApplication,
-    job: &sisyphus_store::execution::JobRow,
-    name: &str,
-    size: u64,
-    sha256: Option<&str>,
-) -> Result<(), ApiError> {
-    if !name.starts_with(".set-") {
-        return Ok(());
-    }
-    let entry = state
-        .pending_set_file(job.build_id, job.id, job.attempt, name)
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found("产物集文件不存在"))?;
-    if size != entry.size as u64 || sha256.is_some_and(|sha| sha != entry.sha256) {
-        return Err(ApiError::conflict("文件大小或摘要与不可变清单不一致"));
-    }
-    Ok(())
-}
-
 async fn set_response(
     state: &TransferApplication,
     set: ArtifactSetRow,
     entries: Vec<ArtifactSetEntry>,
 ) -> Result<ArtifactSetResponse, ApiError> {
-    let mut items = Vec::with_capacity(entries.len());
-    let mut availability = ArtifactStateDto::Ready;
-    for entry in entries {
-        let observed = if let Some(name) = entry.artifact_name.as_deref() {
-            match state
-                .find_for_job(set.build_id, set.job_id, set.attempt, name)
-                .await?
-            {
-                Some(meta) if meta.backend == ArtifactBackend::S3 => match &state.s3 {
-                    None => ArtifactStateDto::Unavailable,
-                    Some(s3) => match ObjectStore::head(s3.as_ref(), &meta.path).await {
-                        Ok(info) if info.size == meta.size => ArtifactStateDto::Ready,
-                        Ok(_) => ArtifactStateDto::Missing,
-                        Err(sisyphus_store::object_store::ObjectError::MissingBucket(_)) => {
-                            ArtifactStateDto::Missing
-                        }
-                        Err(sisyphus_store::object_store::ObjectError::NotFound(_)) => {
-                            ArtifactStateDto::Missing
-                        }
-                        Err(_) => ArtifactStateDto::Unavailable,
-                    },
-                },
-                Some(meta) => state.artifacts.inspect_state(&meta).await?.into(),
-                None => ArtifactStateDto::Missing,
-            }
-        } else {
-            ArtifactStateDto::Ready
-        };
-        availability = match (availability, observed) {
-            (ArtifactStateDto::Unavailable, _) | (_, ArtifactStateDto::Unavailable) => {
-                ArtifactStateDto::Unavailable
-            }
-            (ArtifactStateDto::Missing, _) | (_, ArtifactStateDto::Missing) => {
-                ArtifactStateDto::Missing
-            }
-            _ => ArtifactStateDto::Ready,
-        };
-        items.push(ArtifactSetEntryDto {
-            entry,
-            state: observed,
-        });
-    }
+    let (items, availability) = state.observe_artifact_set(&set, entries).await?;
     Ok(ArtifactSetResponse {
         set,
-        entries: items,
-        availability,
+        entries: items
+            .into_iter()
+            .map(|(entry, state)| ArtifactSetEntryDto {
+                entry,
+                state: state.into(),
+            })
+            .collect(),
+        availability: availability.into(),
     })
 }
 
@@ -1368,50 +780,10 @@ pub(crate) async fn agent_set_file(
     Query(query): Query<SetFileQuery>,
 ) -> Result<Response, ApiError> {
     let job = load_own_job(&state, &agent, job_id).await?;
-    let set = state
-        .set(set_id)
-        .await?
-        .filter(|s| {
-            s.build_id == job.build_id
-                && s.state == sisyphus_store::artifacts::repository::ArtifactSetState::Ready
-        })
-        .ok_or_else(|| ApiError::resource_not_found("产物集不存在"))?;
-    let source = state
-        .get_job(set.job_id)
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found("来源任务不存在"))?;
-    ensure_declared_download(&state, &job, &source.name, &set.name).await?;
-    let entry = state
-        .set_entries(set.id)
-        .await?
-        .into_iter()
-        .find(|e| {
-            e.path == query.path
-                && e.kind == sisyphus_store::artifacts::repository::ArtifactEntryKind::File
-        })
-        .ok_or_else(|| ApiError::resource_not_found("清单文件不存在"))?;
     let meta = state
-        .find_for_job(
-            set.build_id,
-            set.job_id,
-            set.attempt,
-            &entry.artifact_name.unwrap_or_default(),
-        )
-        .await?
-        .ok_or_else(|| ApiError::conflict("产物正文缺失"))?;
+        .agent_artifact_set_file(&job, set_id, &query.path)
+        .await?;
     artifact_response(&state, meta).await
-}
-
-pub(crate) fn upload_target<'a>(
-    job: &sisyphus_store::execution::JobRow,
-    name: &'a str,
-) -> UploadTarget<'a> {
-    UploadTarget {
-        build_id: job.build_id,
-        job_id: job.id,
-        attempt: job.attempt,
-        name,
-    }
 }
 
 pub(crate) fn upload_grant_response(grant: UploadGrant) -> ArtifactUploadUrlResponse {
@@ -1441,66 +813,9 @@ pub(crate) fn upload_grant_response(grant: UploadGrant) -> ArtifactUploadUrlResp
         },
     }
 }
-fn declared_uploads(job: &sisyphus_store::execution::JobRow) -> Vec<String> {
-    let Some(spec) = job.spec_json.as_deref() else {
-        return Vec::new();
-    };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(spec) else {
-        return Vec::new();
-    };
-    v.get("artifact_uploads")
-        .and_then(|u| u.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|item| {
-                    item.get("name")
-                        .and_then(|n| n.as_str())
-                        .map(ToOwned::to_owned)
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-async fn enforce_transfer_limits(
-    state: &TransferApplication,
-    job: &sisyphus_store::execution::JobRow,
-    name: &str,
-    size: u64,
-) -> Result<(), ApiError> {
-    let limits = state.artifact_transfer_limits;
-    if size > limits.single_file_limit {
-        return Err(ApiError::validation(
-            "产物超过单文件限额",
-            vec![ValidationIssue {
-                path: "size".into(),
-                message: format!("文件 {size} 字节，限额 {} 字节", limits.single_file_limit),
-            }],
-        ));
-    }
-    let existing = state
-        .other_upload_bytes(job.id, job.attempt, name)
-        .await
-        .map_err(|e| ApiError::internal("计算任务产物大小", &e))?;
-    let total = existing.saturating_add(size);
-    if total > limits.task_limit {
-        return Err(ApiError::validation(
-            "产物超过单任务限额",
-            vec![ValidationIssue {
-                path: "size".into(),
-                message: format!("任务合计 {total} 字节，限额 {} 字节", limits.task_limit),
-            }],
-        ));
-    }
-    Ok(())
-}
 
 fn dto_state(state: &TransferApplication, meta: &ArtifactMeta) -> ArtifactStateDto {
-    if meta.backend == ArtifactBackend::S3 && state.s3.is_none() {
-        ArtifactStateDto::Unavailable
-    } else {
-        meta.state.into()
-    }
+    state.artifact_availability(meta).into()
 }
 
 /// 产物名校验（与 store 层同规则）：非法 422（不静默放宽）。
@@ -1522,18 +837,8 @@ async fn artifact_response(
     state: &TransferApplication,
     meta: ArtifactMeta,
 ) -> Result<Response, ApiError> {
-    if meta.state == ArtifactState::Missing {
-        return Err(ApiError::conflict(format!("产物 {} 的正文缺失", meta.name)));
-    }
-    let stream = match sisyphus_store::artifacts::publication::download(
-        &state.artifacts,
-        state.s3.as_deref(),
-        &meta,
-        PRESIGN_SECS,
-    )
-    .await
-    {
-        Ok(ArtifactDownload::Redirect(url)) => {
+    let stream = match state.open_artifact(&meta, PRESIGN_SECS).await? {
+        ArtifactDownload::Redirect(url) => {
             let mut headers = HeaderMap::new();
             headers.insert(
                 header::LOCATION,
@@ -1545,27 +850,7 @@ async fn artifact_response(
             );
             return Ok((StatusCode::FOUND, headers).into_response());
         }
-        Ok(ArtifactDownload::Local(stream)) => stream,
-        Err(PublicationError::Missing(_)) => {
-            if let (Some(job_id), Some(attempt)) = (meta.job_id, meta.attempt) {
-                state
-                    .set_state_for_job(
-                        meta.build_id,
-                        job_id,
-                        attempt,
-                        &meta.name,
-                        ArtifactState::Missing,
-                    )
-                    .await
-            } else {
-                state
-                    .set_state(meta.build_id, &meta.name, ArtifactState::Missing)
-                    .await
-            }
-            .map_err(|e| ApiError::internal("产物状态更新", &e))?;
-            return Err(ApiError::conflict(format!("产物 {} 的正文缺失", meta.name)));
-        }
-        Err(e) => return Err(e.into()),
+        ArtifactDownload::Local(stream) => stream,
     };
     let body = Body::from_stream(stream.map(|r| r.map(axum::body::Bytes::from)));
     let mut headers = HeaderMap::new();
@@ -1587,6 +872,14 @@ async fn artifact_response(
     Ok((StatusCode::OK, headers, body).into_response())
 }
 
-use sisyphus_store::artifacts::publication::{
-    ArtifactDownload, CompleteUpload, PublicationError, UploadGrant, UploadTarget,
-};
+use sisyphus_store::artifacts::publication::{ArtifactDownload, CompleteUpload, UploadGrant};
+
+impl From<crate::transfer::Availability> for ArtifactStateDto {
+    fn from(value: crate::transfer::Availability) -> Self {
+        match value {
+            crate::transfer::Availability::Ready => Self::Ready,
+            crate::transfer::Availability::Missing => Self::Missing,
+            crate::transfer::Availability::Unavailable => Self::Unavailable,
+        }
+    }
+}

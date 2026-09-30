@@ -1168,6 +1168,47 @@ pub(crate) fn disk_usage_json(disk: DiskUsage) -> String {
     serde_json::to_string(&usage).expect("磁盘占用 JSON 序列化恒可成功（纯 i64/string）")
 }
 
+#[async_trait::async_trait]
+impl crate::transfer::LogSessions for SessionRegistry {
+    async fn subscribe_log(
+        &self,
+        agent: i64,
+        job: &str,
+        attempt: i32,
+        from: u64,
+    ) -> (
+        tokio::sync::broadcast::Receiver<sisyphus_proto::agent::LogBatch>,
+        bool,
+        Vec<sisyphus_proto::agent::LogBatch>,
+    ) {
+        SessionRegistry::subscribe_log(self, agent, job, attempt, from).await
+    }
+    async fn unsubscribe_log(&self, agent: i64, job: &str, attempt: i32) {
+        SessionRegistry::unsubscribe_log(self, agent, job, attempt).await;
+    }
+    async fn request_log_replay(&self, agent: i64, job: &str, attempt: i32, from: u64) {
+        SessionRegistry::request_log_replay(self, agent, job, attempt, from).await;
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::agents::AgentSessions for SessionRegistry {
+    async fn send(&self, agent_id: i64, message: ChannelMessage) -> Result<bool, String> {
+        SessionRegistry::send(self, agent_id, message)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn send_and_await(
+        &self,
+        agent_id: i64,
+        message: ChannelMessage,
+        kind: AwaitKind,
+    ) -> Result<ChannelMessage, AwaitError> {
+        SessionRegistry::send_and_await(self, agent_id, message, kind).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1376,46 +1417,5 @@ mod tests {
                 },
             ]
         );
-    }
-}
-
-#[async_trait::async_trait]
-impl crate::transfer::LogSessions for SessionRegistry {
-    async fn subscribe_log(
-        &self,
-        agent: i64,
-        job: &str,
-        attempt: i32,
-        from: u64,
-    ) -> (
-        tokio::sync::broadcast::Receiver<sisyphus_proto::agent::LogBatch>,
-        bool,
-        Vec<sisyphus_proto::agent::LogBatch>,
-    ) {
-        SessionRegistry::subscribe_log(self, agent, job, attempt, from).await
-    }
-    async fn unsubscribe_log(&self, agent: i64, job: &str, attempt: i32) {
-        SessionRegistry::unsubscribe_log(self, agent, job, attempt).await;
-    }
-    async fn request_log_replay(&self, agent: i64, job: &str, attempt: i32, from: u64) {
-        SessionRegistry::request_log_replay(self, agent, job, attempt, from).await;
-    }
-}
-
-#[async_trait::async_trait]
-impl crate::agents::AgentSessions for SessionRegistry {
-    async fn send(&self, agent_id: i64, message: ChannelMessage) -> Result<bool, String> {
-        SessionRegistry::send(self, agent_id, message)
-            .await
-            .map_err(|error| error.to_string())
-    }
-
-    async fn send_and_await(
-        &self,
-        agent_id: i64,
-        message: ChannelMessage,
-        kind: AwaitKind,
-    ) -> Result<ChannelMessage, AwaitError> {
-        SessionRegistry::send_and_await(self, agent_id, message, kind).await
     }
 }

@@ -122,21 +122,18 @@ pub(crate) async fn status(
     State(state): State<TransferApplication>,
     axum::Extension(_auth): axum::Extension<AuthContext>,
 ) -> Result<Json<ArtifactRepositoryStatus>, ApiError> {
-    Ok(Json(match state.s3.as_ref() {
-        Some(s3) => {
-            let view = s3.public_view();
-            ArtifactRepositoryStatus {
-                available: true,
-                reason: None,
-                backend: Some(S3BackendDto {
-                    endpoint: view.endpoint,
-                    region: view.region,
-                    bucket: view.bucket,
-                    prefix: view.prefix,
-                    path_style: view.path_style,
-                }),
-            }
-        }
+    Ok(Json(match state.artifact_repository_backend() {
+        Some(view) => ArtifactRepositoryStatus {
+            available: true,
+            reason: None,
+            backend: Some(S3BackendDto {
+                endpoint: view.endpoint,
+                region: view.region,
+                bucket: view.bucket,
+                prefix: view.prefix,
+                path_style: view.path_style,
+            }),
+        },
         None => ArtifactRepositoryStatus {
             available: false,
             reason: Some("s3_unconfigured".into()),
@@ -163,7 +160,7 @@ pub(crate) async fn list(
     axum::Extension(auth): axum::Extension<AuthContext>,
     Query(query): Query<ArtifactRepositoryQuery>,
 ) -> Result<Json<ArtifactRepositoryResponse>, ApiError> {
-    if state.s3.is_none() {
+    if state.artifact_repository_backend().is_none() {
         return Err(ApiError::conflict("制品库不可用：尚未配置 S3"));
     }
     let page = query.page.unwrap_or(1);

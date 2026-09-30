@@ -1,6 +1,10 @@
 //! Artifact and log transfer application seam shared by both HTTP backends.
 //! Backend dispatch, publication locks and durable object workflows stay here.
 
+mod artifacts;
+mod log_archives;
+pub(crate) use artifacts::{Availability, Dependency, Error, SetEntryInput};
+
 use super::{
     management::Application as ManagementApplication, objects::Application as ObjectApplication,
 };
@@ -79,9 +83,9 @@ pub(crate) struct Application {
     fallback_backend: BuildDataBackend,
     pub(crate) object_app: ObjectApplication,
     pub(crate) management_app: ManagementApplication,
-    pub(crate) artifacts: LocalDiskArtifactStore,
-    pub(crate) s3: Option<Arc<S3Client>>,
-    pub(crate) artifact_transfer_limits: ArtifactTransferLimits,
+    artifacts: LocalDiskArtifactStore,
+    s3: Option<Arc<S3Client>>,
+    artifact_transfer_limits: ArtifactTransferLimits,
     pub(crate) agent_sessions: Arc<dyn LogSessions>,
     pub(crate) bus: EventBus,
 }
@@ -94,6 +98,23 @@ impl std::fmt::Debug for Application {
 }
 
 impl Application {
+    pub(crate) fn artifact_repository_backend(
+        &self,
+    ) -> Option<sisyphus_storage::object_store::S3PublicView> {
+        self.s3.as_ref().map(|s3| s3.public_view())
+    }
+
+    pub(crate) async fn check_consistency(
+        &self,
+        deep_hash: bool,
+    ) -> Result<sisyphus_store::maintenance::ConsistencyReport, StoreError> {
+        let report = self
+            .object_app
+            .check_consistency(self.artifacts.root(), self.s3.as_deref(), deep_hash)
+            .await?;
+        crate::metrics::report_consistency(&report);
+        Ok(report)
+    }
     /// Keep PostgreSQL's persisted replay polling below the HTTP adapter.
     pub(crate) async fn wait_log_update(
         &self,

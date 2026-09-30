@@ -367,6 +367,7 @@ impl Server {
                 self.persistence.clone(),
                 self.engine.clone(),
                 self.poll_interval_minutes,
+                self.management_app.clone(),
             ),
             transfer_app: crate::transfer::Application::sqlite(
                 self.persistence.clone(),

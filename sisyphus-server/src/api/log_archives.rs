@@ -57,22 +57,11 @@ pub(crate) async fn mark_lost(
     Path((job, attempt)): Path<(i64, i32)>,
     Json(request): Json<LostRequest>,
 ) -> Result<Json<ArchiveStatus>, ApiError> {
-    let reason = request.reason.trim();
-    if reason.is_empty() || reason.len() > 2000 {
-        return Err(ApiError::validation(
-            "必须填写丢失原因（最多 2000 字节）",
-            vec![],
-        ));
-    }
-    state
-        .mark_log_archive_lost(job, attempt, reason, &auth.username)
-        .await?;
-    if let Err(error) = state.cleanup_lost_archives().await {
-        tracing::warn!(job, attempt, error = %error, "丢失日志正文清理失败，日常扫描重试");
-    }
-    Ok(Json(state.archive_status(job, attempt).await?.ok_or_else(
-        || ApiError::resource_not_found("日志归档不存在"),
-    )?))
+    Ok(Json(
+        state
+            .lose_log_archive(job, attempt, &request.reason, &auth.username)
+            .await?,
+    ))
 }
 
 #[utoipa::path(get, path="/api/v1/projects/{name}/pipelines/{pipeline}/builds/{number}/jobs/{job}/attempts/{attempt}/logs/status", tag="builds",

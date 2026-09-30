@@ -1,34 +1,55 @@
-# SQLite/PostgreSQL REST contract baseline
+# SQLite/PostgreSQL REST contract suite
 
-Issue #190 establishes `sisyphus-server/tests/rest_contract.rs` as the shared
-HTTP contract entry point. Each backend is assembled as its complete Router
-and driven with `tower::ServiceExt::oneshot`; the suite does not call handlers
-directly, open a listening socket, or inspect backend-specific repository
-types.
+Issue #190 established `sisyphus-server/tests/rest_contract.rs` as the shared
+HTTP contract entry point; #193–#199 migrated the vertical capabilities, and
+#189 completed the application workflows and recovery coverage. Both backend
+composition roots use `api::router`, driven with `tower::ServiceExt::oneshot`.
+Assertions observe requests, response bodies, streams and audit APIs. Historical
+scheduler data and object loss are fixture arrangements because they have no
+HTTP write API; assertions do not inspect private repositories.
 
-The common scenarios cover:
+## Coverage
 
-- public liveness and setup-status endpoints;
-- setup-token verification and first-admin initialization;
-- invalid login and successful session authentication;
-- a protected endpoint without credentials and with a session;
-- Agent registration input validation; and
-- the unified API 404 error body.
+| Area | Shared observable scenarios |
+| --- | --- |
+| Platform | Health JSON, API 404, metrics authentication, Swagger/OpenAPI in debug, static overrides and SPA fallback, including before database selection |
+| Setup and identity | Token verification, database verification failure and retry, concurrent first-admin creation, initialization cannot reopen, login/session/PAT, disabled accounts and concurrent last-admin protection |
+| Security | Authentication before cookie CSRF for each route group, PAT CSRF exemption, Agent/user token isolation, project permissions and secret-free audit side effects |
+| Project management | Metadata, members, favorites, secrets, SCM credentials/probes, validation/conflict/not-found and asynchronous deletion visibility |
+| Execution (`rest_contract/execution.rs`) | Definitions/revisions, concurrent first save, builds and snapshots, cancellation/reruns, trigger validation and poll history, overview and metrics |
+| Transfer (`rest_contract/transfer.rs`) | Agent-bound file upload/download, unavailable bodies and re-upload recovery, read-only consistency diagnosis, incomplete sets remain hidden, manifest validation, concurrent/idempotent set publication, pending log archives and failed-body retry, terminal SSE and deletion |
 
-The PostgreSQL case is an ignored integration test unless a disposable test
-database is configured with `SISYPHUS_TEST_POSTGRES_HOST`, `PORT`, `DATABASE`,
-`USERNAME`, and `PASSWORD` (optional `TLS`, defaulting to `disable`). This is
-the same opt-in convention used by the existing PostgreSQL integration tests;
-the PostgreSQL 14/18 CI matrix creates a dedicated database and runs it.
+OpenAPI snapshot, web API inventory/mock checks and existing gRPC/Agent
+integration tests remain separate regression gates. Existing S3 object and
+archive tests retain multipart, checksum, publication and retention coverage.
+See [ADR-0034](../adr/0034-server-application-seams.md) for responsibility and
+dependency boundaries.
 
-## Explicit compatibility exception
+## Running the suite
 
-The baseline currently records one existing difference rather than masking it:
+The PostgreSQL case is ignored by default and requires a fresh disposable
+database owned by a non-superuser. Configure `SISYPHUS_TEST_POSTGRES_HOST`,
+`SISYPHUS_TEST_POSTGRES_PORT`, `SISYPHUS_TEST_POSTGRES_DATABASE`,
+`SISYPHUS_TEST_POSTGRES_USERNAME`, `SISYPHUS_TEST_POSTGRES_PASSWORD`, and
+optionally `SISYPHUS_TEST_POSTGRES_TLS` (default `disable`). Then run:
 
-| Request | SQLite | PostgreSQL | Reason kept for now |
-| --- | --- | --- | --- |
-| `GET /healthz` | `200 {"status":"ok"}` | `204 No Content` | The PostgreSQL runtime predates the JSON health response. #190 is a behavior baseline and does not change production behavior. |
+```sh
+cargo test -p sisyphus-server --test rest_contract -- --include-ignored
+```
 
-Any additional backend difference must either make the shared scenario fail or
-be added here and to the `CONTRACT_EXCEPTIONS` list in the test with a concrete
-reason and follow-up seam. The list is intentionally small and reviewable.
+Without PostgreSQL settings, run the default suite with no `--include-ignored`.
+The CI PostgreSQL 14/18 matrix provisions a dedicated database and explicitly
+runs the PostgreSQL case. Reusing an initialized database is invalid: Setup
+and resource names assume a fresh installation for each run.
+
+Both adapters share the process-level Prometheus recorder when run in one test
+binary. The two full suites serialize their metric scenarios and assert
+counter increments relative to their initial HTTP sample, preserving the
+idempotent cancellation check when both backends run together.
+
+## Compatibility
+
+There are no accepted backend exceptions in the completed Router suite.
+The temporary #190 difference (`GET /healthz` returning PostgreSQL 204) was
+removed by #199. SQLite, PostgreSQL and the unselected Setup state now return
+the existing OpenAPI contract: `200 {"status":"ok"}`.

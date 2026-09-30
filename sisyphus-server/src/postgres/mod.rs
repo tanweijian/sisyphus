@@ -77,6 +77,7 @@ impl Runtime {
                 self.config.master_key_path.clone(),
                 self.config.build_data_backend,
                 self.config.poll_interval_minutes,
+                self.management_app.clone(),
             ),
             transfer_app: crate::transfer::Application::postgres(
                 self.persistence.clone(),

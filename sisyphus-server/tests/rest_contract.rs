@@ -42,6 +42,10 @@ mod transfer;
 
 const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 52_000);
 
+// Both adapters run in one process and therefore share the Prometheus recorder.
+// Serialize the suites so one backend cannot change the other's metric sample.
+static CONTRACT_METRICS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn bare_git_repository() -> (TempDir, PathBuf, String) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
     fs::create_dir_all(&root).expect("test root");
@@ -1299,12 +1303,14 @@ async fn run_contract_suite(app: ContractApp) {
 
 #[tokio::test]
 async fn sqlite_rest_contract_baseline() {
+    let _metrics = CONTRACT_METRICS.lock().await;
     run_contract_suite(ContractApp::sqlite().await).await;
 }
 
 #[tokio::test]
 #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields and a disposable database"]
 async fn postgres_rest_contract_baseline() {
+    let _metrics = CONTRACT_METRICS.lock().await;
     let Some(app) = ContractApp::postgres().await else {
         eprintln!("PostgreSQL contract skipped: SISYPHUS_TEST_POSTGRES_* is not configured");
         return;
