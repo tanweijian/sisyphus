@@ -243,3 +243,70 @@ fn permission_label(permission: Permission) -> &'static str {
         Permission::Manage => "项目管理操作",
     }
 }
+
+impl FromRequestParts<crate::application::execution::Application> for RequireViewer {
+    type Rejection = ApiError;
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &crate::application::execution::Application,
+    ) -> Result<Self, ApiError> {
+        resolve_execution(parts, state, Permission::View)
+            .await
+            .map(Self)
+    }
+}
+impl FromRequestParts<crate::application::execution::Application> for RequireRunner {
+    type Rejection = ApiError;
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &crate::application::execution::Application,
+    ) -> Result<Self, ApiError> {
+        resolve_execution(parts, state, Permission::Run)
+            .await
+            .map(Self)
+    }
+}
+impl FromRequestParts<crate::application::execution::Application> for RequireAdmin {
+    type Rejection = ApiError;
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &crate::application::execution::Application,
+    ) -> Result<Self, ApiError> {
+        resolve_execution(parts, state, Permission::Manage)
+            .await
+            .map(Self)
+    }
+}
+
+async fn resolve_execution(
+    parts: &mut Parts,
+    state: &crate::application::execution::Application,
+    permission: Permission,
+) -> Result<ProjectAccess, ApiError> {
+    let axum::Extension(auth) = axum::Extension::<AuthContext>::from_request_parts(parts, state)
+        .await
+        .map_err(|_| ApiError::unauthorized())?;
+    let Path(params) = Path::<HashMap<String, String>>::from_request_parts(parts, state)
+        .await
+        .map_err(|error| ApiError::internal("path params", &error))?;
+    let name = params
+        .get("name")
+        .ok_or_else(|| ApiError::internal("path params", &"路由缺 {name} 参数"))?;
+    let (project, role) = state
+        .project_role(name, auth.user_id, auth.is_admin)
+        .await?
+        .ok_or_else(|| ApiError::resource_not_found(format!("项目 {name} 不存在")))?;
+    let role: Role = role.into();
+    if !role.satisfies(permission) {
+        return Err(ApiError::forbidden(format!(
+            "项目 {name} 权限不足：{} 需要 {} 及以上档位",
+            permission_label(permission),
+            permission.min_role().as_str()
+        )));
+    }
+    Ok(ProjectAccess {
+        project,
+        role,
+        operator: auth.username,
+    })
+}

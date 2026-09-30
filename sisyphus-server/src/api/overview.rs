@@ -14,10 +14,9 @@ use axum::Json;
 use axum::extract::State;
 use utoipa::ToSchema;
 
-use super::AppState;
 use super::auth::AuthContext;
 use super::error::{ApiError, ErrorBody};
-use crate::snapshot;
+use crate::application::execution::Application;
 
 /// `GET /api/v1/overview` 响应体（stat 卡 + 警示态 + 最近构建；ADR-0019）。
 #[derive(Debug, serde::Serialize, ToSchema)]
@@ -113,26 +112,13 @@ pub struct RecentBuild {
         (status = 500, description = "聚合失败（DB 故障）", body = ErrorBody),
     )
 )]
-pub async fn get(
-    State(state): State<AppState>,
+pub(crate) async fn get(
+    State(state): State<Application>,
     axum::Extension(auth): axum::Extension<AuthContext>,
 ) -> Result<Json<OverviewResponse>, ApiError> {
-    // 可见项目（最近构建过滤面；与 /projects 同可见性语义）。
-    let visible = state
-        .projects
-        .list_visible(auth.is_admin, auth.user_id)
-        .await?;
-    let snap = state
-        .persistence
-        .snapshot(state.agents.snapshot_stats().await?)
-        .await?;
-    let recent = state
-        .persistence
-        .recent_builds(&visible, snapshot::RECENT_BUILDS_LIMIT)
-        .await?;
-
-    // 同一份数灌入 recorder（/metrics 双消费，ADR-0019）。
-    crate::metrics::report_snapshot(&snap);
+    let overview = state.overview(auth.is_admin, auth.user_id).await?;
+    let snap = overview.snapshot;
+    let recent = overview.recent;
 
     Ok(Json(OverviewResponse {
         queue_depth: snap.queue_depth(),

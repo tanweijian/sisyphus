@@ -35,6 +35,7 @@ use utoipa::{IntoParams, ToSchema};
 use super::AppState;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::{RequireAdmin, RequireRunner, RequireViewer};
+use crate::application::execution::Application;
 use crate::engine::{ParameterOverride, StartBuildInput, TriggerDetail};
 use sisyphus_store::database::now_ms;
 use sisyphus_store::execution::JobStatus;
@@ -365,8 +366,8 @@ pub struct BuildDetailResponse {
         (status = 422, description = "请求体非法", body = ErrorBody),
     )
 )]
-pub async fn trigger(
-    State(state): State<AppState>,
+pub(crate) async fn trigger(
+    State(state): State<Application>,
     RequireRunner(access): RequireRunner,
     Path((_project, pipeline)): Path<(String, String)>,
     body: Bytes,
@@ -389,8 +390,7 @@ pub async fn trigger(
             .collect(),
     };
     let row = state
-        .engine
-        .start_build(StartBuildInput {
+        .trigger(StartBuildInput {
             project_name: access.project.name.clone(),
             pipeline_name: pipeline,
             trigger: TriggerSource::Manual,
@@ -418,17 +418,12 @@ pub async fn trigger(
         (status = 404, description = "项目不存在/不可见，或构建号不存在", body = ErrorBody),
     )
 )]
-pub async fn cancel(
-    State(state): State<AppState>,
+pub(crate) async fn cancel(
+    State(state): State<Application>,
     RequireRunner(access): RequireRunner,
     Path((_project, pipeline, number)): Path<(String, String, i64)>,
 ) -> Result<(StatusCode, Json<BuildAcceptedResponse>), ApiError> {
-    let build = load_build(&state, &access.project.id, &pipeline, number).await?;
-    let cancelled = state
-        .engine
-        .cancel_build(build.id)
-        .await?
-        .ok_or_else(|| ApiError::resource_not_found(format!("构建 #{number} 不存在")))?;
+    let cancelled = state.cancel(access.project.id, &pipeline, number).await?;
     Ok((StatusCode::ACCEPTED, Json(build_accepted(&cancelled))))
 }
 
@@ -453,51 +448,23 @@ pub async fn cancel(
         (status = 422, description = "请求体非法（mode 缺失/未知）", body = ErrorBody),
     )
 )]
-pub async fn rerun(
-    State(state): State<AppState>,
+pub(crate) async fn rerun(
+    State(state): State<Application>,
     RequireRunner(access): RequireRunner,
     Path((_project, pipeline, number)): Path<(String, String, i64)>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<BuildAcceptedResponse>), ApiError> {
     let req: RerunBuildRequest = parse_body(&body)?;
-    let build = load_build(&state, &access.project.id, &pipeline, number).await?;
-    match req.mode {
-        RerunModeDto::FromScratch => {
-            // 从头重跑：复制原触发上下文，by 改当前用户，新号 attempt=1。
-            let mut detail: TriggerDetail = serde_json::from_str(&build.trigger_detail)
-                .map_err(|e| ApiError::internal("trigger detail decode", &e))?;
-            detail.by = access.operator.clone();
-            let row = state
-                .engine
-                .start_build(StartBuildInput {
-                    project_name: access.project.name.clone(),
-                    pipeline_name: build.pipeline_name.clone(),
-                    trigger: TriggerSource::Manual,
-                    detail,
-                })
-                .await?;
-            Ok((StatusCode::ACCEPTED, Json(build_accepted(&row))))
-        }
-        RerunModeDto::FromFailed => {
-            // 从失败任务重跑：同号 attempt+1（成功任务保留），再 drive 重开失败任务。
-            let rerun = state.builds
-                .rerun_from_failed(build.id)
-                .await?
-                .ok_or_else(|| {
-                    ApiError::conflict(format!(
-                        "构建 #{number} 当前状态不可从失败重跑（仅 failed/cancelled/timeout 终态可重跑）"
-                    ))
-                })?;
-            state.engine.drive(rerun.id).await?;
-            let row = state
-                .persistence
-                .builds()
-                .get(rerun.id)
-                .await?
-                .expect("刚重跑的构建必存在");
-            Ok((StatusCode::ACCEPTED, Json(build_accepted(&row))))
-        }
-    }
+    let row = state
+        .rerun(
+            &access.project,
+            &pipeline,
+            number,
+            &access.operator,
+            matches!(req.mode, RerunModeDto::FromFailed),
+        )
+        .await?;
+    Ok((StatusCode::ACCEPTED, Json(build_accepted(&row))))
 }
 
 /// 构建列表（viewer 档）：按号倒序 + 分页 + 状态过滤。
@@ -518,8 +485,8 @@ pub async fn rerun(
         (status = 422, description = "分页/状态过滤参数非法", body = ErrorBody),
     )
 )]
-pub async fn list(
-    State(state): State<AppState>,
+pub(crate) async fn list(
+    State(state): State<Application>,
     RequireViewer(access): RequireViewer,
     Path((_project, pipeline)): Path<(String, String)>,
     Query(query): Query<ListBuildsQuery>,
@@ -527,17 +494,20 @@ pub async fn list(
     let (limit, page) = parse_paging(&query)?;
     let status = parse_status_filter(&query)?;
     let offset = (page - 1) * limit;
-    let repo = &state.builds;
-    let rows = repo
-        .list_page(access.project.id, &pipeline, status, limit, offset)
+    let result = state
+        .builds(
+            access.project.id,
+            Some(&pipeline),
+            status,
+            limit,
+            offset,
+            false,
+        )
         .await?;
-    let total = repo
-        .count_by_project(access.project.id, &pipeline, status)
-        .await?;
-    let items = rows.iter().map(build_summary).collect();
+    let items = result.rows.iter().map(build_summary).collect();
     Ok(Json(BuildListResponse {
         items,
-        total,
+        total: result.total,
         page,
         limit,
     }))
@@ -560,8 +530,8 @@ pub async fn list(
         (status = 422, description = "分页/状态过滤参数非法", body = ErrorBody),
     )
 )]
-pub async fn list_project(
-    State(state): State<AppState>,
+pub(crate) async fn list_project(
+    State(state): State<Application>,
     RequireViewer(access): RequireViewer,
     Path(_project): Path<String>,
     Query(query): Query<ProjectBuildsQuery>,
@@ -582,16 +552,12 @@ pub async fn list_project(
             }],
         )
     })?;
-    let repo = &state.builds;
-    let rows = repo
-        .list_project_page(access.project.id, pipeline, status, limit, offset)
-        .await?;
-    let total = repo
-        .count_project(access.project.id, pipeline, status)
+    let result = state
+        .builds(access.project.id, pipeline, status, limit, offset, true)
         .await?;
     Ok(Json(BuildListResponse {
-        items: rows.iter().map(build_summary).collect(),
-        total,
+        items: result.rows.iter().map(build_summary).collect(),
+        total: result.total,
         page,
         limit,
     }))
@@ -614,13 +580,16 @@ pub async fn list_project(
         (status = 404, description = "项目不存在/不可见，或构建号不存在", body = ErrorBody),
     )
 )]
-pub async fn detail(
-    State(state): State<AppState>,
+pub(crate) async fn detail(
+    State(state): State<Application>,
     RequireViewer(access): RequireViewer,
     Path((_project, pipeline, number)): Path<(String, String, i64)>,
 ) -> Result<Json<BuildDetailResponse>, ApiError> {
-    let build = load_build(&state, &access.project.id, &pipeline, number).await?;
-    let jobs = state.jobs.list_by_build(build.id).await?;
+    let result = state
+        .build_detail(access.project.id, &pipeline, number)
+        .await?;
+    let build = result.build;
+    let jobs = result.jobs;
     let now = now_ms();
     let elapsed_ms = elapsed(&build, now);
     let stages = stage_views(&build, &jobs);

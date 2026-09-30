@@ -42,11 +42,9 @@ pub(super) fn router() -> Router<Runtime> {
         .route("/agents", get(list_agents).post(create_agent))
         .route("/agents/{name}", get(get_agent).patch(patch_agent))
         .route("/agent/register", post(register_agent))
-        .merge(builds::router())
         .merge(upgrades::router())
 }
 
-mod builds;
 mod upgrades;
 
 pub(super) async fn context(

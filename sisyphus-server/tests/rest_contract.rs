@@ -33,6 +33,8 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 mod common;
+#[path = "rest_contract/execution.rs"]
+mod execution;
 
 const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 52_000);
 
@@ -111,6 +113,43 @@ struct ContractApp {
 }
 
 impl ContractApp {
+    /// Arrange historical scheduler data that has no HTTP write API. Assertions
+    /// still observe only the composed Router, never private storage state.
+    async fn seed_execution_history(&self, sql: &'static str) {
+        match self.backend {
+            Backend::Sqlite => {
+                sqlx::query(sql)
+                    .execute(&self._sqlite.as_ref().expect("SQLite fixture").pool)
+                    .await
+                    .expect("seed execution history");
+            }
+            Backend::Postgres => {
+                use sqlx::postgres::{PgConnectOptions, PgSslMode};
+                let connection = postgres_connection().expect("PostgreSQL fixture configuration");
+                let options = PgConnectOptions::new()
+                    .host(&connection.host)
+                    .port(connection.port)
+                    .database(&connection.database)
+                    .username(&connection.username)
+                    .password(&connection.password)
+                    .ssl_mode(
+                        connection
+                            .tls
+                            .parse::<PgSslMode>()
+                            .expect("fixture TLS mode"),
+                    );
+                let pool = sqlx::PgPool::connect_with(options)
+                    .await
+                    .expect("fixture pool");
+                sqlx::query(sql)
+                    .execute(&pool)
+                    .await
+                    .expect("seed execution history");
+                pool.close().await;
+            }
+        }
+    }
+
     async fn unselected() -> Self {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
         fs::create_dir_all(&root).expect("test root");
@@ -490,6 +529,13 @@ async fn setup_and_login(app: &ContractApp) -> (String, String) {
             Some(&setup_cookie),
         )
     );
+    if first.status() != StatusCode::CREATED && second.status() != StatusCode::CREATED {
+        panic!(
+            "setup did not complete: first={}, second={}",
+            json(first).await,
+            json(second).await
+        );
+    }
     let (created, rejected) = if first.status() == StatusCode::CREATED {
         (first, second)
     } else {
@@ -828,6 +874,8 @@ async fn run_contract_suite(app: ContractApp) {
     .await;
     assert_eq!(project.status(), StatusCode::CREATED);
     assert_eq!(json(project).await["name"], "contract-project");
+
+    execution::run(&app, &cookie, &viewer_cookie, &winner).await;
 
     let hidden = request(
         &app,

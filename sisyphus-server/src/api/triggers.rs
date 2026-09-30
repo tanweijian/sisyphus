@@ -25,11 +25,10 @@ use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::AppState;
 use super::error::{ApiError, ErrorBody, ValidationIssue, parse_body};
 use super::policy::RequireAdmin;
-use crate::trigger::{CronSpec, PollSpec, SpecError};
-use sisyphus_store::triggers::{TriggerInput, TriggerKind, TriggerRow};
+use crate::application::execution::{Application, TriggerSpecInput};
+use sisyphus_store::triggers::{TriggerKind, TriggerRow};
 
 // ---------------------------------------------------------------------------
 // DTO
@@ -149,16 +148,12 @@ pub struct TriggerResponse {
         (status = 404, description = "项目不存在/不可见", body = ErrorBody),
     )
 )]
-pub async fn list(
-    State(state): State<AppState>,
+pub(crate) async fn list(
+    State(state): State<Application>,
     RequireAdmin(access): RequireAdmin,
     Path((_project, pipeline)): Path<(String, String)>,
 ) -> Result<Json<Vec<TriggerResponse>>, ApiError> {
-    let rows = state
-        .persistence
-        .triggers()
-        .list_by_pipeline(access.project.id, &pipeline)
-        .await?;
+    let rows = state.triggers(access.project.id, &pipeline).await?;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         out.push(to_response(row));
@@ -185,47 +180,22 @@ pub async fn list(
         (status = 422, description = "输入校验失败（spec 缺失/非法、kind 未知）", body = ErrorBody),
     )
 )]
-pub async fn create(
-    State(state): State<AppState>,
+pub(crate) async fn create(
+    State(state): State<Application>,
     RequireAdmin(access): RequireAdmin,
     Path((_project, pipeline)): Path<(String, String)>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<TriggerResponse>), ApiError> {
     let req: CreateTriggerRequest = parse_body(&body)?;
-    if req.kind == TriggerKindDto::Poll
-        && access.project.scm_type == sisyphus_store::projects::repository::ScmType::None
-    {
-        return Err(ApiError::validation(
-            "触发器输入校验失败",
-            vec![ValidationIssue {
-                path: "kind".into(),
-                message: "无 SCM 项目不支持 poll 触发器".into(),
-            }],
-        ));
-    }
-    // pipeline 须存在（触发器绑定 pipeline；不存在即 404，不建孤儿触发器）。
-    if state
-        .pipelines
-        .get(&access.project.name, &pipeline)
-        .await?
-        .is_none()
-    {
-        return Err(ApiError::resource_not_found(format!(
-            "pipeline {pipeline} 不存在"
-        )));
-    }
-    let (kind, spec) = build_spec_for_create(&state, &req)?;
+    let spec = match req.kind {
+        TriggerKindDto::Cron => TriggerSpecInput::Cron(req.cron.map(|cron| cron.expr)),
+        TriggerKindDto::Poll => {
+            TriggerSpecInput::Poll(req.poll.and_then(|poll| poll.interval_minutes))
+        }
+    };
     let enabled = req.enabled.unwrap_or(true);
     let row = state
-        .persistence
-        .triggers()
-        .create(TriggerInput {
-            project_id: access.project.id,
-            pipeline_name: pipeline,
-            kind,
-            spec,
-            enabled,
-        })
+        .create_trigger(&access.project, pipeline, spec, enabled)
         .await?;
     Ok((StatusCode::CREATED, Json(to_response(row))))
 }
@@ -247,8 +217,8 @@ pub async fn create(
         (status = 404, description = "项目不存在/不可见，或触发器不存在", body = ErrorBody),
     )
 )]
-pub async fn get_one(
-    State(state): State<AppState>,
+pub(crate) async fn get_one(
+    State(state): State<Application>,
     RequireAdmin(access): RequireAdmin,
     Path((_project, pipeline, kind_str)): Path<(String, String, String)>,
 ) -> Result<Json<TriggerResponse>, ApiError> {
@@ -280,8 +250,8 @@ pub async fn get_one(
         (status = 422, description = "输入校验失败（spec 非法、spec 与 kind 不匹配）", body = ErrorBody),
     )
 )]
-pub async fn patch(
-    State(state): State<AppState>,
+pub(crate) async fn patch(
+    State(state): State<Application>,
     RequireAdmin(access): RequireAdmin,
     Path((_project, pipeline, kind_str)): Path<(String, String, String)>,
     body: Bytes,
@@ -293,39 +263,11 @@ pub async fn patch(
         )));
     };
     let row = load_one(&state, &access.project.id, &pipeline, kind).await?;
-    if kind == TriggerKindDto::Poll
-        && access.project.scm_type == sisyphus_store::projects::repository::ScmType::None
-    {
-        return Err(ApiError::validation(
-            "触发器输入校验失败",
-            vec![ValidationIssue {
-                path: "kind".into(),
-                message: "无 SCM 项目不支持 poll 触发器".into(),
-            }],
-        ));
-    }
     // spec 必须匹配路径 kind（不匹配 → 422，防误改）。
     let new_spec = build_spec_for_patch(&state, kind, &req)?;
-    // 启停：落地后判定 false→true 过渡（poll 重置基线，ADR-0016）。
-    let old_enabled = row.enabled;
-    let new_enabled = req.enabled.unwrap_or(old_enabled);
-    // update 返回是否命中行；行刚由 load_one 确认存在，此处只看错误。
-    state
-        .persistence
-        .triggers()
-        .update(row.id, new_spec.as_deref(), req.enabled)
-        .await?;
-    if !old_enabled && new_enabled && kind == TriggerKindDto::Poll {
-        // poll 启用：清基线 → 下次探测记当前 head 作基线、不触发（禁用期间
-        // 落地的提交随基线一并吸收）。
-        state.triggers.reset_baseline(row.id).await?;
-    }
     let fresh = state
-        .persistence
-        .triggers()
-        .get(row.id)
-        .await?
-        .expect("刚更新的触发器必存在");
+        .update_trigger(&access.project, row, new_spec.as_deref(), req.enabled)
+        .await?;
     Ok(Json(to_response(fresh)))
 }
 
@@ -335,61 +277,20 @@ pub async fn patch(
 
 /// 按 (project, pipeline, kind) 取触发器；不存在 404。
 async fn load_one(
-    state: &AppState,
+    state: &Application,
     project_id: &i64,
     pipeline: &str,
     kind: TriggerKindDto,
 ) -> Result<TriggerRow, ApiError> {
-    state
-        .persistence
-        .triggers()
-        .get_by_key(*project_id, pipeline, kind.to_store())
-        .await?
-        .ok_or_else(|| {
-            ApiError::resource_not_found(format!(
-                "触发器 {}/{} 不存在",
-                pipeline,
-                kind_as_str(kind)
-            ))
-        })
-}
-
-/// 构造建触发器的 (kind, spec)：按 req.kind 取对应 spec、校验、序列化。
-/// spec 缺失或非法 → 422；不匹配 kind 的 spec 字段忽略（建时不报错）。
-fn build_spec_for_create(
-    state: &AppState,
-    req: &CreateTriggerRequest,
-) -> Result<(TriggerKind, String), ApiError> {
-    match req.kind {
-        TriggerKindDto::Cron => {
-            let Some(cron) = &req.cron else {
-                return Err(missing_spec("cron", "cron"));
-            };
-            let spec = CronSpec {
-                expr: cron.expr.clone(),
-            };
-            validate_cron_spec(&spec)?;
-            Ok((TriggerKind::Cron, spec.to_json()))
-        }
-        TriggerKindDto::Poll => {
-            let interval = req
-                .poll
-                .as_ref()
-                .and_then(|p| p.interval_minutes)
-                .unwrap_or(state.poll_interval_minutes);
-            let spec = PollSpec {
-                interval_minutes: interval,
-            };
-            validate_poll_spec(&spec)?;
-            Ok((TriggerKind::Poll, spec.to_json()))
-        }
-    }
+    Ok(state
+        .trigger_config(*project_id, pipeline, kind.to_store())
+        .await?)
 }
 
 /// 构造改触发器的新 spec（None 表示不改）：spec 必须匹配路径 kind，不匹配
 /// 的 spec 字段出现即 422（防误改）。
 fn build_spec_for_patch(
-    state: &AppState,
+    state: &Application,
     kind: TriggerKindDto,
     req: &PatchTriggerRequest,
 ) -> Result<Option<String>, ApiError> {
@@ -401,11 +302,7 @@ fn build_spec_for_patch(
             let Some(cron) = &req.cron else {
                 return Ok(None);
             };
-            let spec = CronSpec {
-                expr: cron.expr.clone(),
-            };
-            validate_cron_spec(&spec)?;
-            Ok(Some(spec.to_json()))
+            Ok(Some(state.cron_spec(cron.expr.clone())?))
         }
         TriggerKindDto::Poll => {
             if req.cron.is_some() {
@@ -414,50 +311,9 @@ fn build_spec_for_patch(
             let Some(poll) = &req.poll else {
                 return Ok(None);
             };
-            let interval = poll.interval_minutes.unwrap_or(state.poll_interval_minutes);
-            let spec = PollSpec {
-                interval_minutes: interval,
-            };
-            validate_poll_spec(&spec)?;
-            Ok(Some(spec.to_json()))
+            Ok(Some(state.poll_spec(poll.interval_minutes)?))
         }
     }
-}
-
-/// cron spec 校验：5 字段 + cron crate 可解析（复用 trigger 模块单点）。
-fn validate_cron_spec(spec: &CronSpec) -> Result<(), ApiError> {
-    spec.validate().map_err(spec_error_to_api)
-}
-
-/// poll spec 校验：节奏 >= 1 分钟（复用 trigger 模块单点）。
-fn validate_poll_spec(spec: &PollSpec) -> Result<(), ApiError> {
-    spec.validate().map_err(spec_error_to_api)
-}
-
-/// SpecError → 422 校验形态。
-fn spec_error_to_api(e: SpecError) -> ApiError {
-    let (path, message) = match &e {
-        SpecError::Json(m) => ("spec", m.clone()),
-        SpecError::Cron(m) => ("spec.expr", m.clone()),
-        SpecError::Interval(m) => ("spec.interval_minutes", m.clone()),
-    };
-    ApiError::validation(
-        "触发器 spec 非法",
-        vec![ValidationIssue {
-            path: path.into(),
-            message,
-        }],
-    )
-}
-
-fn missing_spec(kind: &str, field: &str) -> ApiError {
-    ApiError::validation(
-        "触发器 spec 缺失",
-        vec![ValidationIssue {
-            path: field.into(),
-            message: format!("{kind} 触发器需提供 {field} spec"),
-        }],
-    )
 }
 
 fn spec_kind_mismatch(given: &str, expected: &str) -> ApiError {
@@ -468,13 +324,6 @@ fn spec_kind_mismatch(given: &str, expected: &str) -> ApiError {
             message: format!("{expected} 触发器不接受 {given} spec"),
         }],
     )
-}
-
-fn kind_as_str(kind: TriggerKindDto) -> &'static str {
-    match kind {
-        TriggerKindDto::Cron => "cron",
-        TriggerKindDto::Poll => "poll",
-    }
 }
 
 /// 触发器行 → 响应（spec 落库原文解析为 JSON；坏 JSON 退化为 null 不 500）。
@@ -492,180 +341,5 @@ fn to_response(row: TriggerRow) -> TriggerResponse {
         last_probe_error: row.last_probe_error,
         created_at: row.created_at,
         updated_at: row.updated_at,
-    }
-}
-
-// 内联单测：spec 构造/校验映射（纯逻辑，不发请求）。
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::security::MasterKey;
-
-    async fn state_with_poll_default(default: i64) -> AppState {
-        let dir = tempfile::tempdir().expect("临时目录");
-        crate::config::Config::load(
-            dir.path().to_path_buf(),
-            crate::config::Overrides::default(),
-            crate::config::Overrides::default(),
-        )
-        .expect("目录布局");
-        let stores = crate::sqlite_fixture::migrated_bundle(dir.path())
-            .await
-            .expect("bootstrap");
-        let state = AppState::from_persistence(
-            stores,
-            dir.path().to_path_buf(),
-            false,
-            MasterKey::generate(),
-            default,
-            crate::config::DEFAULT_RETENTION_DAYS,
-            crate::config::DEFAULT_METRICS_AUTH,
-        )
-        .await
-        .expect("装配 AppState");
-        // AppState 不持有 dir；存进静态槽防过早清理（目录活到进程退出）。
-        LEAK.lock().unwrap().push(dir);
-        state
-    }
-
-    static LEAK: std::sync::Mutex<Vec<tempfile::TempDir>> = std::sync::Mutex::new(Vec::new());
-
-    use axum::body::Bytes;
-
-    fn cron_req(expr: &str) -> CreateTriggerRequest {
-        CreateTriggerRequest {
-            kind: TriggerKindDto::Cron,
-            enabled: Some(true),
-            cron: Some(CronSpecDto { expr: expr.into() }),
-            poll: None,
-        }
-    }
-
-    fn poll_req(interval: Option<i64>) -> CreateTriggerRequest {
-        CreateTriggerRequest {
-            kind: TriggerKindDto::Poll,
-            enabled: Some(true),
-            cron: None,
-            poll: Some(PollSpecInputDto {
-                interval_minutes: interval,
-            }),
-        }
-    }
-
-    #[tokio::test]
-    async fn build_spec_for_create_cron_validates() {
-        let state = state_with_poll_default(5).await;
-        let (kind, spec) =
-            build_spec_for_create(&state, &cron_req("0 2 * * *")).expect("合法 cron");
-        assert_eq!(kind, TriggerKind::Cron);
-        assert!(spec.contains("0 2 * * *"));
-        // 坏 cron → 422。
-        let err = build_spec_for_create(&state, &cron_req("0 2 * *")).unwrap_err();
-        assert_eq!(err.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
-    }
-
-    #[tokio::test]
-    async fn build_spec_for_create_poll_defaults_interval_from_config() {
-        let state = state_with_poll_default(7).await;
-        // poll spec 不给 interval → 取 config 默认 7。
-        let req = CreateTriggerRequest {
-            kind: TriggerKindDto::Poll,
-            enabled: Some(true),
-            cron: None,
-            poll: Some(PollSpecInputDto {
-                interval_minutes: None,
-            }),
-        };
-        let (kind, spec) = build_spec_for_create(&state, &req).expect("合法 poll");
-        assert_eq!(kind, TriggerKind::Poll);
-        assert!(spec.contains("7"), "缺省取 config 默认：{spec}");
-        // 显式 interval 覆盖默认。
-        let (.., spec) = build_spec_for_create(&state, &poll_req(Some(3))).expect("显式");
-        assert!(spec.contains("3"));
-        // interval < 1 → 422。
-        let err = build_spec_for_create(&state, &poll_req(Some(0))).unwrap_err();
-        assert_eq!(err.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
-    }
-
-    #[tokio::test]
-    async fn build_spec_for_create_missing_spec_is_422() {
-        let state = state_with_poll_default(5).await;
-        // cron 不给 cron spec → 422。
-        let req = CreateTriggerRequest {
-            kind: TriggerKindDto::Cron,
-            enabled: Some(true),
-            cron: None,
-            poll: None,
-        };
-        let err = build_spec_for_create(&state, &req).unwrap_err();
-        assert_eq!(err.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
-        // poll 不给 poll spec → 仍可（interval 取默认）；给空 poll 也行。
-        let req = CreateTriggerRequest {
-            kind: TriggerKindDto::Poll,
-            enabled: Some(true),
-            cron: None,
-            poll: None,
-        };
-        // poll spec 缺失：interval 取 config 默认（建 poll 不强制给 spec）。
-        let (kind, ..) = build_spec_for_create(&state, &req).expect("poll spec 可缺省");
-        assert_eq!(kind, TriggerKind::Poll);
-    }
-
-    #[tokio::test]
-    async fn build_spec_for_patch_rejects_mismatched_spec() {
-        let state = state_with_poll_default(5).await;
-        // 路径 kind=cron，body 给 poll spec → 422。
-        let req = PatchTriggerRequest {
-            enabled: None,
-            cron: None,
-            poll: Some(PollSpecInputDto {
-                interval_minutes: Some(5),
-            }),
-        };
-        let err = build_spec_for_patch(&state, TriggerKindDto::Cron, &req).unwrap_err();
-        assert_eq!(err.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
-        // 路径 kind=poll，body 给 cron spec → 422。
-        let req = PatchTriggerRequest {
-            enabled: None,
-            cron: Some(CronSpecDto {
-                expr: "0 2 * * *".into(),
-            }),
-            poll: None,
-        };
-        let err = build_spec_for_patch(&state, TriggerKindDto::Poll, &req).unwrap_err();
-        assert_eq!(err.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
-        // 匹配的 spec 合法 → Some。
-        let req = PatchTriggerRequest {
-            enabled: None,
-            cron: Some(CronSpecDto {
-                expr: "0 6 * * *".into(),
-            }),
-            poll: None,
-        };
-        let spec = build_spec_for_patch(&state, TriggerKindDto::Cron, &req)
-            .expect("合法")
-            .expect("应 Some");
-        assert!(spec.contains("0 6 * * *"));
-        // 不改 spec → None。
-        let req = PatchTriggerRequest::default();
-        assert!(
-            build_spec_for_patch(&state, TriggerKindDto::Cron, &req)
-                .expect("空 patch")
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn trigger_kind_dto_parses_known_segments() {
-        assert_eq!(TriggerKindDto::parse("cron"), Some(TriggerKindDto::Cron));
-        assert_eq!(TriggerKindDto::parse("poll"), Some(TriggerKindDto::Poll));
-        assert_eq!(TriggerKindDto::parse("manual"), None);
-        assert_eq!(TriggerKindDto::parse("bogus"), None);
-    }
-
-    // 消除未使用告警（Bytes 在端点用，单测不直接用）。
-    #[allow(dead_code)]
-    fn _silence() -> Bytes {
-        Bytes::new()
     }
 }

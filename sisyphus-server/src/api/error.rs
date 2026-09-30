@@ -183,6 +183,58 @@ impl From<StoreError> for ApiError {
     }
 }
 
+impl From<crate::application::execution::Error> for ApiError {
+    fn from(error: crate::application::execution::Error) -> Self {
+        use crate::application::execution::Error;
+        match error {
+            Error::Definition(errors) => Self::validation(
+                "Pipeline 定义校验失败",
+                errors
+                    .into_iter()
+                    .map(|e| ValidationIssue {
+                        path: e.path,
+                        message: e.message,
+                    })
+                    .collect(),
+            ),
+            Error::NotFound(message) => Self::resource_not_found(message),
+            Error::Conflict(message) => Self::conflict(message),
+            Error::Precondition(message) => Self::precondition_failed(message),
+            Error::Unavailable => Self::unauthorized(),
+            Error::Storage => Self::internal("execution application", &"持久化失败"),
+            Error::MissingCronSpec => Self::validation(
+                "触发器 spec 缺失",
+                vec![ValidationIssue {
+                    path: "cron".into(),
+                    message: "cron 触发器需提供 cron spec".into(),
+                }],
+            ),
+            Error::NoScmPoll => Self::validation(
+                "触发器输入校验失败",
+                vec![ValidationIssue {
+                    path: "kind".into(),
+                    message: "无 SCM 项目不支持 poll 触发器".into(),
+                }],
+            ),
+            Error::TriggerSpec(error) => {
+                use crate::trigger::SpecError;
+                let (path, message) = match error {
+                    SpecError::Json(message) => ("spec", message),
+                    SpecError::Cron(message) => ("spec.expr", message),
+                    SpecError::Interval(message) => ("spec.interval_minutes", message),
+                };
+                Self::validation(
+                    "触发器 spec 非法",
+                    vec![ValidationIssue {
+                        path: path.into(),
+                        message,
+                    }],
+                )
+            }
+        }
+    }
+}
+
 impl From<sisyphus_store::artifacts::publication::PublicationError> for ApiError {
     fn from(error: sisyphus_store::artifacts::publication::PublicationError) -> Self {
         use sisyphus_store::artifacts::publication::PublicationError;

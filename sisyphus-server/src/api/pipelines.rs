@@ -16,13 +16,12 @@ use serde::Serialize;
 use utoipa::IntoParams;
 use utoipa::ToSchema;
 
-use super::AppState;
 use super::auth::AuthContext;
 use super::builds::{BuildStatusDto, TriggerSourceDto};
 use super::error::{ApiError, ErrorBody, parse_body};
 use super::policy::{RequireAdmin, RequireViewer};
+use crate::application::execution::Application;
 use sisyphus_model::pipeline::Pipeline;
-use sisyphus_store::execution::{BuildRow, BuildStatus};
 use sisyphus_store::projects::pipelines::PipelineListItem;
 
 /// PUT 请求体：Pipeline 定义（sisyphus-model JSON 形态）。
@@ -147,59 +146,6 @@ fn parse_stats_window(raw: Option<&str>) -> i64 {
     (value.floor() as i64).clamp(1, STATS_WINDOW_MAX)
 }
 
-fn pipeline_stats_from_rows(
-    rows: &[BuildRow],
-    total_builds: i64,
-    requested_window: i64,
-) -> PipelineStatsResponse {
-    let window = requested_window
-        .clamp(1, STATS_WINDOW_MAX)
-        .min(total_builds.max(0));
-    let in_window = rows.iter().take(window as usize);
-    let mut terminal_count = 0_i64;
-    let mut succeeded_count = 0_i64;
-    let mut durations = Vec::new();
-
-    for row in in_window {
-        if !row.status.is_terminal() {
-            continue;
-        }
-        terminal_count += 1;
-        if row.status == BuildStatus::Succeeded {
-            succeeded_count += 1;
-        }
-        if let (Some(started), Some(finished)) = (row.started_at, row.finished_at) {
-            durations.push(finished - started);
-        }
-    }
-
-    let success_rate = (terminal_count > 0)
-        .then(|| ((succeeded_count as f64 / terminal_count as f64) * 1000.0).round() / 10.0);
-    let avg_duration_ms = if durations.is_empty() {
-        None
-    } else {
-        let sum: i128 = durations.iter().map(|duration| *duration as i128).sum();
-        Some((sum as f64 / durations.len() as f64).round() as i64)
-    };
-    let latest_build = rows.first().map(|row| LatestBuildResponse {
-        number: row.number,
-        status: row.status.into(),
-        trigger: row.trigger.into(),
-        started_at: row.started_at,
-        finished_at: row.finished_at,
-    });
-
-    PipelineStatsResponse {
-        window,
-        total_builds,
-        terminal_count,
-        succeeded_count,
-        success_rate,
-        avg_duration_ms,
-        latest_build,
-    }
-}
-
 /// 列出当前调用者可见的全部流水线（全局管理员为全部活动项目，普通用户
 /// 为具备项目角色的项目；无可见项目返回空清单）。
 #[utoipa::path(
@@ -211,13 +157,12 @@ fn pipeline_stats_from_rows(
         (status = 401, description = "未认证", body = ErrorBody),
     )
 )]
-pub async fn list(
-    State(state): State<AppState>,
+pub(crate) async fn list(
+    State(state): State<Application>,
     axum::Extension(auth): axum::Extension<AuthContext>,
 ) -> Result<Json<PipelineListResponse>, ApiError> {
     let items = state
-        .pipelines
-        .list_visible(auth.is_admin, auth.user_id)
+        .pipelines(auth.is_admin, auth.user_id)
         .await?
         .into_iter()
         .map(Into::into)
@@ -246,47 +191,34 @@ pub async fn list(
         (status = 404, description = "项目或 pipeline 不存在（或项目不可见）", body = ErrorBody),
     )
 )]
-pub async fn stats(
-    State(state): State<AppState>,
+pub(crate) async fn stats(
+    State(state): State<Application>,
     RequireViewer(access): RequireViewer,
     Path((_name, pipeline)): Path<(String, String)>,
     Query(query): Query<PipelineStatsQuery>,
 ) -> Result<Json<PipelineStatsResponse>, ApiError> {
-    // RequireViewer 只裁决项目可见性；pipeline 不存在必须单独裁决，避免
-    // 与构建列表的空列表形态混淆。
-    if state
-        .pipelines
-        .get(&access.project.name, &pipeline)
-        .await?
-        .is_none()
-    {
-        return Err(ApiError::resource_not_found(format!(
-            "pipeline {}/{} 不存在",
-            access.project.name, pipeline
-        )));
-    }
-
-    let requested_window = parse_stats_window(query.window.as_deref());
-    let builds = &state.builds;
-    let total_builds = builds
-        .count_by_project(access.project.id, &pipeline, None)
-        .await?;
-    // total=0 时仍传 1，聚合函数会将实际窗口收敛为 0；避免 SQL LIMIT 0
-    // 导致边界值与响应不一致。
-    let rows = builds
-        .list_page(
-            access.project.id,
+    let stats = state
+        .stats(
+            &access.project,
             &pipeline,
-            None,
-            requested_window.clamp(1, STATS_WINDOW_MAX),
-            0,
+            parse_stats_window(query.window.as_deref()),
         )
         .await?;
-    Ok(Json(pipeline_stats_from_rows(
-        &rows,
-        total_builds,
-        requested_window,
-    )))
+    Ok(Json(PipelineStatsResponse {
+        window: stats.window,
+        total_builds: stats.total_builds,
+        terminal_count: stats.terminal_count,
+        succeeded_count: stats.succeeded_count,
+        success_rate: stats.success_rate,
+        avg_duration_ms: stats.avg_duration_ms,
+        latest_build: stats.latest_build.map(|row| LatestBuildResponse {
+            number: row.number,
+            status: row.status.into(),
+            trigger: row.trigger.into(),
+            started_at: row.started_at,
+            finished_at: row.finished_at,
+        }),
+    }))
 }
 
 /// 读 pipeline 定义（viewer 档：无角色与项目不存在同形 404，票 B2b-T5）。
@@ -304,18 +236,12 @@ pub async fn stats(
         (status = 404, description = "项目或 pipeline 不存在（或项目不可见）", body = ErrorBody),
     )
 )]
-pub async fn get_definition(
-    State(state): State<AppState>,
+pub(crate) async fn get_definition(
+    State(state): State<Application>,
     RequireViewer(_access): RequireViewer,
     Path((name, pipeline)): Path<(String, String)>,
 ) -> Result<Json<PipelineDefinitionResponse>, ApiError> {
-    let stored = state
-        .pipelines
-        .get(&name, &pipeline)
-        .await?
-        .ok_or_else(|| {
-            ApiError::resource_not_found(format!("pipeline {name}/{pipeline} 不存在"))
-        })?;
+    let stored = state.definition(&name, &pipeline).await?;
     let definition: serde_json::Value = serde_json::from_str(&stored.definition)
         .map_err(|e| ApiError::internal("definition decode", &e))?;
     Ok(Json(PipelineDefinitionResponse {
@@ -347,8 +273,8 @@ pub async fn get_definition(
         (status = 412, description = "条件首建失败：同项目同名流水线已存在", body = ErrorBody),
     )
 )]
-pub async fn put_definition(
-    State(state): State<AppState>,
+pub(crate) async fn put_definition(
+    State(state): State<Application>,
     axum::Extension(auth): axum::Extension<super::auth::AuthContext>,
     RequireAdmin(access): RequireAdmin,
     Path((_project_name, pipeline)): Path<(String, String)>,
@@ -360,21 +286,19 @@ pub async fn put_definition(
     // 操作人实名：认证中间件注入的登录用户名（票 B2b-T1）。
     // `If-None-Match: *` 是新建态唯一允许的条件首建语义。普通 PUT 不带该头，
     // 继续沿用历史 upsert 行为，保证已有编辑器/脚本兼容。
-    let revision = if headers
+    let create_only = headers
         .get(axum::http::header::IF_NONE_MATCH)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.trim() == "*")
-    {
-        state
-            .pipelines
-            .create_if_absent(&access.project.name, &pipeline, &definition, &auth.username)
-            .await?
-    } else {
-        state
-            .pipelines
-            .save(&access.project.name, &pipeline, &definition, &auth.username)
-            .await?
-    };
+        .is_some_and(|value| value.trim() == "*");
+    let revision = state
+        .save_definition(
+            &access.project.name,
+            &pipeline,
+            &definition,
+            &auth.username,
+            create_only,
+        )
+        .await?;
     Ok(Json(SaveDefinitionResponse {
         revision: revision.number,
         operator: revision.operator,
@@ -385,31 +309,6 @@ pub async fn put_definition(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn row(
-        number: i64,
-        status: BuildStatus,
-        started_at: Option<i64>,
-        finished_at: Option<i64>,
-    ) -> BuildRow {
-        BuildRow {
-            id: number,
-            project_id: 1,
-            pipeline_name: "main".into(),
-            number,
-            status,
-            trigger: sisyphus_store::execution::TriggerSource::Manual,
-            trigger_detail: r#"{"by":"tester"}"#.into(),
-            attempt: 1,
-            snapshot: "{}".into(),
-            data_backend: None,
-            started_at,
-            finished_at,
-            cancelled_at: None,
-            updated_at: finished_at.or(started_at).unwrap_or(0),
-        }
-    }
-
     #[test]
     fn stats_window_defaults_and_clamps_like_frontend_contract() {
         assert_eq!(parse_stats_window(None), 20);
@@ -418,44 +317,5 @@ mod tests {
         assert_eq!(parse_stats_window(Some("1.9")), 1);
         assert_eq!(parse_stats_window(Some("0")), 1);
         assert_eq!(parse_stats_window(Some("999")), 100);
-    }
-
-    #[test]
-    fn stats_use_terminal_only_and_keep_latest_any_state() {
-        let rows = vec![
-            row(3, BuildStatus::Running, Some(300), None),
-            row(2, BuildStatus::Succeeded, Some(100), Some(300)),
-            row(1, BuildStatus::Failed, Some(0), Some(100)),
-        ];
-        let stats = pipeline_stats_from_rows(&rows, 3, 2);
-        assert_eq!(stats.window, 2);
-        assert_eq!(stats.total_builds, 3);
-        assert_eq!(stats.terminal_count, 1);
-        assert_eq!(stats.succeeded_count, 1);
-        assert_eq!(stats.success_rate, Some(100.0));
-        assert_eq!(stats.avg_duration_ms, Some(200));
-        assert_eq!(
-            stats.latest_build.as_ref().map(|build| build.number),
-            Some(3)
-        );
-        assert_eq!(
-            stats.latest_build.as_ref().map(|build| build.status),
-            Some(BuildStatusDto::Running)
-        );
-    }
-
-    #[test]
-    fn stats_return_nulls_when_no_builds_or_no_measurable_duration() {
-        let stats = pipeline_stats_from_rows(&[], 0, 20);
-        assert_eq!(stats.window, 0);
-        assert_eq!(stats.success_rate, None);
-        assert_eq!(stats.avg_duration_ms, None);
-        assert_eq!(stats.latest_build, None);
-
-        let rows = vec![row(1, BuildStatus::Cancelled, None, Some(100))];
-        let stats = pipeline_stats_from_rows(&rows, 1, 20);
-        assert_eq!(stats.terminal_count, 1);
-        assert_eq!(stats.success_rate, Some(0.0));
-        assert_eq!(stats.avg_duration_ms, None);
     }
 }

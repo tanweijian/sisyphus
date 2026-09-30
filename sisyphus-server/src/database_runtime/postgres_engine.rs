@@ -26,7 +26,7 @@ use crate::security::MasterKey;
 use crate::security::load_master_key;
 
 #[derive(Clone)]
-pub(super) struct PgEngine {
+pub(crate) struct PgEngine {
     store: PostgresStore,
     master_key_path: std::path::PathBuf,
     build_data_backend: BuildDataBackend,
@@ -43,7 +43,7 @@ struct DriveContext<'a> {
 }
 
 impl PgEngine {
-    pub(super) fn new(
+    pub(crate) fn new(
         store: PostgresStore,
         master_key_path: std::path::PathBuf,
         build_data_backend: BuildDataBackend,
@@ -59,12 +59,26 @@ impl PgEngine {
         self.store.execution()
     }
 
+    async fn transition(&self, id: i64, status: BuildStatus, at: i64) -> Result<(), StoreError> {
+        let result = self.execution().transition_build(id, status, at).await?;
+        if let Some(duration) = result.terminal_duration_ms {
+            crate::metrics::record_build_terminal(status.as_str(), duration);
+        }
+        Ok(())
+    }
+    async fn fail_fast(&self, id: i64, stage: i32, at: i64) -> Result<(), StoreError> {
+        if let Some(duration) = self.execution().fail_fast_build(id, stage, at).await? {
+            crate::metrics::record_build_terminal("failed", duration);
+        }
+        Ok(())
+    }
+
     fn master_key(&self) -> Result<MasterKey, StoreError> {
         load_master_key(&self.master_key_path)
             .map_err(|error| StoreError::InvalidStoredValue(error.to_string()))
     }
 
-    pub(super) async fn start(
+    pub(crate) async fn start(
         &self,
         project_name: &str,
         pipeline_name: &str,
@@ -102,7 +116,7 @@ impl PgEngine {
             .await
     }
 
-    pub(super) async fn cancel(&self, id: i64) -> Result<Option<BuildRow>, StoreError> {
+    pub(crate) async fn cancel(&self, id: i64) -> Result<Option<BuildRow>, StoreError> {
         let execution = self.execution();
         let Some(build) = execution.build(id).await? else {
             return Ok(None);
@@ -111,9 +125,7 @@ impl PgEngine {
             return Ok(Some(build));
         }
         let at = now_ms();
-        execution
-            .transition_build(id, BuildStatus::Cancelled, at)
-            .await?;
+        self.transition(id, BuildStatus::Cancelled, at).await?;
         execution.cancel_queued_jobs(id, at).await?;
         execution.build(id).await
     }
@@ -125,8 +137,7 @@ impl PgEngine {
             {
                 return Ok(());
             }
-            execution
-                .fail_fast_build(job.build_id, job.stage_index, now_ms())
+            self.fail_fast(job.build_id, job.stage_index, now_ms())
                 .await?;
         } else {
             self.drive(job.build_id).await?;
@@ -134,7 +145,7 @@ impl PgEngine {
         Ok(())
     }
 
-    pub(super) async fn drive(&self, id: i64) -> Result<(), StoreError> {
+    pub(crate) async fn drive(&self, id: i64) -> Result<(), StoreError> {
         let execution = self.execution();
         let Some(mut build) = execution.build(id).await? else {
             return Ok(());
@@ -201,9 +212,7 @@ impl PgEngine {
                 if row.attempt <= row.retry_count {
                     execution.next_job_attempt(row.id).await?;
                 } else {
-                    execution
-                        .fail_fast_build(build.id, row.stage_index, now_ms())
-                        .await?;
+                    self.fail_fast(build.id, row.stage_index, now_ms()).await?;
                 }
                 return Ok(());
             }
@@ -238,10 +247,9 @@ impl PgEngine {
                     .map(|row| row.stage_index)
                     .min()
                 {
-                    execution.fail_fast_build(build.id, stage, now_ms()).await?;
+                    self.fail_fast(build.id, stage, now_ms()).await?;
                 } else {
-                    execution
-                        .transition_build(build.id, BuildStatus::Succeeded, now_ms())
+                    self.transition(build.id, BuildStatus::Succeeded, now_ms())
                         .await?;
                 }
                 return Ok(());
@@ -295,11 +303,15 @@ impl PgEngine {
                             None,
                         )
                         .await?;
-                    execution
-                        .fail_fast_build(build.id, index as i32, now_ms())
-                        .await?;
+                    self.fail_fast(build.id, index as i32, now_ms()).await?;
                     return Ok(());
                 };
+                if !self.job_condition_passes(&ctx, stage, job) {
+                    execution
+                        .transition_job(row.id, JobStatus::Skipped, None, None, now_ms(), None)
+                        .await?;
+                    continue;
+                }
                 let resolved = self.assemble(&ctx, index, stage, job).await?;
                 match resolved {
                     Ok(spec) => {
@@ -318,9 +330,7 @@ impl PgEngine {
                                 None,
                             )
                             .await?;
-                        execution
-                            .fail_fast_build(build.id, index as i32, now_ms())
-                            .await?;
+                        self.fail_fast(build.id, index as i32, now_ms()).await?;
                         return Ok(());
                     }
                 }
@@ -337,9 +347,7 @@ impl PgEngine {
         tracing::error!(build_id=build.id, %reason, "PostgreSQL build data is invalid");
         let execution = self.execution();
         let at = now_ms();
-        execution
-            .transition_build(build.id, BuildStatus::Failed, at)
-            .await?;
+        self.transition(build.id, BuildStatus::Failed, at).await?;
         execution.cancel_queued_jobs(build.id, at).await?;
         Ok(())
     }
@@ -372,6 +380,14 @@ impl PgEngine {
         .map_err(|error| error.to_string()))
     }
 
+    fn job_condition_passes(&self, ctx: &DriveContext<'_>, stage: &Stage, job: &Job) -> bool {
+        job.when.as_deref().is_none_or(|when| {
+            let scm = spec::scm_context(ctx.project, ctx.detail);
+            let env = spec::var_env(ctx.build, ctx.project, stage, Some(job), &scm, ctx.params);
+            spec::eval_when(when, &env, &job.name, &stage.name)
+        })
+    }
+
     async fn spawn(
         &self,
         ctx: &DriveContext<'_>,
@@ -380,7 +396,8 @@ impl PgEngine {
         job: &Job,
         stage_pass: bool,
     ) -> Result<(), StoreError> {
-        let resolved = if stage_pass {
+        let passes = stage_pass && self.job_condition_passes(ctx, stage, job);
+        let resolved = if passes {
             Some(self.assemble(ctx, index, stage, job).await?)
         } else {
             None
@@ -413,7 +430,7 @@ impl PgEngine {
         else {
             return Ok(());
         };
-        if !stage_pass {
+        if !passes {
             ctx.execution
                 .transition_job(row.id, JobStatus::Skipped, None, None, now_ms(), None)
                 .await?;
@@ -428,9 +445,7 @@ impl PgEngine {
                     None,
                 )
                 .await?;
-            ctx.execution
-                .fail_fast_build(ctx.build.id, index as i32, now_ms())
-                .await?;
+            self.fail_fast(ctx.build.id, index as i32, now_ms()).await?;
         }
         Ok(())
     }

@@ -523,7 +523,7 @@ pub(super) async fn scheduler_loop(runtime: Runtime, sessions: PgSessions) {
         let execution = store.execution();
         let agents = store.agents();
         let engine = PgEngine::new(
-            store,
+            store.clone(),
             runtime.config.master_key_path.clone(),
             runtime.config.build_data_backend,
         );
@@ -533,6 +533,11 @@ pub(super) async fn scheduler_loop(runtime: Runtime, sessions: PgSessions) {
         {
             tracing::warn!(%error, "PostgreSQL scheduler pass failed");
         }
+        match store.snapshot().await {
+            Ok(snapshot) => crate::metrics::report_snapshot(&snapshot),
+            Err(error) => tracing::warn!(%error, "PostgreSQL metrics snapshot failed"),
+        }
+        crate::metrics::touch_scheduler(now_ms());
     }
 }
 
@@ -578,7 +583,13 @@ pub(super) async fn scheduler_pass(
         let candidates = agents.match_agents(job.agent_id, &required).await?;
         if candidates.is_empty() {
             execution
-                .set_job_waiting(job.id, Some("无匹配 Agent 或空闲槽位"))
+                .set_job_waiting(
+                    job.id,
+                    Some(&crate::sched::waiting_reason(
+                        &agents.list_agents().await?,
+                        &required,
+                    )?),
+                )
                 .await?;
         }
         for agent_id in candidates {

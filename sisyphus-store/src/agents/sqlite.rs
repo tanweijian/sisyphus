@@ -25,27 +25,7 @@ impl AgentRepo {
     /// Agent status and capacity values consumed by overview and metrics snapshots.
     pub async fn snapshot_stats(&self) -> Result<crate::snapshot::AgentStats, StoreError> {
         let rows = self.list().await?;
-        let mut stats = crate::snapshot::AgentStats {
-            online: 0,
-            total: rows.len() as u64,
-            has_offline: false,
-            has_draining_incompatible: false,
-            slots_total: 0,
-        };
-        for row in rows {
-            if row.online {
-                stats.online += 1;
-                stats.slots_total += row.max_concurrency as u64;
-                if !row.disabled
-                    && (row.mid_upgrade() || row.version_incompatible(&self.server_version)?)
-                {
-                    stats.has_draining_incompatible = true;
-                }
-            } else if !row.disabled {
-                stats.has_offline = true;
-            }
-        }
-        Ok(stats)
+        crate::snapshot::AgentStats::from_rows(&rows, &self.server_version)
     }
 
     /// 以连接池构造（Server 版本取当前成对发行版本；

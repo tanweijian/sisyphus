@@ -41,7 +41,7 @@ mod execution_api;
 mod execution_grpc;
 mod management_api;
 mod object_api;
-mod postgres_engine;
+pub(crate) mod postgres_engine;
 mod postgres_trigger;
 
 const INSTALLATION_ID_FILE: &str = "installation.id";
@@ -315,14 +315,38 @@ fn router(runtime: Runtime, web_dir: PathBuf) -> Router {
             runtime.management_app.clone(),
             runtime.identity_app.clone(),
         ))
+        .merge(crate::api::execution_routes::<Runtime>(
+            crate::application::execution::Application::postgres(
+                runtime.persistence.clone(),
+                runtime.config.master_key_path.clone(),
+                runtime.config.build_data_backend,
+                runtime.config.poll_interval_minutes,
+            ),
+            runtime.identity_app.clone(),
+        ))
         .merge(
             Router::new()
                 .merge(management_api::router())
                 .merge(execution_api::router())
                 .merge(object_api::router())
+                .route(
+                    "/projects/{name}/pipelines/{pipeline}/builds/{number}",
+                    axum::routing::delete(object_api::maintenance::delete_build_data),
+                )
                 .fallback(|| async { ApiError::not_found() }),
         );
+    crate::metrics::install();
+    let metrics = Router::new().route("/metrics", get(crate::api::metrics::get));
+    let metrics = if runtime.config.metrics_auth {
+        metrics.route_layer(axum::middleware::from_fn_with_state(
+            runtime.identity_app.clone(),
+            crate::api::auth::require_auth,
+        ))
+    } else {
+        metrics
+    };
     Router::new()
+        .merge(metrics)
         .nest("/api/v1", v1)
         .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
         .fallback(move |uri: Uri| {

@@ -231,6 +231,39 @@ impl ExecutionStore {
         limit: i64,
         offset: i64,
     ) -> Result<Vec<BuildRow>, StoreError> {
+        self.list_build_page(
+            project_id,
+            pipeline,
+            status,
+            limit,
+            offset,
+            pipeline.is_none(),
+        )
+        .await
+    }
+
+    /// Project activity ordering is independent of an optional Pipeline filter.
+    pub async fn list_project_builds(
+        &self,
+        project_id: i64,
+        pipeline: Option<&str>,
+        status: Option<BuildStatus>,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<BuildRow>, StoreError> {
+        self.list_build_page(project_id, pipeline, status, limit, offset, true)
+            .await
+    }
+
+    async fn list_build_page(
+        &self,
+        project_id: i64,
+        pipeline: Option<&str>,
+        status: Option<BuildStatus>,
+        limit: i64,
+        offset: i64,
+        project_order: bool,
+    ) -> Result<Vec<BuildRow>, StoreError> {
         let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new(format!(
             "SELECT {COLUMNS} FROM builds WHERE project_id = "
         ));
@@ -242,10 +275,10 @@ impl ExecutionStore {
             query.push(" AND status = ").push_bind(status.as_str());
         }
         query
-            .push(if pipeline.is_some() {
-                " ORDER BY number DESC LIMIT "
-            } else {
+            .push(if project_order {
                 " ORDER BY updated_at DESC, id DESC LIMIT "
+            } else {
+                " ORDER BY number DESC LIMIT "
             })
             .push_bind(limit)
             .push(" OFFSET ")

@@ -35,3 +35,20 @@ Trigger 仍按后续垂直切片迁移，不因项目授权共用而提前并入
 
 该 seam 是 Server 内部模块，不单独创建 Cargo package；只有出现第二个真实 Rust
 消费者时才重新评估 package 边界。
+
+## Pipeline、Trigger、Build 与 Overview 切片（#196）
+
+`application/execution.rs` 统一定义读写、修订版本、构建查询与统计、手动触发、
+取消、两种重跑、触发器配置和概览快照。后端选择隐藏在应用能力中；SQLite
+复用已有 `Engine` 与事件总线，PostgreSQL 复用 `PgEngine`，不将编排状态机复制到
+HTTP 模块。从失败任务重跑在两个后端均在仓储迁移后调用引擎推进，并读回构建。
+
+`api::execution_routes` 是该切片唯一的路由声明，两个运行面复用同一 handler、
+认证、CSRF 和项目权限 extractor。HTTP 保留 JSON/OpenAPI DTO 与协议校验，应用
+能力负责 cron/poll spec 的领域校验、配置默认值和 poll 重启的基线重置。
+PostgreSQL 应用 adapter 读取初始化后可用的持久化能力，不为 Setup 打开 SQLite。
+
+概览聚合 SQL、Agent 状态派生和本地日历日边界属于 `sisyphus-store::snapshot`；
+应用层将同一份快照写入指标 recorder 并返回 HTTP DTO 所需的领域结果。
+`tests/rest_contract/execution.rs` 由已有双后端 Router harness 执行相同断言，覆盖
+并发首建、定义与快照、重跑、触发器配置、权限、审计语义和指标双消费。

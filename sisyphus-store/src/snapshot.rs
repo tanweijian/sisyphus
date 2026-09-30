@@ -21,6 +21,8 @@ use crate::database::StoreError;
 use crate::execution::builds::{BuildRepo, BuildRow};
 use crate::projects::repository::Project;
 
+mod postgres;
+
 /// 等待原因前缀（与调度器的 `waiting_reason` 文案对应；解析
 /// 前缀做归类，不依赖完整文案——缺标签详情可变）。
 const WAIT_NO_ONLINE: &str = "等待匹配 agent：无在线 agent";
@@ -80,6 +82,34 @@ impl Snapshot {
     /// 队列总深度（stat 卡）。
     pub fn queue_depth(&self) -> u64 {
         self.queue.values().sum()
+    }
+}
+
+impl AgentStats {
+    /// Derive the same current-value Agent statistics for either repository adapter.
+    pub(crate) fn from_rows(
+        rows: &[crate::agents::AgentRow],
+        version: &crate::agents::AgentVersion,
+    ) -> Result<Self, StoreError> {
+        let mut stats = Self {
+            online: 0,
+            total: rows.len() as u64,
+            has_offline: false,
+            has_draining_incompatible: false,
+            slots_total: 0,
+        };
+        for row in rows {
+            if row.online {
+                stats.online += 1;
+                stats.slots_total += row.max_concurrency as u64;
+                if !row.disabled && (row.mid_upgrade() || row.version_incompatible(version)?) {
+                    stats.has_draining_incompatible = true;
+                }
+            } else if !row.disabled {
+                stats.has_offline = true;
+            }
+        }
+        Ok(stats)
     }
 }
 
@@ -208,19 +238,7 @@ async fn terminal_counts(pool: &SqlitePool) -> Result<BTreeMap<String, u64>, Sto
 /// 以完成时间为准；边界使用服务端本地时区的自然日，避免跨午夜时卡片
 /// 继续展示前一天的数据。
 async fn terminal_counts_today(pool: &SqlitePool) -> Result<BTreeMap<String, u64>, StoreError> {
-    let now = Local::now();
-    let today = now.date_naive();
-    let tomorrow = today.succ_opt().unwrap_or(today);
-    let start = Local
-        .from_local_datetime(&today.and_hms_opt(0, 0, 0).expect("有效的日历日"))
-        .single()
-        .unwrap_or(now)
-        .timestamp_millis();
-    let end = Local
-        .from_local_datetime(&tomorrow.and_hms_opt(0, 0, 0).expect("有效的日历日"))
-        .single()
-        .unwrap_or(now)
-        .timestamp_millis();
+    let (start, end) = local_day_bounds();
     let rows: Vec<(String, i64)> = sqlx::query_as(
         "SELECT status, COUNT(*) FROM builds
          WHERE status IN ('succeeded', 'failed', 'cancelled', 'timeout')
@@ -235,6 +253,23 @@ async fn terminal_counts_today(pool: &SqlitePool) -> Result<BTreeMap<String, u64
         .into_iter()
         .map(|(status, count)| (status, count as u64))
         .collect())
+}
+
+fn local_day_bounds() -> (i64, i64) {
+    let now = Local::now();
+    let today = now.date_naive();
+    let tomorrow = today.succ_opt().unwrap_or(today);
+    let start = Local
+        .from_local_datetime(&today.and_hms_opt(0, 0, 0).expect("有效的日历日"))
+        .single()
+        .unwrap_or(now)
+        .timestamp_millis();
+    let end = Local
+        .from_local_datetime(&tomorrow.and_hms_opt(0, 0, 0).expect("有效的日历日"))
+        .single()
+        .unwrap_or(now)
+        .timestamp_millis();
+    (start, end)
 }
 
 /// 单值聚合（`SUM`/`LENGTH` 类；空表 COALESCE 为 0）。

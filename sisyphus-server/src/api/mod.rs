@@ -503,6 +503,55 @@ pub(crate) fn map_management_error(
     }
 }
 
+/// Pipeline、Trigger、Build 与 Overview 共用同一组 handler 和认证层。
+pub(crate) fn execution_routes<S>(
+    application: crate::application::execution::Application,
+    identity: IdentityApplication,
+) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    Router::new()
+        .route("/pipelines", get(pipelines::list))
+        .route(
+            "/projects/{name}/pipelines/{pipeline}",
+            get(pipelines::get_definition).put(pipelines::put_definition),
+        )
+        .route(
+            "/projects/{name}/pipelines/{pipeline}/stats",
+            get(pipelines::stats),
+        )
+        .route("/projects/{name}/builds", get(builds::list_project))
+        .route(
+            "/projects/{name}/pipelines/{pipeline}/builds",
+            get(builds::list).post(builds::trigger),
+        )
+        .route(
+            "/projects/{name}/pipelines/{pipeline}/builds/{number}",
+            get(builds::detail),
+        )
+        .route(
+            "/projects/{name}/pipelines/{pipeline}/builds/{number}/cancel",
+            post(builds::cancel),
+        )
+        .route(
+            "/projects/{name}/pipelines/{pipeline}/builds/{number}/rerun",
+            post(builds::rerun),
+        )
+        .route(
+            "/projects/{name}/pipelines/{pipeline}/triggers",
+            get(triggers::list).post(triggers::create),
+        )
+        .route(
+            "/projects/{name}/pipelines/{pipeline}/triggers/{kind}",
+            get(triggers::get_one).patch(triggers::patch),
+        )
+        .route("/overview", get(overview::get))
+        .with_state(application)
+        .route_layer(from_fn(csrf::csrf_protect))
+        .route_layer(from_fn_with_state(identity, auth::require_auth))
+}
+
 /// REST Router 组合根：与二进制 main 相同的装配，测试经
 /// `tower::ServiceExt::oneshot` 进程内驱动（Spec B2a：不起 socket、
 /// 不 spawn 进程）。`web_override_dir` 是静态资源本地覆盖目录
@@ -592,7 +641,6 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
         ));
 
     let v1_protected = Router::new()
-        .route("/pipelines", get(pipelines::list))
         .route(
             "/projects/{name}/artifact-deletions",
             get(deletions::list),
@@ -601,30 +649,9 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
             "/projects/{name}/artifact-deletions/{id}/retry",
             post(deletions::retry),
         )
-        .route("/projects/{name}/builds", get(builds::list_project))
-        .route(
-            "/projects/{name}/pipelines/{pipeline}",
-            get(pipelines::get_definition).put(pipelines::put_definition),
-        )
-        .route(
-            "/projects/{name}/pipelines/{pipeline}/stats",
-            get(pipelines::stats),
-        )
-        .route(
-            "/projects/{name}/pipelines/{pipeline}/builds",
-            get(builds::list).post(builds::trigger),
-        )
         .route(
             "/projects/{name}/pipelines/{pipeline}/builds/{number}",
-            get(builds::detail).delete(builds::remove),
-        )
-        .route(
-            "/projects/{name}/pipelines/{pipeline}/builds/{number}/cancel",
-            post(builds::cancel),
-        )
-        .route(
-            "/projects/{name}/pipelines/{pipeline}/builds/{number}/rerun",
-            post(builds::rerun),
+            delete(builds::remove),
         )
         .route(
             "/projects/{name}/pipelines/{pipeline}/builds/{number}/jobs/{job}/attempts/{attempt}/logs",
@@ -655,14 +682,6 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
             get(artifacts::download),
         )
         .route(
-            "/projects/{name}/pipelines/{pipeline}/triggers",
-            get(triggers::list).post(triggers::create),
-        )
-        .route(
-            "/projects/{name}/pipelines/{pipeline}/triggers/{kind}",
-            get(triggers::get_one).patch(triggers::patch),
-        )
-        .route(
             "/artifact-repository/artifacts",
             get(artifact_repository::list),
         )
@@ -686,7 +705,6 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
         // 概览快照（票 B5-T7，ADR-0019）：任意登录角色（挂在受保护段——认证
         // 中间件把关「谁在说话」；概览是全局运行态，无项目权限细分）。静态段
         // 置于业务端点之后，与 /audit 同级（非项目域全局资源）。
-        .route("/overview", get(overview::get))
         .route("/log-archives", get(log_archives::backlog))
         .route("/log-archives/{job_id}/{attempt}/lost", post(log_archives::mark_lost))
         .route("/projects/{name}/pipelines/{pipeline}/builds/{number}/jobs/{job}/attempts/{attempt}/logs/status", get(log_archives::status))
@@ -709,6 +727,14 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
         .merge(v1_identity)
         .merge(v1_management)
         .merge(v1_protected)
+        .merge(execution_routes(
+            crate::application::execution::Application::sqlite(
+                state.persistence.clone(),
+                state.engine.clone(),
+                state.poll_interval_minutes,
+            ),
+            state.identity_app.clone(),
+        ))
         .fallback(api_not_found)
         .with_state(state);
 
