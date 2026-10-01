@@ -40,7 +40,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 windows-sys = "0.61"
 # tokio runtime
-tokio = { version = "1", features = ["full"] }
+# 明确运行时所需能力；Tokio 内部使用标准锁后端（票 #204）。
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 # proto (Agent/Server 唯一共享契约)
 tonic = { version = "0.14", features = ["transport"] }
 prost = "0.14"
