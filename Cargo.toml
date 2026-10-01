@@ -47,7 +47,9 @@ prost = "0.14"
 # cli
 clap = { version = "4", features = ["derive"] }
 # async runtime helpers
-futures = "0.3"
+# 流式与异步组合由 Tokio 驱动，不启用 futures 的 executor（票 #203）。
+# SQLx SQLite 自身的 futures-executor 依赖仍保留。
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 async-trait = "0.1"
 # 字节缓冲（axum/reqwest body 的元素类型；workspace 统一版本）
 bytes = "1"
