@@ -55,6 +55,12 @@ jobs:
       - name: Server API and Engine integration tests
         run: cargo test -p sisyphus-server
 
+      - name: Server test runner disk usage
+        if: always()
+        run: |
+          df -h .
+          du -sh target
+
       - name: Developer docs contracts (explicit feature)
         run: cargo test -p sisyphus-server --features dev-docs --test rest_api --test static_web --test rest_contract --test openapi_snapshot
 
