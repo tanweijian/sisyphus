@@ -14,6 +14,11 @@ jobs:
   build-and-test:
     needs: frontend
     runs-on: ubuntu-latest
+    env:
+      # 全套集成测试的完整调试信息会耗尽 runner 磁盘并使 lld SIGBUS。
+      # 仅限制这个 CI job 的 dev/test 产物；测试断言和发布 profile 不变。
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
 
@@ -54,6 +59,12 @@ jobs:
 
       - name: Server API and Engine integration tests
         run: cargo test -p sisyphus-server
+
+      - name: Server test runner disk usage
+        if: always()
+        run: |
+          df -h .
+          du -sh target
 
       - name: Developer docs contracts (explicit feature)
         run: cargo test -p sisyphus-server --features dev-docs --test rest_api --test static_web --test rest_contract --test openapi_snapshot

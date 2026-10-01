@@ -566,7 +566,10 @@ async function runAuthed(browser) {
     await page.locator('.n-dropdown-option').filter({ hasText: /^主题$/ }).first().hover()
     await page.locator('.n-dropdown-option').filter({ hasText: /^深色$/ }).first().click()
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark')
+    // Escape 会关闭 NDrawer；等待退出动画完成后重新打开，避免退出点击与卸载竞争。
     await page.keyboard.press('Escape')
+    await page.locator('.n-drawer').waitFor({ state: 'hidden', timeout: 5000 })
+    await page.locator('.app-topbar-left button').click()
     await page.locator('[data-testid="drawer-logout"]').click()
     await page.locator('input[name="username"]').waitFor({ timeout: 5000 })
     await expectUrl(page, '/login', 'narrow drawer logout')
