@@ -83,7 +83,7 @@ store/storage；应用接口不暴露 Axum、HTTP 状态码或 SQLx 连接池。
 两族 token 不互认。未知 `/api` 前缀保持 JSON 404；其他未匹配路径沿用覆盖目录 →
 内嵌资源 → SPA 的解析顺序。`/healthz` 对双后端与未选择状态统一返回既有 OpenAPI
 契约的 200 JSON；删除 #193 的 PostgreSQL 204 临时例外。metrics 保留配置鉴权，Swagger
-与 OpenAPI JSON 只在 debug 构建暴露。无需新增 HTTP crate。
+与 OpenAPI JSON 只在启用 `dev-docs` 的 debug 构建暴露（ADR-0005 构建补充）。无需新增 HTTP crate。
 
 ## 测试 seam
 

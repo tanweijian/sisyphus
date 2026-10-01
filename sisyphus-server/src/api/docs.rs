@@ -30,7 +30,7 @@ use super::users;
 
 /// Server REST API 契约。
 ///
-/// Swagger UI 开发期（debug 构建）浏览：`/swagger-ui`；OpenAPI JSON：
+/// Swagger UI 开发期（debug 构建启用 `dev-docs`）浏览：`/swagger-ui`；OpenAPI JSON：
 /// `/api-docs/openapi.json`。
 #[derive(OpenApi)]
 #[openapi(

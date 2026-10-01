@@ -15,6 +15,10 @@ Server 的 web 框架与 API 风格选型（调研报告：`research/rust-web-fr
 - **前端静态文件：rust-embed 8**（release 编译期嵌入、debug 运行时读盘）+ 自写 axum 静态 handler（SPA fallback：非 API 未命中路径回 index.html）；预留本地覆盖目录层（Gitea 分层资产模式）。
 - WebSocket 保留给未来交互式终端场景（axum `ws` feature 即插即用），v1 不用。
 
+### 开发文档构建补充（2026-10-01，#201）
+
+Swagger UI 的路由原本仅在 debug 构建挂载，但普通依赖仍让正式发布构建处理 vendored 资产与解包链。将 `utoipa-swagger-ui` 改为 Server 默认关闭的可选 `dev-docs` feature；只有启用该 feature 的 debug 构建挂载文档路由，release 始终不挂载。开发命令显式启用，正式发布与 Docker 显式使用 `--no-default-features`。保留 utoipa、ApiDoc、vendored 资产和默认构建中的 OpenAPI 快照，不改变 REST 契约或选型。代价是开发者需要显式选择文档能力，CI 同时检查默认产品与开发文档构建。范围及验收见 [spec](../specs/server-dev-docs-feature.md)。
+
 ## 理由
 
 - **tokio 生态同源是决定性的**：axum/tonic/tower-http/tokio 共享同一套 Service 抽象，中间件全链路复用。tonic 0.14 的 `Routes` 内部就是 `axum::Router`（官方 Cargo.toml 依赖 `axum = "0.8"`，`into_axum_router` 双向转换）--若 #4 选 gRPC，可同端口原生共存。axum 累计下载 4.24 亿，是 Rust web 事实标准。

@@ -15,6 +15,11 @@ workspace = true
 name = "sisyphus-server"
 path = "src/main.rs"
 
+[features]
+default = []
+# Swagger 资产只在显式开发文档构建中启用（ADR-0005）。
+dev-docs = ["dep:utoipa-swagger-ui"]
+
 [dependencies]
 sisyphus-proto = { path = "../sisyphus-proto" }
 sisyphus-model = { path = "../sisyphus-model" }
@@ -33,7 +38,7 @@ futures.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 utoipa.workspace = true
-utoipa-swagger-ui.workspace = true
+utoipa-swagger-ui = { workspace = true, optional = true }
 rust-embed.workspace = true
 percent-encoding.workspace = true
 sha2.workspace = true

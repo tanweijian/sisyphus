@@ -79,7 +79,7 @@ cargo clippy -p sisyphus-server -- -D warnings
 
 ### REST 契约与 OpenAPI snapshot 守护
 
-端点由 utoipa 注解生成 OpenAPI；开发期（debug 构建）浏览 `/swagger-ui`（release 不暴露）。契约快照 `tests/snapshots/openapi.json` 入 git，漂移被 snapshot 比对测试拦下。有意变更契约后：
+端点由 utoipa 注解生成 OpenAPI；开发文档需运行 `cargo run -p sisyphus-server --features dev-docs -- --data-dir ./data`，在启用 `dev-docs` 的 debug 构建浏览 `/swagger-ui/`（release 不挂载文档路由）。默认构建不包含 Swagger 资产，OpenAPI 生成与快照守护仍保留。范围见 [开发文档构建 spec](../docs/specs/server-dev-docs-feature.md)。契约快照 `tests/snapshots/openapi.json` 入 git，漂移被 snapshot 比对测试拦下。有意变更契约后：
 
 ```bash
 UPDATE_SNAPSHOTS=1 cargo test -p sisyphus-server    # 重写快照

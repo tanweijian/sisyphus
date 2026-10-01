@@ -44,11 +44,17 @@ jobs:
       - name: Server API and Engine integration tests
         run: cargo test -p sisyphus-server
 
+      - name: Developer docs contracts (explicit feature)
+        run: cargo test -p sisyphus-server --features dev-docs --test rest_api --test static_web --test rest_contract --test openapi_snapshot
+
       - name: Remaining workspace tests
         run: cargo test --workspace --exclude sisyphus-storage --exclude sisyphus-store --exclude sisyphus-server
 
       - name: Clippy
         run: cargo clippy --workspace -- -D warnings
+
+      - name: Clippy developer docs
+        run: cargo clippy -p sisyphus-server --all-targets --features dev-docs -- -D warnings
 
       # sisyphus-codegen 对账校验（票 B4-T7，ADR-0009）：sisyphus-model → TS 生成产物
       # （src/model/pipeline.ts 等）与 model 当前形态一致——model 改后未 gen 或
@@ -378,4 +384,4 @@ jobs:
           path: sisyphus-web/dist
 
       - name: Build（release，原生）
-        run: cargo build --release -p sisyphus-${{ matrix.crate }}
+        run: cargo build --release -p sisyphus-${{ matrix.crate }} --no-default-features

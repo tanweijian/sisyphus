@@ -163,8 +163,8 @@ async fn healthz_and_swagger_unaffected_by_static_layer() {
     assert_content_type(&resp, "application/json");
     assert_eq!(body_text(resp).await, r#"{"status":"ok"}"#);
 
-    // Swagger UI 仅开发期挂载（debug 构建）；挂载时不应被静态层遮蔽。
-    #[cfg(debug_assertions)]
+    // Swagger UI 仅启用 dev-docs 的 debug 构建挂载；不应被静态层遮蔽。
+    #[cfg(all(debug_assertions, feature = "dev-docs"))]
     {
         let resp = get(&app, "/swagger-ui/").await;
         assert_eq!(resp.status(), StatusCode::OK);

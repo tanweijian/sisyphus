@@ -83,6 +83,16 @@ docker logs sisyphus-server  # 从启动输出读取 Setup Token
 cargo test --workspace
 ```
 
+### 开发 API 文档
+
+Swagger UI 默认不参与产品构建。开发时显式启用 `dev-docs`：
+
+```bash
+cargo run -p sisyphus-server --features dev-docs -- --data-dir ./data
+```
+
+debug 构建可访问 `/swagger-ui/` 与 `/api-docs/openapi.json`；release 构建始终不挂载这些文档路由。OpenAPI 生成与快照测试在默认构建中仍可使用。正式发布使用 `cargo build --release -p sisyphus-server --no-default-features`；Docker 与发布工作流已采用此约定。完整范围见 [开发文档构建 spec](docs/specs/server-dev-docs-feature.md)。
+
 ## Contributing
 
 环境前置、质量门、提交规范与 PR 流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。

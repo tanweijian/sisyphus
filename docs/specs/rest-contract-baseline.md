@@ -12,7 +12,7 @@ HTTP write API; assertions do not inspect private repositories.
 
 | Area | Shared observable scenarios |
 | --- | --- |
-| Platform | Health JSON, API 404, metrics authentication, Swagger/OpenAPI in debug, static overrides and SPA fallback, including before database selection |
+| Platform | Health JSON, API 404, metrics authentication, Swagger/OpenAPI in debug with `dev-docs`, static overrides and SPA fallback, including before database selection |
 | Setup and identity | Token verification, database verification failure and retry, concurrent first-admin creation, initialization cannot reopen, login/session/PAT, disabled accounts and concurrent last-admin protection |
 | Security | Authentication before cookie CSRF for each route group, PAT CSRF exemption, Agent/user token isolation, project permissions and secret-free audit side effects |
 | Project management | Metadata, members, favorites, secrets, SCM credentials/probes, validation/conflict/not-found and asynchronous deletion visibility |

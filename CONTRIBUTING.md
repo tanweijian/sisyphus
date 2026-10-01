@@ -24,6 +24,8 @@ cargo test --workspace                         # 测试
 cargo clippy --workspace -- -D warnings        # lint（警告即错）
 ```
 
+Swagger 开发文档需显式启用：`cargo run -p sisyphus-server --features dev-docs -- --data-dir ./data`。默认构建不包含 Swagger 资产；release 不挂载文档路由。两种构建的验证命令见下方质量门。
+
 数据库迁移工作流（`sqlx::migrate!` 编译期嵌入、`.sqlx/` 离线校验）与 REST 契约 / OpenAPI snapshot 守护的完整步骤见 [README](README.md) 的「开发」节——改动涉及迁移或 REST 契约时按那两节操作。
 
 ## 质量门（本地过一遍 = CI 会跑的）
@@ -33,6 +35,7 @@ CI（`.github/workflows/ci.yml`）跑这些检查；本地先过一遍省一轮 
 - `cargo test --workspace` —— Rust 全量测试。依赖前端构建产物的内嵌面用例（`static_web` / `web_handshake`）在 `sisyphus-web/dist` 未构建时跳过并在输出留痕（Node 仅前端改动需要）；CI 的 build-and-test 经 frontend job 产物注入真实 dist，这些用例始终真跑——本地要跑全量先在 `sisyphus-web/` 执行 `npm run build`
 - `cargo clippy --workspace -- -D warnings` —— lint
 - `cargo run -p sisyphus-codegen -- check` —— 生成产物未漂移（model 改后未 gen 或被手改即红；需重生成跑 `cargo run -p sisyphus-codegen -- gen`）
+- `cargo test -p sisyphus-server --features dev-docs --test rest_api --test static_web --test rest_contract --test openapi_snapshot` 与 `cargo clippy -p sisyphus-server --all-targets --features dev-docs -- -D warnings` —— 开发文档路由、资产、平台契约与 OpenAPI 快照；默认 workspace 测试同时守护文档关闭行为。发布构建使用 `--no-default-features`。
 - 改前端时在 `sisyphus-web/` 跑 `npm ci && npm run check`（= typecheck + vitest〔含 API 清单防漂移〕+ i18n 对账），再 `npm run build` 与 `npm run smoke`（headless 15 条主路径冒烟，含 404 认证面）
 
 格式统一用 `cargo fmt --all`（仓库有 `style: cargo fmt` 提交记录）；fmt 非 CI 强制，提交前自行跑。Agent 矩阵额外在 Windows 上构建/测试 `sisyphus-agent`——agent 只依赖 proto，跨平台独立可测。

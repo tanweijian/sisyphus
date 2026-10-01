@@ -17,7 +17,7 @@
 //!   （票 B2b-T4）。
 //! - `GET /healthz` 不鉴权、不查库，仅表进程存活（Docker HEALTHCHECK 探活，
 //!   ADR-0010/0019）。
-//! - Swagger UI 与 OpenAPI JSON 仅开发期（debug 构建）挂载。
+//! - Swagger UI 与 OpenAPI JSON 仅启用 dev-docs 的 debug 构建挂载。
 //! - 非 `/api` 未命中路径走静态资源解析（web 模块：本地覆盖目录 → 内嵌
 //!   sisyphus-web 产物 → SPA fallback 回 index.html，B2a-T5）。
 
@@ -469,8 +469,8 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
         );
 
     // 开发期文档路由（Spec B2a §3：Swagger UI 挂载仅开发期；ADR-0005 只定
-    // 「挂进路由」，debug 构建暴露、release 不暴露）。
-    #[cfg(debug_assertions)]
+    // 「挂进路由」，显式启用 dev-docs 的 debug 构建暴露、release 不暴露）。
+    #[cfg(all(debug_assertions, feature = "dev-docs"))]
     let app = {
         use utoipa::OpenApi as _;
         app.merge(

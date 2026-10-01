@@ -92,8 +92,8 @@ async fn api_unknown_path_returns_unified_json_404() {
     );
 }
 
-/// Swagger UI 与 OpenAPI JSON 仅开发期（debug 构建）挂载（ADR-0005）。
-#[cfg(debug_assertions)]
+/// Swagger UI 与 OpenAPI JSON 仅开发文档构建挂载（ADR-0005）。
+#[cfg(all(debug_assertions, feature = "dev-docs"))]
 #[tokio::test]
 async fn swagger_ui_browsable_and_openapi_json_fetchable() {
     use sisyphus_server::api::ApiDoc;
@@ -119,6 +119,12 @@ async fn swagger_ui_browsable_and_openapi_json_fetchable() {
         "swagger-ui 返回 HTML"
     );
 
+    // vendored JS 资产可读取，避免只有入口 HTML 而无法打开文档。
+    let script = get(&app, "/swagger-ui/swagger-ui-bundle.js").await;
+    assert_eq!(script.status(), StatusCode::OK);
+    let script = common::body_text(script).await;
+    assert!(script.contains("SwaggerUIBundle"), "返回 Swagger JS 资产");
+
     // OpenAPI JSON：可获取，且与组合根用的同一份 ApiDoc 完全一致。
     let resp = get(&app, "/api-docs/openapi.json").await;
     assert_eq!(resp.status(), StatusCode::OK);
@@ -127,6 +133,30 @@ async fn swagger_ui_browsable_and_openapi_json_fetchable() {
         serde_json::from_str(&ApiDoc::openapi().to_json().expect("生成 OpenAPI JSON"))
             .expect("OpenAPI JSON");
     assert_eq!(served, expect, "HTTP 面与 ApiDoc 逐字一致");
+}
+
+/// 默认产品构建与 release 保持原 fallback，不暴露开发文档。
+#[cfg(not(all(debug_assertions, feature = "dev-docs")))]
+#[tokio::test]
+async fn development_docs_are_not_served_in_product_build() {
+    let app = common::test_app().await;
+    std::fs::create_dir_all(&app.web).unwrap();
+    let index = "<html>product-spa-entry</html>";
+    std::fs::write(app.web.join("index.html"), index).unwrap();
+
+    let spec = get(&app, "/api-docs/openapi.json").await;
+    assert_eq!(spec.status(), StatusCode::NOT_FOUND);
+    assert_json_content_type(&spec);
+    assert_eq!(body_json(spec).await["code"], "NOT_FOUND");
+    for path in [
+        "/swagger-ui",
+        "/swagger-ui/",
+        "/swagger-ui/swagger-ui-bundle.js",
+    ] {
+        let response = get(&app, path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(common::body_text(response).await, index, "{path}");
+    }
 }
 
 /// tracer bullet 全链路（票 B2a-T4 AC + B2b-T1 实名操作人）：登录 →

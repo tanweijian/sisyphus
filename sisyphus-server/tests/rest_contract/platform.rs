@@ -55,7 +55,7 @@ pub(super) async fn platform_contract(app: &ContractApp) {
         asset.headers()[header::CONTENT_TYPE],
         "text/javascript; charset=utf-8"
     );
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, feature = "dev-docs"))]
     {
         let spec = request(app, "GET", "/api-docs/openapi.json", None, None).await;
         assert_eq!(spec.status(), StatusCode::OK);

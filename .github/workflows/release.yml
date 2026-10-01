@@ -98,7 +98,7 @@ jobs:
       # 原生构建——runner 架构与目标一致，无需 --target / cross（C 依赖用
       # 原生工具链直接编译）。dist 由 frontend job 注入。
       - name: Build（release）
-        run: cargo build --release -p sisyphus-${{ matrix.crate }}
+        run: cargo build --release -p sisyphus-${{ matrix.crate }} --no-default-features
 
       # 版本号取 tag 去 v 前缀，与 workspace.package.version 对齐。
       - name: 解析版本号
