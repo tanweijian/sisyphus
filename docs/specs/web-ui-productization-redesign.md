@@ -172,4 +172,4 @@ sisyphus v1 的 web UI 是功能原型阶段，视觉设计、组件体系、交
 - ADR-0023 已创建于 `docs/adr/0023-web-ui-productization-redesign.md`
 - 迁移路线图将在首个锚点页面（Login/Setup）完成后制定完整版本
 - 渐进式迁移允许与新功能开发并行，约定：修改页面时顺带迁移到新组件
-- Naive UI 的按需导入通过 `unplugin-vue-components` + `unplugin-auto-import` 配置，避免全量引入增大包体积
+- Naive UI 使用显式按需 import，避免全量引入增大包体积；2026-10-01 依赖清理（#200）移除自动导入插件及其生成声明，调用处直接表达依赖。

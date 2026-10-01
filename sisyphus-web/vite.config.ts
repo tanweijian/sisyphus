@@ -4,9 +4,6 @@ import { defineConfig } from 'vitest/config'
 import type { Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import VueI18nPlugin from '@intlify/unplugin-vue-i18n/vite'
-import AutoImport from 'unplugin-auto-import/vite'
-import Components from 'unplugin-vue-components/vite'
-import { NaiveUiResolver } from 'unplugin-vue-components/resolvers'
 
 const RUNTIME_MESSAGE_COMPILER_EXPORTS = new Set([
   'COMPILE_ERROR_CODES_EXTEND_POINT',
@@ -64,24 +61,6 @@ export default defineConfig({
       dropMessageCompiler: true,
     }),
     i18nRuntimeOnlyGuard(),
-    AutoImport({
-      imports: [
-        'vue',
-        'vue-router',
-        'vue-i18n',
-        {
-          'naive-ui': [
-            'useDialog',
-            'useMessage',
-            'useNotification',
-            'useLoadingBar',
-          ],
-        },
-      ],
-    }),
-    Components({
-      resolvers: [NaiveUiResolver()],
-    }),
   ],
   base: '/',
   resolve: {

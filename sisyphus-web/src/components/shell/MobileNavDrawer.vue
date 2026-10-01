@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import type { Component } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { NIcon } from 'naive-ui'
+import { NDrawer, NDrawerContent, NIcon } from 'naive-ui'
 import { LogOutOutline } from '@vicons/ionicons5'
 
 import UserMenu from './UserMenu.vue'

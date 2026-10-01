@@ -29,7 +29,7 @@ import {
 import type { Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { NButton, NIcon, zhCN, enUS, dateZhCN, dateEnUS } from 'naive-ui'
+import { NButton, NConfigProvider, NIcon, NMessageProvider, zhCN, enUS, dateZhCN, dateEnUS } from 'naive-ui'
 import {
   Menu as MenuIcon,
   SpeedometerOutline,

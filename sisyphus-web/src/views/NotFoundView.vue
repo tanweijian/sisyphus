@@ -4,7 +4,7 @@
 // 壳内就地（已登录）均居中，与认证面同源居中规则。
 
 import { useRouter } from 'vue-router'
-import { NResult, NButton } from 'naive-ui'
+import { NResult, NButton, NIcon } from 'naive-ui'
 import { HomeOutline } from '@vicons/ionicons5'
 import { useI18n } from 'vue-i18n'
 
