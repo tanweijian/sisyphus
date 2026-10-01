@@ -129,7 +129,7 @@ async fn stub(download: DownloadScript) -> (String, UploadSeen) {
 fn io(addr: &str) -> RealArtifactIo {
     // no_proxy：测试环境可能带全局代理 env（127.0.0.1 直连不绕代理会被
     // 环境代理 502）；生产构造（`new`）不受影响。
-    let client = reqwest::Client::builder()
+    let client = sisyphus_agent::http_client_builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()

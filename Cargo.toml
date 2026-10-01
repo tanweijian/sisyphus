@@ -30,6 +30,11 @@ authors = ["sisyphus contributors"]
 repository = "https://github.com/Godreach/sisyphus"
 
 [workspace.dependencies]
+reqwest = { version = "0.13.4", default-features = false, features = ["rustls-no-provider", "stream"] }
+# HTTP 与 SMTP 共用 ring；初始化契约见 ADR-0022、票 #202。
+rustls = { version = "0.23.43", default-features = false, features = ["std", "tls12", "ring"] }
+# 仅用于本地 TLS 集成测试，复用生产依赖的锁定版本与 provider。
+tokio-rustls = { version = "0.26.4", default-features = false, features = ["tls12", "ring"] }
 # serde family — shared by model / server / agent
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

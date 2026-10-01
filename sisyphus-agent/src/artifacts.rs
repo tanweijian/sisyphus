@@ -343,7 +343,7 @@ impl RealArtifactIo {
     /// 以 REST 基址与 token 构造。`api_url` 缺失时调用恒
     /// [`ArtifactError::Unconfigured`]（引导态明确报错，不静默）。
     pub fn new(api_url: Option<String>, token: Option<String>) -> Self {
-        let client = reqwest::Client::builder()
+        let client = crate::http_client_builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("构造产物 HTTP 客户端");

@@ -76,7 +76,7 @@ impl Stub {
 
 /// 构建真 reqwest client（与生产同构造）。
 fn client() -> reqwest::Client {
-    reqwest::Client::new()
+    sisyphus_agent::http_client_builder().build().unwrap()
 }
 
 #[tokio::test]

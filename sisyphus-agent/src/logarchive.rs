@@ -256,7 +256,9 @@ pub(crate) struct RealLogArchiveIo {
 impl RealLogArchiveIo {
     pub(crate) fn new(api_url: Option<String>, token: Option<String>) -> Self {
         Self {
-            client: reqwest::Client::new(),
+            client: crate::http_client_builder()
+                .build()
+                .expect("构造日志 HTTP 客户端"),
             api_url,
             token,
         }
@@ -561,7 +563,7 @@ mod tests {
             1,
         )
         .unwrap();
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http_client_builder().no_proxy().build().unwrap();
         let io = RealLogArchiveIo {
             client,
             api_url: Some(format!("http://{addr}")),
@@ -626,7 +628,7 @@ mod tests {
         )
         .unwrap();
         let io = RealLogArchiveIo {
-            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            client: crate::http_client_builder().no_proxy().build().unwrap(),
             api_url: Some(format!("http://{addr}")),
             token: Some("sisa_test".into()),
         };

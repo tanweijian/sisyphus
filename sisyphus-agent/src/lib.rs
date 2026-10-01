@@ -26,6 +26,18 @@ pub mod upgrader;
 pub mod windows_job;
 pub mod workspace;
 
+/// 创建 Agent HTTP 客户端 builder，先为进程装配 ring TLS provider。
+///
+/// 库调用、CLI 注册及注入测试客户端均使用此入口，不依赖 main 初始化。
+/// 已由宿主安装的默认 provider 会被保留；证书、代理等使用 reqwest 默认值。
+pub fn http_client_builder() -> reqwest::ClientBuilder {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        // 并发构造时只有一次安装成功；其它调用使用已安装的默认 provider。
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+    reqwest::Client::builder()
+}
+
 use std::sync::Arc;
 
 use cache::Cache;

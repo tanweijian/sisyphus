@@ -66,6 +66,10 @@ struct S3HttpResponse {
 impl S3Client {
     /// 由合并后的配置构造。CA 文件在配置层已校验存在。
     pub fn new(cfg: &S3Config) -> Result<Self, StorageError> {
+        // Storage 可被独立调用，不依赖 Server/SMTP 的初始化顺序（票 #202）。
+        if rustls::crypto::CryptoProvider::get_default().is_none() {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+        }
         let mut builder = reqwest::Client::builder()
             .tls_backend_rustls()
             .connect_timeout(Duration::from_secs(5))

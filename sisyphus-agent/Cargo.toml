@@ -28,7 +28,8 @@ tonic.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 clap.workspace = true
-reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "json", "stream", "query"] }
+reqwest = { workspace = true, features = ["json", "query"] }
+rustls.workspace = true
 # 产物上传/下载的请求/响应体流式化（票 #74：reqwest Body::wrap_stream /
 # bytes_stream 需 stream feature；workspace 已有）。
 futures.workspace = true
@@ -68,3 +69,4 @@ tempfile = "3"
 # 产物 HTTP 缝测试（票 #74）：极简 axum stub server 驱动真 reqwest client
 # （chunked 上传体/流式下载响应的语义由真 HTTP 栈保证，手写 TCP stub 不可靠）。
 axum.workspace = true
+tokio-rustls.workspace = true

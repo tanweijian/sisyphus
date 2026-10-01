@@ -128,7 +128,7 @@ async fn bootstrap_register(
         .as_deref()
         .ok_or("注册需要 Server REST 基址：请传 --api-url 或设置 SISYPHUS_API_URL（与 gRPC 通道 --server-url 是不同端口）")?;
     let name = sisyphus_agent::channel::hostname();
-    let client = reqwest::Client::new();
+    let client = sisyphus_agent::http_client_builder().build()?;
     let token = sisyphus_agent::register::register(&client, api_url, &name, reg_key).await?;
     sisyphus_agent::register::persist_token(&config.data_dir, &token)?;
     tracing::info!(agent = %name, "注册成功：token 已落盘，后续启动直连不再需要注册码");

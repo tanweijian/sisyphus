@@ -50,7 +50,7 @@ pipeline 执行需要凭据类敏感值（SCM 访问、推送 registry 等），
 
 - **密钥文件而非口令/钥匙串**：口令解锁破坏「换二进制即重启」的升级承诺（ADR-0010 发布节奏）；OS 钥匙串在 Linux 全矩阵无统一可用面；密钥文件是零依赖下「防 DB 单独泄露」的最简可行解，路径可配置到独立卷即获得合理的运维纵深。
 - **XChaCha20-Poly1305 而非 AES-GCM**：纯 Rust 无 C 依赖（6 目标交叉编译，同 ADR-0014 选 argon2 的逻辑），192 位 nonce 免 nonce 管理重用风险。
-  > 修订：此「纯 Rust 无 C 依赖」立场经 [ADR-0022](0022-smtp-tls-via-ring-exception.md) 划定边界——仅适用于机密值加密（DB 落库的 SMTP 密码、任务机密、SCM 凭据仍走 chacha20poly1305）；SMTP 传输 TLS 经 ring（含 C/asm），无纯 Rust 替代。
+  > 修订：此「纯 Rust 无 C 依赖」立场经 [ADR-0022](0022-smtp-tls-via-ring-exception.md) 划定边界——仅适用于机密值加密（DB 落库的 SMTP 密码、任务机密、SCM 凭据仍走 chacha20poly1305）；HTTP 与 SMTP 传输 TLS 共用 ring（含 C/asm，2026-10-01 / 票 #202）。
 - **注入只走 env 一条路**：文件挂载/网络注入都是更大的暴露面；env 是 shell 步骤的原生消费形态，也是脱敏面最小的形态（值清单确定）。
 - **checkout 凭据独立于任务机密**：SCM 访问是每个项目都需要的默认能力，不该强迫每个任务手工引用；独立形态让它不进 env、天然不参与 `${}`，暴露面小于把 SCM 凭据当普通机密用。
 - **脱敏放 Agent 侧**：值此刻就在 Agent 内存里，替换成本最低；离机前完成则缓冲/补传/落库全链路免信任。

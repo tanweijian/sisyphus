@@ -680,7 +680,7 @@ async fn b3_tracer_bullet_full_chain() {
     // fake HTTP register stub 回固定 token；真 reqwest client 驱动 register::register。
     let token = "sisa_tracer_bullet";
     let reg_stub = RegisterStub::spawn(token);
-    let reg_client = reqwest::Client::new();
+    let reg_client = sisyphus_agent::http_client_builder().build().unwrap();
     let obtained = register(
         &reg_client,
         &format!("http://{}", reg_stub.addr),

@@ -13,6 +13,14 @@ CONTRIBUTING.md「架构变更」段要求：涉及架构取舍的改动先起 A
 
 ## 决策
 
+### 2026-10-01 修订：HTTP 与 SMTP 共用 ring（票 #202）
+
+当前 HTTP 的 reqwest 默认 rustls 特性引入 AWS-LC，SMTP 的 lettre 使用 ring，Server 同时构建两套 provider。将有界例外从 SMTP 扩展到 **HTTP 与 SMTP 传输 TLS**：Server 的 S3 请求，以及 Agent 的注册、升级、产物和日志归档请求统一使用 ring。下文的 SMTP 限定保留为原始决策记录，由本修订替代；机密值加密仍遵循 ADR-0015。
+
+workspace 固定 reqwest `rustls-no-provider` 与 rustls `default-features=false` + `std,tls12,ring`，包括测试依赖，避免 feature 合并重新启用 AWS-LC。Agent HTTP builder 和 S3Client 构造入口负责幂等、线程安全地安装进程默认 ring；宿主已装配 provider 时予以保留，不仅在二进制 main 初始化。lettre 已使用 ring，无需改变 SMTP 配置。
+
+保留 reqwest 平台证书 verifier、S3 额外 CA、代理默认值和证书/主机名验证。相比两套实现，此方案去掉 AWS-LC 及其构建链；相比统一到 AWS-LC，它复用已有 SMTP ring，避免增加原生构建负担。ring 仍含 C/asm，六目标原生构建约束继续有效。具体包数以各二进制的 normal/build 图为准，体积和编译速度不作未经测量的承诺。验收见 [TLS provider spec](../specs/shared-ring-tls-provider.md)。
+
 **接受 ring 作为 SMTP 传输 TLS 的加密提供方**，并将其作为 ADR-0015「避 C 加密」立场的**有界例外**——边界明确：
 
 - **机密值加密**（DB 落库的 SMTP 密码、任务机密、SCM 凭据）**仍走纯 Rust chacha20poly1305**，ADR-0015 不变。ring 仅用于 **SMTP 传输 TLS**（lettre → rustls → ring），值不进 ring 路径。

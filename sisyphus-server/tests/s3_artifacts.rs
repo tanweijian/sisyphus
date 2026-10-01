@@ -1853,6 +1853,8 @@ async fn viewer_get(h: &Harness, path: &str) -> axum::response::Response {
 }
 
 fn http_client() -> reqwest::Client {
+    // 独立测试进程不依赖 S3Client 的初始化顺序。
+    let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())

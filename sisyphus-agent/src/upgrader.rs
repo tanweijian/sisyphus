@@ -227,9 +227,16 @@ pub struct ReqwestDownloader {
 impl ReqwestDownloader {
     /// 以默认 reqwest client 构造（与注册面同款）。
     pub fn new() -> Self {
-        Self {
-            client: reqwest::Client::new(),
-        }
+        Self::with_client(
+            crate::http_client_builder()
+                .build()
+                .expect("构造升级 HTTP 客户端"),
+        )
+    }
+
+    /// 注入客户端（例如测试 CA），保留生产下载路径与 Bearer 语义。
+    pub fn with_client(client: reqwest::Client) -> Self {
+        Self { client }
     }
 }
 

@@ -35,6 +35,17 @@ jobs:
       - name: Build workspace
         run: cargo build --workspace
 
+      - name: TLS provider dependency contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo tree --locked -p sisyphus-server -p sisyphus-agent --edges normal,build --prefix none > tls-dependencies.txt
+          if grep -Eq '^(aws-lc-rs|aws-lc-sys|cmake|dunce|fs_extra) v' tls-dependencies.txt; then
+            cat tls-dependencies.txt
+            echo 'HTTP and SMTP must share ring (ADR-0022).'
+            exit 1
+          fi
+
       - name: Storage infrastructure contracts
         run: cargo test -p sisyphus-storage
 
