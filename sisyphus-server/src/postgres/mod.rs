@@ -1479,11 +1479,23 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let build = execution
-            .build_by_number(project.id, "build", 1)
-            .await
-            .unwrap()
-            .unwrap();
+        // The channel commits the job status before the engine advances its build.
+        // Observing a succeeded job is not a barrier for build completion.
+        let build = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let build = execution
+                    .build_by_number(project.id, "build", 1)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                if build.status.is_terminal() {
+                    break build;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the engine must advance the build after the terminal job report");
         assert_eq!(build.status, BuildStatus::Succeeded);
 
         // #174: drive the PostgreSQL object routes through the real router.
