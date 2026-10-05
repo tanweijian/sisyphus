@@ -6,6 +6,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Rust jobs 使用 frontend job 注入的 dist，不重复调用 npm。
+  SISYPHUS_SKIP_WEB_BUILD: "1"
 
 jobs:
   # server 静态面测试（static_web/web_handshake）在 debug 下运行时读盘

@@ -7,6 +7,10 @@ rust-embed 内嵌该目录产物对外提供静态服务与 SPA fallback（relea
 
 本地覆盖目录（同名文件压过内嵌资源）在 Server 数据目录的 `web/` 子目录。
 
+首次在本目录执行 `npm ci` 后，`cargo run -p sisyphus-server` 会自动运行
+`npm run build`；前端源码或构建配置变化会触发重新构建。使用独立 Vite
+开发服务或预构建 dist 时，可设置 `SISYPHUS_SKIP_WEB_BUILD=1` 跳过。
+
 ## 目录约定
 
 - `src/api/`：单实例 API 客户端——`http.ts`（fetch 核心：cookie 会话 + 可选

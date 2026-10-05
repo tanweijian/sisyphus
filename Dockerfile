@@ -35,7 +35,7 @@ COPY sisyphus-agent/ ./sisyphus-agent/
 COPY sisyphus-codegen/ ./sisyphus-codegen/
 # 前端产物由 frontend stage 构建注入（rust-embed 编译期内嵌目录）。
 COPY --from=frontend /web/dist ./sisyphus-web/dist
-RUN cargo build --release -p sisyphus-server --no-default-features
+RUN SISYPHUS_SKIP_WEB_BUILD=1 cargo build --release -p sisyphus-server --no-default-features
 
 # ---- runtime：debian-slim + git + subversion + 非 root ----
 FROM debian:bookworm-slim AS runtime

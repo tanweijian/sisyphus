@@ -12,9 +12,9 @@ sisyphus 是自托管 CI 平台（单二进制 Server + 全平台 Agent），完
 | --- | --- | --- |
 | Rust | 见 `Cargo.toml` 的 `rust-version`（当前 1.97+，edition 2024） | 全 workspace（proto/model/storage/store/server/agent/codegen） |
 | sqlx-cli | 任意稳定版 | 仅改编译期 `sqlx::query!` 查询时生成 `.sqlx/` 离线校验 |
-| Node + npm | 见 `sisyphus-web/package.json` 的 `engines.node`（Node 24+） | 仅改 `sisyphus-web/` 前端 |
+| Node + npm | 见 `sisyphus-web/package.json` 的 `engines.node`（Node 24+） | Server 自动前端构建及 `sisyphus-web/` 开发 |
 
-Rust 工具链用 vendored protoc，无需系统 protoc（ADR-0009）。Node 仅用于 `sisyphus-web/` 前端工程，无需在仓库根安装 npm 依赖。
+Rust 工具链用 vendored protoc，无需系统 protoc（ADR-0009）。Server 构建会自动执行前端 `npm run build`；首次构建或依赖变化后先在 `sisyphus-web/` 执行 `npm ci`，无需在仓库根安装 npm 依赖。已有独立构建的 dist 或使用 Vite 开发服务、只做 Rust 检查时，可设置 `SISYPHUS_SKIP_WEB_BUILD=1`；Agent 独立构建不需要 Node。
 
 ## 构建 / 测试 / lint
 
@@ -32,7 +32,7 @@ Swagger 开发文档需显式启用：`cargo run -p sisyphus-server --features d
 
 CI（`.github/workflows/ci.yml`）跑这些检查；本地先过一遍省一轮 CI 红灯：
 
-- `cargo test --workspace` —— Rust 全量测试。依赖前端构建产物的内嵌面用例（`static_web` / `web_handshake`）在 `sisyphus-web/dist` 未构建时跳过并在输出留痕（Node 仅前端改动需要）；CI 的 build-and-test 经 frontend job 产物注入真实 dist，这些用例始终真跑——本地要跑全量先在 `sisyphus-web/` 执行 `npm run build`
+- `cargo test --workspace` —— Rust 全量测试，默认自动构建前端。设置 `SISYPHUS_SKIP_WEB_BUILD=1` 且 `sisyphus-web/dist` 未构建时，依赖前端产物的内嵌面用例（`static_web` / `web_handshake`）跳过并在输出留痕；CI 的 build-and-test 经 frontend job 注入真实 dist，这些用例始终真跑。
 - `cargo clippy --workspace -- -D warnings` —— lint
 - TLS provider：`cargo tree --locked -p sisyphus-server -p sisyphus-agent --edges normal,build --prefix none` 不得包含 `aws-lc-rs`、`aws-lc-sys`、`cmake`、`dunce`、`fs_extra`（CI 守护，ADR-0022）。真实回环 TLS 测试包含在 workspace tests，无需额外证书或系统信任库配置。
 - `cargo run -p sisyphus-codegen -- check` —— 生成产物未漂移（model 改后未 gen 或被手改即红；需重生成跑 `cargo run -p sisyphus-codegen -- gen`）

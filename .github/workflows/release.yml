@@ -22,6 +22,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # 前端独立构建后注入各发布目标，Rust 构建无需 Node。
+  SISYPHUS_SKIP_WEB_BUILD: "1"
 
 permissions:
   contents: write    # GH Release 附件

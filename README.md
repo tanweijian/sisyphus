@@ -15,14 +15,18 @@
 
 ## Get Started
 
-前置：Rust toolchain（vendored protoc，无需系统 protoc）；前端开发需 Node.js ≥ 24。
+前置：Rust toolchain（vendored protoc，无需系统 protoc）；从源码构建 Server 需 Node.js ≥ 24 和 npm。
 
 ### 本地构建并启动 Server
 
 ```bash
-cargo build --workspace
-./target/debug/sisyphus-server --data-dir ./data
+cd sisyphus-web
+npm ci                        # 首次构建或前端依赖变化后安装
+cd ..
+cargo run -p sisyphus-server -- --data-dir ./data
 ```
+
+Server 的 Cargo 构建会自动执行 `npm run build`，前端源码或构建配置变化后会重新构建；前端构建失败会中止 Cargo 构建。debug 运行时读取 `sisyphus-web/dist`，release 编译时嵌入该目录。CI / Docker 使用预构建产物，或本地使用独立 Vite 开发服务时，可设置 `SISYPHUS_SKIP_WEB_BUILD=1` 跳过自动前端构建（PowerShell：`$env:SISYPHUS_SKIP_WEB_BUILD = '1'`；恢复自动构建：`Remove-Item Env:SISYPHUS_SKIP_WEB_BUILD`）。
 
 首次启动自动生成 `config.toml`，进入数据库选择与 Setup。全新实例会在 Server 的专用启动输出中显示一次 Setup Token。打开 http://localhost:8080，在 Web 输入该 Token，选择 SQLite 或 PostgreSQL，然后创建首位超级管理员。两种数据库后端都提供项目、Pipeline、Agent、构建执行、产物和日志关系数据；每次构建的产物与终态日志归档共用本地目录或 S3 对象存储，运行中日志仍由 Agent 本地缓冲。重启前未完成初始化时，旧 Token 失效，以本次启动输出为准。
 
