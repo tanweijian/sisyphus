@@ -270,10 +270,10 @@ impl Application {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sqlite_adapter_owns_repository_browser_and_consistency_paths() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-        let directory = tempfile::tempdir_in(root).expect("data dir");
+        let directory = crate::test_tempdir::tempdir_in(root).expect("data dir");
         let store = SqliteStore::open(directory.path())
             .await
             .expect("migration");
@@ -289,7 +289,7 @@ mod tests {
         assert!(!report.deep_hash);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn postgres_adapter_reports_unready_persistence_without_sqlite_fallback() {
         let persistence = Arc::new(tokio::sync::RwLock::new(None));
         let application = Application::postgres(persistence, 30);

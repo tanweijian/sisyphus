@@ -1,5 +1,8 @@
 //! End-to-end single-instance tests using independent Server processes.
 
+#[path = "../../tests/support/tempdir.rs"]
+mod test_tempdir;
+
 use std::{
     fs::OpenOptions,
     path::Path,
@@ -113,7 +116,7 @@ async fn wait_for_database_lock(server: &mut Server, store: &sisyphus_store::Pos
 fn two_server_processes_cannot_share_a_data_directory() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
     std::fs::create_dir_all(&root).expect("test root");
-    let dir = tempfile::tempdir_in(root).expect("data directory");
+    let dir = test_tempdir::tempdir_in(root).expect("data directory");
     let mut first = Server::start(dir.path());
     let lock_path = dir.path().join("server.lock");
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -162,15 +165,15 @@ fn two_server_processes_cannot_share_a_data_directory() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields"]
 async fn two_postgres_server_processes_cannot_share_an_installation() {
     use sisyphus_storage::postgres::Connection;
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
     std::fs::create_dir_all(&root).expect("test root");
-    let first_dir = tempfile::tempdir_in(&root).expect("first data directory");
-    let second_dir = tempfile::tempdir_in(&root).expect("second data directory");
+    let first_dir = test_tempdir::tempdir_in(&root).expect("first data directory");
+    let second_dir = test_tempdir::tempdir_in(&root).expect("second data directory");
     let read = |name: &str| {
         std::env::var(format!("SISYPHUS_TEST_POSTGRES_{name}")).expect("PostgreSQL test setting")
     };

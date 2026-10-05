@@ -62,7 +62,7 @@ fn valid_definition() -> String {
     .to_string()
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn healthz_returns_200_without_querying_store() {
     // healthz 不鉴权、不查库（ADR-0010/0019）：handler 无存储触碰，
     // 能答 200 即证进程存活语义（深度检查随可观测性批次接入）。
@@ -74,7 +74,7 @@ async fn healthz_returns_200_without_querying_store() {
     assert_eq!(body_json(resp).await, serde_json::json!({ "status": "ok" }));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn api_unknown_path_returns_unified_json_404() {
     // /api 前缀未命中：统一 JSON 错误形态（错误码 + message），供客户端稳定
     // 解析；未匹配路由不经认证中间件，404 形态不因认证状态改变。
@@ -94,7 +94,7 @@ async fn api_unknown_path_returns_unified_json_404() {
 
 /// Swagger UI 与 OpenAPI JSON 仅开发文档构建挂载（ADR-0005）。
 #[cfg(all(debug_assertions, feature = "dev-docs"))]
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn swagger_ui_browsable_and_openapi_json_fetchable() {
     use sisyphus_server::api::ApiDoc;
     use utoipa::OpenApi;
@@ -137,7 +137,7 @@ async fn swagger_ui_browsable_and_openapi_json_fetchable() {
 
 /// 默认产品构建与 release 保持原 fallback，不暴露开发文档。
 #[cfg(not(all(debug_assertions, feature = "dev-docs")))]
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn development_docs_are_not_served_in_product_build() {
     let app = common::test_app().await;
     std::fs::create_dir_all(&app.web).unwrap();
@@ -162,7 +162,7 @@ async fn development_docs_are_not_served_in_product_build() {
 /// tracer bullet 全链路（票 B2a-T4 AC + B2b-T1 实名操作人）：登录 →
 /// 建项目 → PUT 非法定义 422 + 结构化校验错误清单 → PUT 合法定义
 /// revision=1 → 再存 revision=2 → GET 读回与提交等价。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn definition_save_read_back_tracer_bullet() {
     let (app, cookie) = authed_app().await;
 
@@ -276,7 +276,7 @@ async fn definition_save_read_back_tracer_bullet() {
 }
 
 /// projects list / create / get 往返与错误面（票 B2a-T4 AC，已认证面）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn projects_round_trip() {
     let (app, cookie) = authed_app().await;
 
@@ -367,7 +367,7 @@ async fn projects_round_trip() {
 
 /// 项目设置 PATCH：字段缺省保持不变，显式 null 清除默认分支；写入后
 /// 返回真实项目行（含更新时间），并沿用 SCM/分支校验语义。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn project_patch_updates_metadata_with_patch_semantics() {
     let (app, cookie) = authed_app().await;
 
@@ -441,7 +441,7 @@ async fn project_patch_updates_metadata_with_patch_semantics() {
     assert_eq!(body_json(resp).await["code"], "VALIDATION_FAILED");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn project_patch_permission_surface_is_stable() {
     let (app, admin_cookie) = authed_app().await;
     let created = authed_post(
@@ -533,7 +533,7 @@ async fn project_patch_permission_surface_is_stable() {
 }
 
 /// pipeline 定义端点的寻径错误面与非法 JSON（已认证面）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn definition_endpoint_error_surface() {
     let (app, cookie) = authed_app().await;
 
@@ -588,7 +588,7 @@ async fn definition_endpoint_error_surface() {
 
 /// 跨项目流水线总览：服务端返回可见范围内的稳定排序清单与总数；空项目
 /// 不制造虚假条目，未认证请求仍由保护路由统一返回 401。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pipeline_list_returns_sorted_items_and_explicit_empty_shape() {
     let (app, cookie) = authed_app().await;
 
@@ -701,10 +701,10 @@ async fn pipeline_list_returns_sorted_items_and_explicit_empty_shape() {
 
 /// A database created before the Setup marker retains project management data
 /// and permissions when the current Server mounts it through persistence.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn prior_schema_project_management_survives_upgrade() {
     let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-    let dir = tempfile::tempdir_in(target).expect("data dir");
+    let dir = common::test_tempdir::tempdir_in(target).expect("data dir");
     let app = common::test_app_at(dir.path()).await;
     let admin = common::setup_and_login(&app).await;
 

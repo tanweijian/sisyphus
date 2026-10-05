@@ -17,6 +17,9 @@
 
 pub mod sqlite;
 
+#[path = "../../../tests/support/tempdir.rs"]
+pub mod test_tempdir;
+
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
@@ -33,6 +36,15 @@ use tower::ServiceExt;
 /// `custom_req` 换地址驱动 per-IP 键；Bearer 面用例复用同一地址形态）。
 pub const DEFAULT_PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 52000);
 
+/// Stop a test-owned background task before dropping its application and database.
+pub struct BackgroundTask(pub tokio::task::JoinHandle<()>);
+
+impl Drop for BackgroundTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// 进程内测试装配：TempDir 随结构体存活，测试结束才连同库文件一起清理。
 pub struct TestApp {
     /// One-time startup output captured by the test harness, never returned by an API.
@@ -48,7 +60,7 @@ pub struct TestApp {
     /// 只被 static_web 测试面消费；其余二进制里未读，故局部允许。
     #[allow(dead_code)]
     pub web: PathBuf,
-    _dir: Option<tempfile::TempDir>,
+    _dir: Option<test_tempdir::TempDir>,
 }
 
 /// 装配测试应用（全新临时数据目录，注册开关关——config 默认形态，票
@@ -59,7 +71,7 @@ pub async fn test_app() -> TestApp {
 
 /// 同 [`test_app`]，但显式给定注册开关（register 用例开启面的装配）。
 pub async fn test_app_with(registration_enabled: bool) -> TestApp {
-    let dir = tempfile::tempdir().expect("临时数据目录");
+    let dir = test_tempdir::tempdir().expect("临时数据目录");
     let mut app = test_app_at_with(dir.path(), registration_enabled).await;
     app._dir = Some(dir);
     app

@@ -10,6 +10,9 @@
 #[path = "common/sqlite.rs"]
 mod sqlite_fixture;
 
+#[path = "../../tests/support/tempdir.rs"]
+mod test_tempdir;
+
 use sisyphus_proto::agent::{
     ChannelMessage, DiskUsage, Handshake, Heartbeat, Version,
     agent_channel_client::AgentChannelClient, channel_message::Kind,
@@ -43,12 +46,12 @@ fn now_ms() -> i64 {
 
 /// 进程内装配：真实 store（临时库）+ 组合根状态。
 struct Harness {
-    _dir: tempfile::TempDir,
     state: sisyphus_server::Server,
+    _dir: test_tempdir::TempDir,
 }
 
 async fn harness() -> Harness {
-    let dir = tempfile::tempdir().expect("临时数据目录");
+    let dir = test_tempdir::tempdir().expect("临时数据目录");
     let pool = sqlite_fixture::migrated_pool(dir.path())
         .await
         .expect("bootstrap");
@@ -199,7 +202,7 @@ where
     panic!("条件在 5s 内未成立");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rejects_connection_without_token() {
     let h = harness().await;
     let (addr, handle) = spawn_grpc(h.state.clone()).await;
@@ -216,7 +219,7 @@ async fn rejects_connection_without_token() {
     handle.abort();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rejects_connection_with_wrong_or_disabled_token() {
     let h = harness().await;
     let (addr, handle) = spawn_grpc(h.state.clone()).await;
@@ -238,7 +241,7 @@ async fn rejects_connection_with_wrong_or_disabled_token() {
     handle.abort();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn valid_token_establishes_session_and_marks_online() {
     let h = harness().await;
     let (addr, handle) = spawn_grpc(h.state.clone()).await;
@@ -352,7 +355,7 @@ async fn valid_token_establishes_session_and_marks_online() {
     handle.abort();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn heartbeat_sweep_marks_stale_agents_offline() {
     // 在线判定语义（ADR-0007/0008：45s 无心跳判离线）的驱动面：把 Agent
     // 的 last_seen 拨到 45s 之前，跑一轮扫描即判离线（不依赖真实时钟）。

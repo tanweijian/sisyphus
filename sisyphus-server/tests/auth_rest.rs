@@ -17,7 +17,7 @@ const LOGIN_BODY: &str = r#"{ "username": "admin", "password": "admin-password-1
 const LOGIN_REMEMBER_BODY: &str =
     r#"{ "username": "admin", "password": "admin-password-1", "remember_me": true }"#;
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_token_is_private_and_grant_gates_every_setup_read_and_write() {
     let app = test_app().await;
     let token = app.setup_token.as_ref().unwrap();
@@ -131,7 +131,7 @@ async fn setup_token_is_private_and_grant_gates_every_setup_read_and_write() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_describes_effective_environment_paths_without_persisting_them() {
     use sisyphus_server::Server;
     use sisyphus_server::config::{Config, ConfigSource, Overrides, resolve_data_dir};
@@ -205,9 +205,9 @@ async fn setup_describes_effective_environment_paths_without_persisting_them() {
     assert!(!persisted.contains("retention_days = 45"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_retention_is_validated_persisted_and_loaded_after_restart() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::test_tempdir::tempdir().unwrap();
     let app = test_app_at(dir.path()).await;
     let cookie = setup_cookie(&app).await;
     let config = req_with_cookie(
@@ -261,9 +261,9 @@ async fn setup_retention_is_validated_persisted_and_loaded_after_restart() {
     assert!(!restarted.state.users.setup_needed().await.unwrap());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_verification_is_limited_and_restart_rotates_token() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::test_tempdir::tempdir().unwrap();
     let first = test_app_at(dir.path()).await;
     let old = first.setup_token.clone().unwrap();
     for _ in 0..5 {
@@ -365,7 +365,7 @@ async fn session_row(app: &TestApp, session_id: &str) -> SessionRowSnapshot {
 }
 
 /// 空库 setup 建首个全局 admin；用户表非空后一律 404（不暴露状态）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_creates_first_admin_then_404s_forever() {
     let app = test_app().await;
 
@@ -401,9 +401,9 @@ async fn setup_creates_first_admin_then_404s_forever() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_state_survives_restart_and_empty_users_table() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::test_tempdir::tempdir().unwrap();
     let app = test_app_at(dir.path()).await;
     assert_eq!(
         setup_complete(&app, SETUP_BODY).await.status(),
@@ -434,9 +434,9 @@ async fn setup_state_survives_restart_and_empty_users_table() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn existing_users_are_marked_initialized_by_migration() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::test_tempdir::tempdir().unwrap();
     let app = test_app_at(dir.path()).await;
     sqlx::query("INSERT INTO users (username, password_hash, is_admin, disabled, created_at, updated_at) VALUES ('old', 'hash', 1, 0, 1, 1)")
         .execute(&app.pool).await.unwrap();
@@ -462,7 +462,7 @@ async fn existing_users_are_marked_initialized_by_migration() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_setup_creates_one_admin_and_one_audit_event() {
     let app = test_app().await;
     let (a, b) = tokio::join!(
@@ -487,9 +487,9 @@ async fn concurrent_setup_creates_one_admin_and_one_audit_event() {
     assert_eq!((users, events), (1, 1));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_setup_persists_only_the_winning_request_settings() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::test_tempdir::tempdir().unwrap();
     let app = common::test_app_at(dir.path()).await;
     let cookie = setup_cookie(&app).await;
     let first_body = r#"{
@@ -538,7 +538,7 @@ async fn concurrent_setup_persists_only_the_winning_request_settings() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn audit_failure_rolls_back_admin_and_setup_state() {
     let app = test_app().await;
     sqlx::query("CREATE TRIGGER reject_setup_audit BEFORE INSERT ON audit_log BEGIN SELECT RAISE(FAIL, 'audit unavailable'); END")
@@ -567,7 +567,7 @@ async fn audit_failure_rolls_back_admin_and_setup_state() {
 }
 
 /// setup 输入校验：密码最小 8 位、用户名非空（422 统一校验形态）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_validates_min_password_and_username() {
     let app = test_app().await;
 
@@ -599,7 +599,7 @@ async fn setup_validates_min_password_and_username() {
 }
 
 /// login 成功换会话 cookie（属性钉死）；错密码/未知用户统一 401。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn login_sets_cookie_and_wrong_credentials_unified_401() {
     let app = test_app().await;
     setup_complete(&app, SETUP_BODY).await;
@@ -665,7 +665,7 @@ async fn login_sets_cookie_and_wrong_credentials_unified_401() {
 /// remember_me=true（票 #114）：30 天持久 cookie（Max-Age=2592000）+ 服务端
 /// 30 天滑动；中间件续发刷新 Max-Age 并按 30 天滑动。审计 login_success 不受
 /// 影响（成功即记，与 remember_me 无关）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn login_remember_me_sets_30day_persistent_session() {
     let app = test_app().await;
     setup_complete(&app, SETUP_BODY).await;
@@ -718,7 +718,7 @@ async fn login_remember_me_sets_30day_persistent_session() {
 }
 
 /// GET /auth/me：带 cookie 返回当前用户；无/坏 cookie 401。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn me_returns_current_user_or_401() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -743,7 +743,7 @@ async fn me_returns_current_user_or_401() {
 }
 
 /// logout 删会话行：原 cookie 即刻失效，响应清空 cookie。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn logout_invalidates_cookie_immediately() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -773,7 +773,7 @@ async fn logout_invalidates_cookie_immediately() {
 }
 
 /// 认证中间件全局面：未认证访问业务端点一律 401；放行面不拦。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn business_endpoints_require_auth_but_public_surface_open() {
     let app = test_app().await;
 
@@ -829,7 +829,7 @@ async fn business_endpoints_require_auth_but_public_surface_open() {
 }
 
 /// 滑动过期（Router 缝）：认证通过即顺延；过期 session 认证失败。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn session_slides_on_auth_and_expired_fails() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -885,9 +885,9 @@ async fn session_slides_on_auth_and_expired_fails() {
 }
 
 /// 重启不掉线（Router 缝）：同一数据目录重开装配，旧 cookie 仍有效。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn session_survives_router_reassembly() {
-    let dir = tempfile::tempdir().expect("临时数据目录");
+    let dir = common::test_tempdir::tempdir().expect("临时数据目录");
     sisyphus_server::config::Config::load(
         dir.path().to_path_buf(),
         Default::default(),

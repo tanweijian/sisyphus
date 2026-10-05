@@ -761,7 +761,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_probe_replays_programmed_sequence() {
         let probe = FakeProbe::new();
         probe.push_head(Some("abc"));
@@ -780,7 +780,7 @@ mod tests {
         assert_eq!(probe.pending(), 0, "已消费尽");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_probe_empty_queue_falls_back_to_none() {
         let probe = FakeProbe::new();
         assert_eq!(probe.probe_head(&proj()).await.expect("兜底"), None);
@@ -879,7 +879,7 @@ mod tests {
         assert_eq!(parse_default_branch(""), None);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn svn_probe_missing_binary_is_clear_error() {
         let bins = ScmBins {
             git: "git".into(),
@@ -970,9 +970,9 @@ mod tests {
         (bare, sha)
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn git_ls_remote_head_returns_sha_and_default_branch() {
-        let dir = tempfile::tempdir().expect("临时目录");
+        let dir = crate::test_tempdir::tempdir().expect("临时目录");
         let (bare, sha) = make_bare_git_repo(dir.path(), "repo");
         let bins = ScmBins::default();
         let (head, default_branch) = git_ls_remote_head(&bare.to_string_lossy(), None, &bins)
@@ -982,9 +982,9 @@ mod tests {
         assert_eq!(default_branch.as_deref(), Some("main"), "默认分支 = main");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn git_ls_remote_branches_lists_all_branches_and_default() {
-        let dir = tempfile::tempdir().expect("临时目录");
+        let dir = crate::test_tempdir::tempdir().expect("临时目录");
         let (bare, sha) = make_bare_git_repo(dir.path(), "repo");
         let bins = ScmBins::default();
         let (branches, default_branch) =
@@ -999,7 +999,7 @@ mod tests {
         assert_eq!(default_branch.as_deref(), Some("main"), "默认分支 main");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn git_probe_missing_binary_is_clear_error() {
         let bins = ScmBins {
             git: "sisyphus-no-such-git-zzz".into(),
@@ -1015,9 +1015,9 @@ mod tests {
         assert!(err.message().contains("缺") && err.message().contains("git"));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn git_probe_bad_url_error_does_not_echo_credentials() {
-        let dir = tempfile::tempdir().expect("临时目录");
+        let dir = crate::test_tempdir::tempdir().expect("临时目录");
         let bins = ScmBins::default();
         // 不存在的本地路径 → 仓库不可达；带凭据（含已知密码）探测。
         let cred = PlainScmCred::new("alice".into(), "hunter2-secret-pw".into());
@@ -1046,9 +1046,11 @@ mod tests {
     use sisyphus_store::projects::scm_credentials::ScmCredentialRepo;
     use sqlx::SqlitePool;
 
-    /// 已迁移库 + 空白项目（scm_url 后填），返回 (pool, master_key, project_id)。
-    async fn probe_fixture(scm_url: String) -> (SqlitePool, MasterKey, i64) {
-        let dir = tempfile::tempdir().expect("临时目录");
+    /// 已迁移库 + 空白项目（scm_url 后填），返回 (dir, pool, master_key, project_id)。
+    async fn probe_fixture(
+        scm_url: String,
+    ) -> (crate::test_tempdir::TempDir, SqlitePool, MasterKey, i64) {
+        let dir = crate::test_tempdir::tempdir().expect("临时目录");
         config::Config::load(
             dir.path().to_path_buf(),
             config::Overrides::default(),
@@ -1067,12 +1069,8 @@ mod tests {
             })
             .await
             .expect("建项目");
-        // TempDir 活到测试结束：存进静态槽。
-        PROBE_LEAK.lock().expect("leak").push(dir);
-        (pool, MasterKey::generate(), project.id)
+        (dir, pool, MasterKey::generate(), project.id)
     }
-
-    static PROBE_LEAK: std::sync::Mutex<Vec<tempfile::TempDir>> = std::sync::Mutex::new(Vec::new());
 
     async fn make_project_with_id(pool: &SqlitePool, id: i64) -> Project {
         ProjectRepo::new(pool.clone())
@@ -1082,11 +1080,12 @@ mod tests {
             .unwrap()
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn system_probe_returns_head_for_public_local_repo() {
-        let dir = tempfile::tempdir().expect("临时目录");
+        let dir = crate::test_tempdir::tempdir().expect("临时目录");
         let (bare, sha) = make_bare_git_repo(dir.path(), "repo");
-        let (pool, key, project_id) = probe_fixture(bare.to_string_lossy().into_owned()).await;
+        let (_data_dir, pool, key, project_id) =
+            probe_fixture(bare.to_string_lossy().into_owned()).await;
         let project = make_project_with_id(&pool, project_id).await;
         let probe = SystemScmProbe::new(ScmCredentialRepo::new(pool), key, ScmBins::default());
         let head = probe.probe_head(&project).await.expect("探测应成功");
@@ -1094,11 +1093,12 @@ mod tests {
         let _ = dir; // bare 在 dir 下，但 dir 独立于 fixture 的 temp dir。
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn system_probe_with_stored_credential_still_works_on_local_repo() {
-        let dir = tempfile::tempdir().expect("临时目录");
+        let dir = crate::test_tempdir::tempdir().expect("临时目录");
         let (bare, sha) = make_bare_git_repo(dir.path(), "repo");
-        let (pool, key, project_id) = probe_fixture(bare.to_string_lossy().into_owned()).await;
+        let (_data_dir, pool, key, project_id) =
+            probe_fixture(bare.to_string_lossy().into_owned()).await;
         // 存一份凭据（加密）；本地裸仓库免认证，凭据递送不破坏探测。
         let blob = encrypt(&key, b"some-token").expect("加密");
         ScmCredentialRepo::new(pool.clone())
@@ -1112,9 +1112,10 @@ mod tests {
         let _ = dir;
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn system_probe_missing_binary_is_clear_error_message() {
-        let (pool, key, project_id) = probe_fixture("https://example.com/repo".into()).await;
+        let (_data_dir, pool, key, project_id) =
+            probe_fixture("https://example.com/repo".into()).await;
         let project = make_project_with_id(&pool, project_id).await;
         let probe = SystemScmProbe::new(
             ScmCredentialRepo::new(pool),

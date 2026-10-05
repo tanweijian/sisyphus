@@ -58,7 +58,7 @@ async fn trigger(app: &common::TestApp, cookie: &str, pipeline: &str) -> i64 {
         .expect("build_id")
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stats_aggregate_real_build_rows_and_empty_terminal_values() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -131,7 +131,7 @@ async fn stats_aggregate_real_build_rows_and_empty_terminal_values() {
     assert!(empty["latest_build"].is_null());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stats_clamp_window_and_reject_missing_pipeline_or_auth() {
     let app = test_app().await;
     let unauthenticated = common::get(&app, "/api/v1/projects/demo/pipelines/main/stats").await;

@@ -362,7 +362,6 @@ fn s3_cfg(addr: SocketAddr, bucket: &str, key: &str, secret: &str) -> S3Config {
 }
 
 struct Harness {
-    _dir: tempfile::TempDir,
     app: common::TestApp,
     cookie: String,
     agent_token: String,
@@ -370,6 +369,7 @@ struct Harness {
     job_a: i64,
     job_b: i64,
     mock: Mock,
+    _dir: common::test_tempdir::TempDir,
 }
 
 async fn harness() -> Harness {
@@ -397,7 +397,7 @@ async fn harness_with_setup_mode(
     via_setup: bool,
 ) -> Harness {
     let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-    let dir = tempfile::tempdir_in(target).expect("临时数据目录");
+    let dir = common::test_tempdir::tempdir_in(target).expect("临时数据目录");
     let pool = common::sqlite::migrated_pool(dir.path())
         .await
         .expect("bootstrap");
@@ -657,7 +657,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn complete_retries_after_ready_metadata_commit_fails() {
     let h = harness().await;
     let bytes = b"retry-publication";
@@ -735,7 +735,7 @@ fn two_frame_log_archive(job_id: i64) -> (Vec<u8>, serde_json::Value) {
     (archive, index)
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn log_archive_grant_only_signs_a_temporary_log_object() {
     let h = harness().await;
     let bytes = b"SYLOGA01";
@@ -757,7 +757,7 @@ async fn log_archive_grant_only_signs_a_temporary_log_object() {
     assert!(!url.contains("/logs/final/"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn log_backlog_keeps_pending_visible_and_pages_historical_loss() {
     let h = harness().await;
     sqlx::query(
@@ -798,7 +798,7 @@ async fn log_backlog_keeps_pending_visible_and_pages_historical_loss() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_log_grant_preserves_last_information_when_body_never_arrives() {
     let h = harness_with_limits_and_backend(
         sisyphus_server::api::ArtifactTransferLimits::default(),
@@ -837,7 +837,7 @@ async fn local_log_grant_preserves_last_information_when_body_never_arrives() {
     assert_eq!(lost["size"], bytes.len());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn administrator_marks_pending_logs_lost_with_audit_and_no_execution_change() {
     let h = harness().await;
     JobRepo::new(h.app.pool.clone())
@@ -915,7 +915,7 @@ async fn administrator_marks_pending_logs_lost_with_audit_and_no_execution_chang
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn log_retention_starts_at_execution_end_and_retries_do_not_extend_it() {
     let h = harness().await;
     let now = std::time::SystemTime::now()
@@ -952,7 +952,7 @@ async fn log_retention_starts_at_execution_end_and_retries_do_not_extend_it() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn artifact_cleanup_cannot_remove_a_log_with_a_longer_independent_retention() {
     let h = harness().await;
     let now = std::time::SystemTime::now()
@@ -1011,7 +1011,7 @@ async fn artifact_cleanup_cannot_remove_a_log_with_a_longer_independent_retentio
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn configured_local_backend_keeps_artifacts_and_logs_local_when_s3_exists() {
     let h = harness_with_limits_and_backend(
         sisyphus_server::api::ArtifactTransferLimits::default(),
@@ -1116,7 +1116,7 @@ async fn configured_local_backend_keeps_artifacts_and_logs_local_when_s3_exists(
     assert_eq!(common::body_text(response).await, "one\ntwo\n");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_selected_local_backend_survives_restart_and_stores_new_log_locally() {
     let h = harness_with_setup_mode(
         sisyphus_server::api::ArtifactTransferLimits::default(),
@@ -1186,7 +1186,7 @@ async fn setup_selected_local_backend_survives_restart_and_stores_new_log_locall
     assert_eq!(common::body_text(old_archive).await, "one\ntwo\n");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_default_s3_backend_survives_restart_and_stores_new_log_in_s3() {
     let h = harness_with_setup_mode(
         sisyphus_server::api::ArtifactTransferLimits::default(),
@@ -1254,7 +1254,7 @@ async fn setup_default_s3_backend_survives_restart_and_stores_new_log_in_s3() {
     assert_eq!(common::body_text(old_archive).await, "one\ntwo\n");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn s3_log_archive_is_immutable_and_downloaded_through_server() {
     let h = harness().await;
     let (archive, index) = two_frame_log_archive(h.job_a);
@@ -1341,7 +1341,7 @@ async fn s3_log_archive_is_immutable_and_downloaded_through_server() {
     assert!(!text.contains("id: 0"), "不回放游标之前事件：{text}");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_log_completions_cannot_damage_ready_archive() {
     let h = harness().await;
     let (archive, index) = two_frame_log_archive(h.job_a);
@@ -1399,7 +1399,7 @@ async fn concurrent_log_completions_cannot_damage_ready_archive() {
     assert_eq!(h.mock.objects.lock().unwrap().get(&key), Some(&archive));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn interrupted_log_publish_candidate_is_reclaimed_after_switch_to_local() {
     let h = harness().await;
     let (archive, index) = two_frame_log_archive(h.job_a);
@@ -1475,7 +1475,7 @@ async fn interrupted_log_publish_candidate_is_reclaimed_after_switch_to_local() 
     assert_eq!(remaining, 1, "保留 key 墓碑以回收迟到的 S3 复制");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn late_log_copy_after_retention_is_reclaimed_on_next_sweep() {
     let h = harness().await;
     let (archive, index) = two_frame_log_archive(h.job_a);
@@ -1561,7 +1561,7 @@ async fn late_log_copy_after_retention_is_reclaimed_on_next_sweep() {
     assert!(!h.mock.objects.lock().unwrap().contains_key(&key));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn uncertain_log_copy_failure_keeps_candidate_tombstone() {
     let h = harness().await;
     let (archive, index) = two_frame_log_archive(h.job_a);
@@ -1601,7 +1601,7 @@ async fn uncertain_log_copy_failure_keeps_candidate_tombstone() {
     assert!(!h.mock.objects.lock().unwrap().contains_key(&key));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn s3_read_failure_does_not_signal_completed_sse_history() {
     let h = harness().await;
     let (archive, index) = two_frame_log_archive(h.job_a);
@@ -1646,7 +1646,7 @@ async fn s3_read_failure_does_not_signal_completed_sse_history() {
     assert!(first.is_err(), "归档故障不可误报为 job_end: {first:?}");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn directory_set_binds_uploads_and_publishes_only_complete_manifest() {
     let h = harness().await;
     let bytes = b"abc";
@@ -1799,7 +1799,7 @@ async fn directory_set_binds_uploads_and_publishes_only_complete_manifest() {
     assert_eq!(missing["items"][0]["entries"][1]["state"], "missing");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn directory_manifest_rejects_portable_path_conflicts_and_supports_empty_root() {
     let h = harness().await;
     let create = format!("/api/v1/agent/artifacts/{}/sets", h.job_a);
@@ -1864,7 +1864,7 @@ fn http_client() -> reqwest::Client {
 
 /// 票 #123 主路径：声明内小文件经临时 key 直传，Server 校验复制后才 ready，
 /// viewer 拿短期下载 URL；完成前不可见，最终 key 从未出现在 PUT URL 里。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn s3_single_file_is_ready_only_after_temp_copy() {
     let h = harness().await;
     let bytes = b"s3-artifact-payload";
@@ -2025,7 +2025,7 @@ async fn s3_single_file_is_ready_only_after_temp_copy() {
 
 /// #128：后台删除失败可见，显式重试后幂等完成；成功前保留正文元数据，
 /// 成功后同时移除 S3 对象和正文元数据。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queued_build_deletion_reports_failure_and_retries_idempotently() {
     let h = harness().await;
     let object_key = "prod/artifacts/final/manual-delete";
@@ -2135,7 +2135,7 @@ async fn queued_build_deletion_reports_failure_and_retries_idempotently() {
 
 /// #128：构建清理必须中止仍在传输的 multipart 会话，并裁剪临时会话与
 /// pending 元数据，不能只删除已经发布的最终对象。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn build_deletion_aborts_pending_multipart_uploads() {
     let h = harness_with_limits(sisyphus_server::api::ArtifactTransferLimits {
         single_file_limit: 100,
@@ -2210,7 +2210,7 @@ async fn build_deletion_aborts_pending_multipart_uploads() {
 
 /// #128：单 PUT 已写入但尚未 complete 的临时对象同样属于构建空间，清理
 /// 不能只看 artifacts.path 指向的最终键。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn build_deletion_removes_pending_single_upload_object() {
     let h = harness().await;
     let grant = agent_post_json(
@@ -2285,7 +2285,7 @@ async fn build_deletion_removes_pending_single_upload_object() {
 
 /// #128：任务一旦被认领，枚举目标失败也必须持久化为 failed，不能永久
 /// 卡在 running 而失去重试入口。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deletion_target_lookup_error_is_recorded_as_failed() {
     let h = harness().await;
     h.app
@@ -2320,7 +2320,7 @@ async fn deletion_target_lookup_error_is_recorded_as_failed() {
 
 /// #128：S3 删除成功后若元数据事务失败，任务同样回到 failed，保留可见
 /// 错误与重试入口。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deletion_completion_error_is_recorded_as_failed() {
     let h = harness().await;
     let project_id: i64 = sqlx::query_scalar("SELECT id FROM projects WHERE name = 'demo'")
@@ -2381,7 +2381,7 @@ async fn deletion_completion_error_is_recorded_as_failed() {
 
 /// #128：只允许项目管理员删除整个产物集；运行中构建拒绝清理，受理后整集
 /// 立即停止列举和签 URL，后台完成后对象与集合元数据一并移除。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn artifact_set_delete_is_whole_set_only_and_rejects_live_build() {
     let h = harness().await;
     let set_id = sqlx::query(
@@ -2492,7 +2492,7 @@ async fn artifact_set_delete_is_whole_set_only_and_rejects_live_build() {
 
 /// #128：项目删除由全局管理员发起，受理后立即冻结项目授权；后台清理 S3、
 /// 旧本地产物与日志，清理期间和完成后均可在全局删除状态面追踪，并写审计。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn project_delete_freezes_access_and_cleans_all_owned_data() {
     let h = harness().await;
     let project_id: i64 = sqlx::query_scalar("SELECT id FROM projects WHERE name = 'demo'")
@@ -2691,7 +2691,7 @@ async fn project_delete_freezes_access_and_cleans_all_owned_data() {
 }
 
 /// #128：未配置 S3 的部署也能完成项目清理；空远端对象集不应被当作配置错误。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn project_delete_without_s3_completes_local_cleanup() {
     let mut h = harness().await;
     h.app.state.s3 = None;
@@ -2747,7 +2747,7 @@ async fn project_delete_without_s3_completes_local_cleanup() {
 
 /// #124：超过阈值后 multipart 上传，且超过单次复制边界后 multipart copy；
 /// ready 后旧分片 URL 已失效，不能改写最终对象。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn large_file_uses_multipart_upload_and_copy_and_rejects_replay() {
     let h = harness_with_limits(sisyphus_server::api::ArtifactTransferLimits {
         single_file_limit: 100,
@@ -2843,7 +2843,7 @@ async fn large_file_uses_multipart_upload_and_copy_and_rejects_replay() {
 }
 
 /// 过期 pending 会话在再次申请前被 abort；旧分片 URL 随即失效，新会话可重试。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn expired_multipart_upload_is_aborted_before_retry() {
     let h = harness_with_limits(sisyphus_server::api::ArtifactTransferLimits {
         single_file_limit: 100,
@@ -2880,7 +2880,7 @@ async fn expired_multipart_upload_is_aborted_before_retry() {
 }
 
 /// 单文件与单任务限额都在签发任何 S3 写 URL 前拒绝。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn transfer_limits_reject_before_upload_grant() {
     let h = harness_with_limits(sisyphus_server::api::ArtifactTransferLimits {
         single_file_limit: 10,
@@ -2922,7 +2922,7 @@ async fn transfer_limits_reject_before_upload_grant() {
 }
 
 /// 完整清单的合计限额在第一个写 URL 签发之前拒绝。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn preflight_rejects_task_total_before_any_transfer() {
     let h = harness_with_limits(sisyphus_server::api::ArtifactTransferLimits {
         single_file_limit: 10,
@@ -2947,7 +2947,7 @@ async fn preflight_rejects_task_total_before_any_transfer() {
 }
 
 /// 不能先申请较小的写许可，再在 complete 声明超限大小绕过限额。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn complete_rejects_size_changed_after_grant() {
     let h = harness_with_limits(sisyphus_server::api::ArtifactTransferLimits {
         single_file_limit: 10,
@@ -3017,7 +3017,7 @@ async fn agent_download(
 }
 
 /// 声明的 SHA-256 与临时对象不符时不发布，并清理临时对象。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn complete_rejects_hash_mismatch_and_cleans_tmp() {
     let h = harness().await;
     let bytes = b"s3-artifact-payload";
@@ -3070,7 +3070,7 @@ async fn complete_rejects_hash_mismatch_and_cleans_tmp() {
 }
 
 /// 未在任务上传声明内的产物名不得签发 URL。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn undeclared_upload_is_rejected() {
     let h = harness().await;
     let resp = agent_post_json(
@@ -3086,7 +3086,7 @@ async fn undeclared_upload_is_rejected() {
 }
 
 /// 未认证不能列举或下载；无项目角色与不存在同形 404。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unauthorized_cannot_list_or_download() {
     let h = harness().await;
     let bytes = b"s3-artifact-payload";
@@ -3156,7 +3156,7 @@ async fn unauthorized_cannot_list_or_download() {
 }
 
 /// 配置 S3 后旧本地产物仍可从构建详情读取。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_artifact_still_readable_when_s3_configured() {
     let h = harness().await;
     let bytes = b"legacy-local";
@@ -3195,7 +3195,7 @@ async fn local_artifact_still_readable_when_s3_configured() {
 }
 
 /// Setup saves the backend, and a restarted application routes only new uploads to S3.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_restart_keeps_old_local_artifact_and_sends_new_upload_to_s3() {
     let h = harness_with_setup_mode(
         sisyphus_server::api::ArtifactTransferLimits::default(),
@@ -3290,7 +3290,7 @@ async fn setup_restart_keeps_old_local_artifact_and_sends_new_upload_to_s3() {
 }
 
 /// S3 产物不按本地 30 天保留期清理。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn s3_artifact_survives_local_retention_sweep() {
     let h = harness().await;
     let bytes = b"keep-me";
@@ -3352,7 +3352,7 @@ fn crate_now_far_future() -> i64 {
     i64::MAX / 2
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn s3_object_contract_streams_and_reports_missing_objects() {
     let (addr, mock) = spawn_mock("good-key", "sisy").await;
     let store = S3Client::new(&s3_cfg(addr, "sisy", "good-key", "secret")).unwrap();

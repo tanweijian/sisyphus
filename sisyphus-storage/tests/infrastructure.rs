@@ -1,4 +1,7 @@
 //! Generic SQLite migration/backup contract, independent of business schema.
+#[path = "../../tests/support/tempdir.rs"]
+mod test_tempdir;
+
 use std::{borrow::Cow, path::Path};
 
 use sisyphus_storage::database::{BACKUPS_DIR, DB_FILE_NAME, SqliteDatabase};
@@ -9,11 +12,11 @@ use sqlx::{
 
 static MIGRATIONS: Migrator = sqlx::migrate!("./tests/fixtures/infrastructure");
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn injected_upgrade_preserves_rows_and_backs_up_only_pending_migrations() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
     std::fs::create_dir_all(&root).unwrap();
-    let dir = tempfile::tempdir_in(root).unwrap();
+    let dir = test_tempdir::tempdir_in(root).unwrap();
     let prior = Migrator {
         migrations: Cow::Owned(vec![MIGRATIONS.migrations[0].clone()]),
         ignore_missing: false,

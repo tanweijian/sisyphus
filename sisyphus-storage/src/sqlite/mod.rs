@@ -146,11 +146,11 @@ pub fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn caller_supplies_migrations_and_transactions_roll_back() {
         static MIGRATIONS: Migrator = sqlx::migrate!("./tests/fixtures/infrastructure");
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-        let dir = tempfile::tempdir_in(root).expect("data directory");
+        let dir = crate::test_tempdir::tempdir_in(root).expect("data directory");
         let database = crate::database::SqliteDatabase::open(dir.path(), &MIGRATIONS)
             .await
             .expect("injected migration");

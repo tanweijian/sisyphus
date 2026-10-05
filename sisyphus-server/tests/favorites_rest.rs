@@ -72,7 +72,7 @@ async fn save_pipeline(app: &common::TestApp, cookie: &str, pipeline: &str) {
     assert_eq!(response.status(), StatusCode::OK);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn authenticated_user_starts_with_empty_favorites() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -90,7 +90,7 @@ async fn authenticated_user_starts_with_empty_favorites() {
     assert_eq!(body_json(response).await, serde_json::json!([]));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn adding_existing_pipeline_persists_it_in_the_current_users_list() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -124,7 +124,7 @@ async fn adding_existing_pipeline_persists_it_in_the_current_users_list() {
     assert!(favorites[0]["latest_build"].is_null());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn adding_the_same_favorite_twice_is_idempotent() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -154,7 +154,7 @@ async fn adding_the_same_favorite_twice_is_idempotent() {
     assert_eq!(body_json(listed).await.as_array().map(Vec::len), Some(1));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn removing_a_favorite_is_idempotent() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -194,7 +194,7 @@ async fn removing_a_favorite_is_idempotent() {
     assert_eq!(body_json(listed).await, serde_json::json!([]));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn favorite_requires_project_visibility_and_is_private_to_its_owner() {
     let app = test_app().await;
     let admin = setup_and_login(&app).await;
@@ -257,7 +257,7 @@ async fn favorite_requires_project_visibility_and_is_private_to_its_owner() {
     assert_eq!(body_json(admin_list).await, serde_json::json!([]));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn favorite_becomes_hidden_when_project_access_is_revoked() {
     let app = test_app().await;
     let admin = setup_and_login(&app).await;
@@ -305,7 +305,7 @@ async fn favorite_becomes_hidden_when_project_access_is_revoked() {
     assert_eq!(body_json(listed).await, serde_json::json!([]));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn favorite_list_tracks_the_latest_real_build() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -385,7 +385,7 @@ async fn favorite_list_tracks_the_latest_real_build() {
     assert_eq!(latest["finished_at"], serde_json::Value::Null);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_duplicate_adds_create_one_favorite() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -419,9 +419,9 @@ async fn concurrent_duplicate_adds_create_one_favorite() {
     assert_eq!(body_json(listed).await.as_array().map(Vec::len), Some(1));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn favorites_survive_server_reassembly() {
-    let dir = tempfile::tempdir().expect("临时数据目录");
+    let dir = common::test_tempdir::tempdir().expect("临时数据目录");
     let app = common::test_app_at(dir.path()).await;
     let cookie = setup_and_login(&app).await;
     create_project(&app, &cookie).await;
@@ -450,7 +450,7 @@ async fn favorites_survive_server_reassembly() {
     assert_eq!(body_json(listed).await[0]["pipeline"], "main");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn add_rejects_missing_pipeline_and_all_endpoints_require_authentication() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;

@@ -39,15 +39,22 @@ fn version() -> Version {
 
 /// 进程内装配：真实 store + 组合根 + REST router + 真实调度循环 + 真实 gRPC。
 struct Harness {
-    _dir: tempfile::TempDir,
     app: TestApp,
     _sched: tokio::task::JoinHandle<()>,
     grpc_addr: std::net::SocketAddr,
     grpc_handle: tokio::task::JoinHandle<()>,
+    _dir: common::test_tempdir::TempDir,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self._sched.abort();
+        self.grpc_handle.abort();
+    }
 }
 
 async fn harness() -> Harness {
-    let dir = tempfile::tempdir().expect("临时数据目录");
+    let dir = common::test_tempdir::tempdir().expect("临时数据目录");
     let pool = common::sqlite::migrated_pool(dir.path())
         .await
         .expect("bootstrap");
@@ -290,7 +297,7 @@ async fn build_status(h: &Harness, number: i64) -> BuildStatus {
 }
 
 /// Spec B2c tracer bullet：触发 → 终态 → 从失败重跑 attempt+1 → 续跑至成功。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b2c_tracer_bullet_full_chain() {
     let h = harness().await;
 
@@ -453,7 +460,7 @@ async fn b2c_tracer_bullet_full_chain() {
 /// AC：POST 取消运行中构建经通道下发 CancelBuild——REST cancel → engine
 /// DB 迁移 + 发 BuildStatus{Cancelled} 事件 → sched 经通道向在途任务下发
 /// CancelBuild（与 fail-fast 同款事件路径），fake Agent 收到取消帧。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rest_cancel_running_build_dispatches_cancel_to_agent() {
     let h = harness().await;
     let admin = common::setup_and_login(&h.app).await;

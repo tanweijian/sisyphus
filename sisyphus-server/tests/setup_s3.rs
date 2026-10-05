@@ -35,12 +35,12 @@ async fn mock_bucket() -> String {
     format!("http://{address}")
 }
 
-fn repo_dir() -> tempfile::TempDir {
+fn repo_dir() -> common::test_tempdir::TempDir {
     let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-    tempfile::tempdir_in(target).unwrap()
+    common::test_tempdir::tempdir_in(target).unwrap()
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn build_data_backend_requires_s3_and_can_be_corrected_before_setup_completes() {
     let dir = repo_dir();
     let app = test_app_at(dir.path()).await;
@@ -102,7 +102,7 @@ async fn build_data_backend_requires_s3_and_can_be_corrected_before_setup_comple
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_and_environment_backend_settings_are_read_only_and_never_persisted_by_setup() {
     let dir = repo_dir();
     let env = Overrides {
@@ -172,7 +172,7 @@ async fn cli_and_environment_backend_settings_are_read_only_and_never_persisted_
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invalid_s3_can_be_retried_then_activates_after_restart() {
     let dir = repo_dir();
     let app = test_app_at(dir.path()).await;
@@ -281,7 +281,7 @@ async fn invalid_s3_can_be_retried_then_activates_after_restart() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn partial_environment_override_is_redacted_and_read_only() {
     let dir = repo_dir();
     let endpoint = mock_bucket().await;
@@ -344,7 +344,7 @@ async fn partial_environment_override_is_redacted_and_read_only() {
     assert!(!saved.contains("other"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn existing_s3_objects_block_a_new_backend_identity() {
     let dir = repo_dir();
     Config::load(

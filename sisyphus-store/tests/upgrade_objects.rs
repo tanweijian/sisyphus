@@ -1,5 +1,8 @@
 //! Upgrade packages are observed through the persistence object workflow.
 
+#[path = "../../tests/support/tempdir.rs"]
+mod test_tempdir;
+
 use futures::{StreamExt, stream};
 use sisyphus_store::{
     SqliteStore,
@@ -39,10 +42,10 @@ async fn read(mut stream: ObjectStream) -> Vec<u8> {
     bytes
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn uploaded_package_is_listed_and_downloaded_with_measured_metadata() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-    let dir = tempfile::tempdir_in(root).expect("data dir");
+    let dir = test_tempdir::tempdir_in(root).expect("data dir");
     let persistence = SqliteStore::open(dir.path()).await.expect("open");
     let packages = persistence
         .upgrade_package_store(LocalObjectStore::new(dir.path().join("upgrade-packages")));
@@ -59,10 +62,10 @@ async fn uploaded_package_is_listed_and_downloaded_with_measured_metadata() {
     assert_eq!(read(stream).await, b"abc");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn interrupted_upload_keeps_existing_package_and_never_publishes_new_metadata() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-    let dir = tempfile::tempdir_in(root).expect("data dir");
+    let dir = test_tempdir::tempdir_in(root).expect("data dir");
     let persistence = SqliteStore::open(dir.path()).await.expect("open");
     let objects = LocalObjectStore::new(dir.path().join("upgrade-packages"));
     let packages = persistence.upgrade_package_store(objects.clone());
@@ -122,20 +125,20 @@ async fn replacement_and_deletion_contract(
     ));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn replacement_and_deletion_remove_metadata_and_body() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-    let dir = tempfile::tempdir_in(root).expect("data dir");
+    let dir = test_tempdir::tempdir_in(root).expect("data dir");
     let persistence = SqliteStore::open(dir.path()).await.expect("open");
     let objects = LocalObjectStore::new(dir.path().join("upgrade-packages"));
     replacement_and_deletion_contract(persistence.upgrade_package_store(objects.clone()), objects)
         .await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unsafe_package_names_never_publish_metadata_or_objects() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-    let dir = tempfile::tempdir_in(root).expect("data dir");
+    let dir = test_tempdir::tempdir_in(root).expect("data dir");
     let persistence = SqliteStore::open(dir.path()).await.expect("open");
     let objects = LocalObjectStore::new(dir.path().join("upgrade-packages"));
     let packages = persistence.upgrade_package_store(objects.clone());
@@ -152,7 +155,7 @@ async fn unsafe_package_names_never_publish_metadata_or_objects() {
     assert!(objects.list("").await.expect("objects").is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields"]
 async fn postgres_replacement_and_deletion_follow_same_object_contract() {
     let field = |name: &str| {
@@ -169,7 +172,7 @@ async fn postgres_replacement_and_deletion_follow_same_object_contract() {
         ca_path: None,
     };
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-    let dir = tempfile::tempdir_in(root).expect("data dir");
+    let dir = test_tempdir::tempdir_in(root).expect("data dir");
     let persistence = sisyphus_store::PostgresStore::open(
         &connection,
         &dir.path().join("installation.id"),

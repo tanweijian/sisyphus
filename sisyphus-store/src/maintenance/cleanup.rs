@@ -531,7 +531,7 @@ mod tests {
 
     /// 临时库装配：Config::load（建 artifacts/ 布局）+ bootstrap（迁移含
     /// 0011 logs / 0012 artifacts / 0016 索引）+ 项目行。
-    async fn fixture() -> (tempfile::TempDir, SqlitePool, std::path::PathBuf) {
+    async fn fixture() -> (crate::test_tempdir::TempDir, SqlitePool, std::path::PathBuf) {
         let dir = crate::test_support::tempdir().expect("临时数据目录");
         crate::test_support::prepare_layout(dir.path()).expect("目录布局");
         let pool = crate::test_support::bootstrap(dir.path())
@@ -629,7 +629,7 @@ mod tests {
 
     /// AC（票 #78）：per-build 保留边界——29 天留 / 31 天删；日志与产物一起
     /// 裁（同一构建是一个整体）；构建记录保留。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sweep_deletes_expired_build_and_keeps_fresh_and_records() {
         let (dir, pool, artifacts_root) = fixture().await;
         let (fresh, fresh_job) = create_build(&pool, 1, "release", 1).await;
@@ -704,7 +704,7 @@ mod tests {
     }
 
     /// #121：混合后端构建清理只裁剪旧本地产物，不把 S3 记录当成本地路径。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sweep_preserves_non_local_artifacts_in_mixed_build() {
         let (dir, pool, artifacts_root) = fixture().await;
         let (build_id, job_id) = create_build(&pool, 1, "release", 1).await;
@@ -748,7 +748,7 @@ mod tests {
     }
 
     /// AC：产物与日志互为裁剪触发器——构建只有产物过期（无日志）也应被清。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sweep_picks_up_build_with_only_expired_artifacts() {
         let (dir, pool, artifacts_root) = fixture().await;
         let only_artifact = create_build(&pool, 1, "release", 1).await;
@@ -769,7 +769,7 @@ mod tests {
     }
 
     /// AC：清理不触碰 backups/ 迁移备份目录（删产物不碰备份，ADR-0010）。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sweep_leaves_backups_untouched() {
         let (dir, pool, artifacts_root) = fixture().await;
         let expired = create_build(&pool, 1, "release", 1).await;
@@ -797,7 +797,7 @@ mod tests {
     }
 
     /// AC：无过期数据时扫描是 no-op（每日空转不删任何东西）。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sweep_noop_when_nothing_expired() {
         let (dir, pool, artifacts_root) = fixture().await;
         let b = create_build(&pool, 1, "release", 1).await;
@@ -810,7 +810,7 @@ mod tests {
         let _ = dir;
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sweep_never_removes_running_build_data_or_pending_archive() {
         let (dir, pool, artifacts_root) = fixture().await;
         let (build_id, job_id) = create_build(&pool, 1, "release", 1).await;
@@ -876,7 +876,7 @@ mod tests {
 
     /// AC：手动删构建（REST DELETE）复用同一裁剪——无论新旧立即全删日志 +
     /// 产物 + 回收空目录；构建记录保留（ADR-0013 语义）。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn delete_build_data_purges_whole_build_keeps_record() {
         let (dir, pool, artifacts_root) = fixture().await;
         let b = create_build(&pool, 1, "release", 1).await;
@@ -895,7 +895,7 @@ mod tests {
         let _ = dir;
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn delete_build_data_rejects_running_build_without_touching_data() {
         let (dir, pool, artifacts_root) = fixture().await;
         let (build_id, job_id) = create_build(&pool, 1, "release", 1).await;
@@ -941,7 +941,7 @@ mod tests {
     }
 
     /// AC：手动删构建幂等——不存在的构建返回空报告（不炸）。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn delete_build_data_on_missing_build_is_noop() {
         let (dir, pool, artifacts_root) = fixture().await;
         let report = delete_build_data(&pool, &artifacts_root, 9999)

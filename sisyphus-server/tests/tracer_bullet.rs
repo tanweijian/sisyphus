@@ -57,7 +57,7 @@ async fn login_cookie(app: &TestApp, username: &str) -> Response {
     .await
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tracer_bullet_full_b2b_chain() {
     let app = common::test_app().await;
 

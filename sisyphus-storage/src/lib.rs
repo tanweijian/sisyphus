@@ -6,3 +6,7 @@ pub mod postgres;
 pub mod sqlite;
 
 pub use object_store::S3Config;
+
+#[cfg(test)]
+#[path = "../../tests/support/tempdir.rs"]
+pub(crate) mod test_tempdir;

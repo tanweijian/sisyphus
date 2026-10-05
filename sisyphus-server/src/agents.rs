@@ -995,10 +995,10 @@ mod tests {
     use super::*;
     use crate::grpc::SessionRegistry;
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn application_contract_covers_registration_patch_and_audit() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-        let dir = tempfile::tempdir_in(root).expect("data dir");
+        let dir = crate::test_tempdir::tempdir_in(root).expect("data dir");
         let persistence = SqliteStore::open(dir.path()).await.expect("migration");
         let app = Application::sqlite(
             persistence.clone(),

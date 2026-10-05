@@ -1,5 +1,8 @@
 //! Historical identity rows remain readable and revocable after repository migration.
 
+#[path = "../../tests/support/tempdir.rs"]
+mod test_tempdir;
+
 use sisyphus_storage::postgres::Connection;
 use sisyphus_store::{
     PostgresStore, SqliteStore,
@@ -13,11 +16,11 @@ use sisyphus_store::{
     },
 };
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlite_setup_rolls_back_conflicts_and_serializes_concurrent_claims() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     std::fs::create_dir_all(&root).unwrap();
-    let dir = tempfile::tempdir_in(root).unwrap();
+    let dir = test_tempdir::tempdir_in(root).unwrap();
     let pool = sisyphus_storage::database::SqliteDatabase::open(
         dir.path(),
         &sisyphus_store::SQLITE_MIGRATIONS,
@@ -55,11 +58,11 @@ async fn sqlite_setup_rolls_back_conflicts_and_serializes_concurrent_claims() {
     assert_eq!(audits, 1);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlite_historical_identity_rows_survive_reopen_and_disable() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     std::fs::create_dir_all(&root).unwrap();
-    let dir = tempfile::tempdir_in(root).unwrap();
+    let dir = test_tempdir::tempdir_in(root).unwrap();
     let persistence = SqliteStore::open(dir.path()).await.unwrap();
     assert!(
         persistence
@@ -141,7 +144,7 @@ async fn sqlite_historical_identity_rows_survive_reopen_and_disable() {
 }
 
 /// Run against an empty disposable PostgreSQL database supplied by CI.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields"]
 async fn postgres_historical_identity_rows_survive_reopen_and_disable() {
     let read = |name: &str| {
@@ -159,7 +162,7 @@ async fn postgres_historical_identity_rows_survive_reopen_and_disable() {
     };
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     std::fs::create_dir_all(&root).unwrap();
-    let dir = tempfile::tempdir_in(root).unwrap();
+    let dir = test_tempdir::tempdir_in(root).unwrap();
     let identity = dir.path().join("installation.id");
     std::fs::write(&identity, "identity-contract").unwrap();
     let persistence = PostgresStore::open(&connection, &identity, false)
@@ -263,7 +266,7 @@ async fn postgres_historical_identity_rows_survive_reopen_and_disable() {
 }
 
 /// Upgrade from the original published migration without changing a stored credential.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields"]
 async fn postgres_prior_schema_upgrades_without_losing_users() {
     use sqlx::{
@@ -311,7 +314,7 @@ async fn postgres_prior_schema_upgrades_without_losing_users() {
 
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     std::fs::create_dir_all(&root).unwrap();
-    let dir = tempfile::tempdir_in(root).unwrap();
+    let dir = test_tempdir::tempdir_in(root).unwrap();
     let persistence = PostgresStore::open(&connection, &dir.path().join("installation.id"), false)
         .await
         .expect("forward migration");

@@ -87,7 +87,7 @@ fn put_secret_body(value: &str) -> String {
 /// 机密面全矩阵：viewer/runner 访问三端点一律 403（连名都不列——403 先于
 /// 任何查询）；项目 admin 与全局 admin 可建/列/删；值只写不读（GET 面任何
 /// 响应无值）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn secrets_matrix_viewer_runner_403_and_write_path_only() {
     let (app, _admin, alice, bob, carol) = fixture().await;
 
@@ -229,7 +229,7 @@ async fn secrets_matrix_viewer_runner_403_and_write_path_only() {
 }
 
 /// 全局 admin 隐含项目 admin：无成员行即可管理机密（与成员面同纪律）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn global_admin_manages_secrets_without_membership_row() {
     let (app, admin, _alice, _bob, _carol) = fixture().await;
 
@@ -261,7 +261,7 @@ async fn global_admin_manages_secrets_without_membership_row() {
 }
 
 /// 机密名校验：空名 / 非法字符 422；合法字符集（字母数字 + 下划线）可写。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn secret_name_validation_rejects_invalid_names() {
     let (app, _admin, _alice, _bob, carol) = fixture().await;
 
@@ -331,7 +331,7 @@ async fn secret_name_validation_rejects_invalid_names() {
 
 /// 机密值加密落库：store 缝直查临时库为「版本字节 + nonce + 密文」形态、
 /// 与明文不等、明文不出现在库内任何列；DELETE 后行消失。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ciphertext_is_stored_in_blob_form_not_plaintext() {
     let (app, _admin, _alice, _bob, carol) = fixture().await;
     let pool: &SqlitePool = &app.pool;
@@ -392,7 +392,7 @@ async fn ciphertext_is_stored_in_blob_form_not_plaintext() {
 
 /// 无角色已登录用户与真不存在的项目：机密端点 404（与项目域同形，不泄
 /// 存在性）；未认证 401（认证中间件全局面）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn secrets_no_role_404_ghost_404_unauth_401() {
     let (app, _admin, _alice, _bob, _carol) = fixture().await;
     let dave = user_cookie(&app, "dave").await; // 无角色

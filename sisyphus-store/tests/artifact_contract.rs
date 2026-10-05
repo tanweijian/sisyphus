@@ -1,5 +1,8 @@
 //! The same artifact publication contract on real SQLite and PostgreSQL schemas.
 
+#[path = "../../tests/support/tempdir.rs"]
+mod test_tempdir;
+
 use futures::{StreamExt, stream};
 use sisyphus_storage::database::{PostgresDatabase, SqliteDatabase};
 use sisyphus_store::artifacts::publication::{
@@ -59,10 +62,10 @@ artifact_contract!(pg_models);
 
 const ABC_SHA: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
-fn data_dir() -> tempfile::TempDir {
+fn data_dir() -> test_tempdir::TempDir {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
     std::fs::create_dir_all(&root).unwrap();
-    tempfile::tempdir_in(root).unwrap()
+    test_tempdir::tempdir_in(root).unwrap()
 }
 
 fn s3_config() -> S3Config {
@@ -251,7 +254,7 @@ const PARENTS: &str = "INSERT INTO projects (id,name,scm_type,scm_url,created_at
     INSERT INTO builds (id,project_id,pipeline_name,number,status,trigger,trigger_detail,snapshot,updated_at) VALUES (7,1,'build',1,'running','manual','{}','{}',0);
     INSERT INTO jobs (id,build_id,stage_index,name,status,attempt,labels) VALUES (11,7,0,'build','running',1,'[]');";
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlite_prior_artifact_schema_and_keys_survive_publication() {
     let dir = data_dir();
     let prior = Migrator::with_migrations(
@@ -295,7 +298,7 @@ async fn sqlite_prior_artifact_schema_and_keys_survive_publication() {
 }
 
 /// CI runs this on PostgreSQL 14 and 18 in a dedicated database.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields"]
 async fn postgres_prior_artifact_schema_and_keys_survive_publication() {
     let read = |field| std::env::var(format!("SISYPHUS_TEST_POSTGRES_{field}")).unwrap();

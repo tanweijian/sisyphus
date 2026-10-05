@@ -28,7 +28,6 @@ use sisyphus_store::projects::repository::ProjectRepo;
 use sisyphus_store::projects::repository::ScmType;
 
 struct Harness {
-    _dir: tempfile::TempDir,
     app: common::TestApp,
     cookie: String,
     agent_token: String,
@@ -39,10 +38,11 @@ struct Harness {
     job_a: i64,
     /// 任务 B（依赖拉取方）行 id。
     job_b: i64,
+    _dir: common::test_tempdir::TempDir,
 }
 
 async fn harness() -> Harness {
-    let dir = tempfile::tempdir().expect("临时数据目录");
+    let dir = common::test_tempdir::tempdir().expect("临时数据目录");
     let pool = common::sqlite::migrated_pool(dir.path())
         .await
         .expect("bootstrap");
@@ -248,7 +248,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// 端到端（票 #74 AC）：任务 A 上传 → 任务 B 依赖拉取 → 构建详情页
 /// 下载，三处字节一致、大小/校验和响应头正确。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn artifact_roundtrip_upload_dep_download_bytes_identical() {
     let h = harness().await;
     let bytes = b"artifact-payload-\xDE\xAD\xBE\xEF".repeat(1000);
@@ -325,7 +325,7 @@ async fn artifact_roundtrip_upload_dep_download_bytes_identical() {
 }
 
 /// #121：新上传记录显式带本地后端、任务/attempt 归属与 ready 状态。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn uploaded_artifact_reports_backend_owner_and_state() {
     let h = harness().await;
 
@@ -347,7 +347,7 @@ async fn uploaded_artifact_reports_backend_owner_and_state() {
 }
 
 /// #121：元数据仍在但本地正文被外部删除时，列表与下载都给出明确状态。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn missing_local_artifact_is_reported_explicitly() {
     let h = harness().await;
     let resp = agent_upload(&h, h.job_a, "lost.bin", b"artifact").await;
@@ -382,7 +382,7 @@ async fn missing_local_artifact_is_reported_explicitly() {
 }
 
 /// #121：旧 schema 形态的本地产物经默认列回填后仍可列表和两种下载。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn legacy_local_artifact_remains_downloadable() {
     let h = harness().await;
     let bytes = b"legacy-artifact";
@@ -430,7 +430,7 @@ async fn legacy_local_artifact_remains_downloadable() {
 }
 
 /// 上传鉴权面：非 agent token（PAT / cookie / 无凭据）一律 401。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_upload_rejects_non_agent_tokens() {
     let h = harness().await;
 
@@ -485,7 +485,7 @@ async fn agent_upload_rejects_non_agent_tokens() {
 
 /// 下载依赖的清晰报错（票 #74 AC）：产物尚不存在 / 来源任务不存在 /
 /// 拉取任务不存在，各自 404 且消息可定位。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_download_missing_artifact_reports_clear_error() {
     let h = harness().await;
 
@@ -517,7 +517,7 @@ async fn agent_download_missing_artifact_reports_clear_error() {
 
 /// 上传输入校验：非法产物名 422（不静默放宽）、任务行不存在 404；
 /// 同名再传覆盖为最新（重跑语义）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_upload_validates_name_and_overwrites_on_reupload() {
     let h = harness().await;
 
@@ -545,7 +545,7 @@ async fn agent_upload_validates_name_and_overwrites_on_reupload() {
 }
 
 /// viewer 面鉴权与 404：未认证 401；构建/产物不存在 404。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn viewer_endpoints_require_auth_and_404_on_missing() {
     let h = harness().await;
     let base = format!(
@@ -572,7 +572,7 @@ async fn viewer_endpoints_require_auth_and_404_on_missing() {
 
 /// 归属校验：非本 Agent 承接的任务（agent_id 不匹配）→ 404 同形（不泄
 /// 存在性）——Agent 只能写/读自己承接任务的产物。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_endpoints_reject_jobs_of_other_agents() {
     let h = harness().await;
 
@@ -613,7 +613,7 @@ async fn agent_endpoints_reject_jobs_of_other_agents() {
 }
 
 /// 票 #122：S3 对象在未配置后端时列表为 unavailable，下载明确不可用。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn s3_artifact_is_unavailable_when_backend_unconfigured() {
     let h = harness().await;
     sqlx::query(

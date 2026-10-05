@@ -879,11 +879,11 @@ mod tests {
     /// 测试装配：真实 store + engine + 单任务 pipeline + 单调时钟（事件驱动
     /// 断言时间语义，不依赖真实 sleep）。
     struct T {
-        _dir: tempfile::TempDir,
         pool: sqlx::SqlitePool,
         sched: Scheduler,
         dispatcher: Arc<FakeDispatcher>,
         clock: AtomicI64,
+        _dir: crate::test_tempdir::TempDir,
     }
 
     impl T {
@@ -898,7 +898,7 @@ mod tests {
     /// 装配：建项目 + 存单任务 pipeline（labels 指定）+ 建 Agent（系统标签
     /// 匹配；`agent_labels` 为空则无 Agent）。
     async fn fixture(job_labels: Vec<&str>, agent_labels: Vec<&str>) -> T {
-        let dir = tempfile::tempdir().expect("临时目录");
+        let dir = crate::test_tempdir::tempdir().expect("临时目录");
         crate::config::Config::load(
             dir.path().to_path_buf(),
             crate::config::Overrides::default(),
@@ -1016,7 +1016,7 @@ mod tests {
 
     /// AC：匹配语义——有 Agent 命中即下发（dispatch 记数、槽位占）；无匹配
     /// 无限等待 + 标注缺失标签。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn match_dispatches_to_matching_agent_and_waits_with_missing_tag() {
         let t = fixture(vec!["sisyphus/os=linux"], vec!["sisyphus/os=linux"]).await;
         let build = start_build(&t).await;
@@ -1059,7 +1059,7 @@ mod tests {
         assert!(reason.contains("gpu=nvidia"), "缺失标签标注：{reason}");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn artifact_dependency_gates_dispatch_until_ready_and_fails_terminal_missing() {
         let t = fixture(vec![], vec!["sisyphus/os=linux"]).await;
         let build = start_build(&t).await;
@@ -1144,7 +1144,7 @@ mod tests {
     }
 
     /// AC：job 超时（分钟，0=无限）从下发计时，超时走取消路径终态 timeout。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn job_timeout_marks_terminal_timeout_after_elapsed() {
         let t = fixture(vec![], vec![]).await;
         let build = start_build(&t).await;
@@ -1178,7 +1178,7 @@ mod tests {
     }
 
     /// AC：orphan 宽限（默认 10 分钟）——unknown 超宽限判 failed。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn orphan_grace_timeout_marks_failed() {
         let t = fixture(vec![], vec!["x=y"]).await;
         let build = start_build(&t).await;
@@ -1237,7 +1237,7 @@ mod tests {
 
     /// AC：取消（build 级）——运行中下发 CancelBuild（fake dispatcher 记数）；
     /// 排队中移出 pending 池。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancel_build_dispatches_cancel_and_removes_queued() {
         // 有 Agent（fixture 建了一个匹配 x=y 的 Agent）→ 下发成功。
         let t = fixture(vec![], vec!["x=y"]).await;
@@ -1268,7 +1268,7 @@ mod tests {
 
     /// AC：JobReported 对账——重连上报在跑任务回归 running（清宽限计时）；
     /// Agent 重启丢任务（未上报 + 原 unknown）→ aborted 判失败。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn job_reported_reconciles_offline_regression_and_aborted_loss() {
         let t = fixture(vec![], vec![]).await;
         let build = start_build(&t).await;
@@ -1339,7 +1339,7 @@ mod tests {
     }
 
     /// AC：启动从库重建——非终态构建 drive 放行 + 阶段任务组装（spec 落库）。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn reconstruct_drives_non_terminal_builds_and_assembles_spec() {
         let t = fixture(vec![], vec![]).await;
         let build = start_build(&t).await;
@@ -1370,7 +1370,7 @@ mod tests {
     /// 票 #76 AC：升级指令离线补发——pending 已记、未收 UpgradeStatus 回执的
     /// Agent 重连（on_job_reported）即补发升级指令（FakeDispatcher 记账）；已
     /// 回执（upgrade_phase 置位）后不再补发（Agent 正在升级，重发非幂等）。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn on_job_reported_resends_pending_upgrade_until_acked() {
         let t = fixture(vec![], vec!["sisyphus/os=linux"]).await;
         let agent = t

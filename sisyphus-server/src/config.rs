@@ -1346,7 +1346,7 @@ mod tests {
 
     #[test]
     fn master_key_source_follows_precedence_without_persisting_environment() {
-        let dir = tempfile::tempdir().expect("data dir");
+        let dir = crate::test_tempdir::tempdir().expect("data dir");
         let config_path = dir.path().join(CONFIG_FILE_NAME);
         std::fs::write(&config_path, "[auth]\nmaster_key_path = 'file.key'\n")
             .expect("write config");
@@ -1599,7 +1599,7 @@ mod tests {
 
     #[test]
     fn setup_retention_persistence_is_atomic_in_scope_and_keeps_unrelated_config() {
-        let dir = tempfile::tempdir().expect("data dir");
+        let dir = crate::test_tempdir::tempdir().expect("data dir");
         let path = dir.path().join(CONFIG_FILE_NAME);
         std::fs::write(
             &path,
@@ -1626,7 +1626,7 @@ mod tests {
 
     #[test]
     fn setup_retention_persistence_rejects_non_positive_values_without_writing() {
-        let dir = tempfile::tempdir().expect("data dir");
+        let dir = crate::test_tempdir::tempdir().expect("data dir");
         let path = dir.path().join(CONFIG_FILE_NAME);
         std::fs::write(&path, "[retention]\nretention_days = 7\n").expect("config");
         let before = std::fs::read_to_string(&path).expect("read");
@@ -2096,7 +2096,7 @@ mod tests {
 
     #[test]
     fn load_on_empty_dir_creates_layout_and_uses_generated_values() {
-        let dir = tempfile::tempdir().expect("临时目录");
+        let dir = crate::test_tempdir::tempdir().expect("临时目录");
         let cfg = Config::load(
             dir.path().to_path_buf(),
             Overrides::default(),
@@ -2121,7 +2121,7 @@ mod tests {
 
     #[test]
     fn load_reads_existing_toml() {
-        let dir = tempfile::tempdir().expect("临时目录");
+        let dir = crate::test_tempdir::tempdir().expect("临时目录");
         std::fs::write(
             dir.path().join(CONFIG_FILE_NAME),
             "[server]\ngrpc_addr = \"127.0.0.1:60010\"\n",

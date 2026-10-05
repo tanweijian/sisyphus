@@ -243,7 +243,7 @@ async fn trigger_build(app: &TestApp, cookie: &str, pipeline: &str, body: &str) 
 
 /// AC：手动触发 runner 202 + 构建号；viewer 403；无角色 404；参数覆盖与分支
 /// 指定生效（默认值语义）；pipeline 不存在 404；bad body 422。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trigger_runner_viewer_norole_and_param_override() {
     let (app, _admin, alice, bob, carol, dave) = fixture().await;
     save_definition(&app, &carol, "build", definition_with_param()).await;
@@ -326,7 +326,7 @@ async fn trigger_runner_viewer_norole_and_param_override() {
 
 /// AC：取消 build 级（排队中移出）；终态幂等；runner 202 / viewer 403 /
 /// 无角色 404；不存在 404。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancel_removes_queued_is_idempotent_and_matrix() {
     let (app, _admin, alice, bob, carol, dave) = fixture().await;
     save_definition(&app, &carol, "build", minimal_definition()).await;
@@ -367,7 +367,7 @@ async fn cancel_removes_queued_is_idempotent_and_matrix() {
 /// AC：重跑两模式——from_scratch 新号 attempt=1（by=当前用户）/ from_failed
 /// 同号 attempt+1；from_failed 要求 failed/cancelled/timeout 终态（否则 409）；
 /// runner 202 / viewer 403 / 无角色 404。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rerun_two_modes_and_matrix() {
     let (app, _admin, alice, bob, carol, dave) = fixture().await;
     save_definition(&app, &carol, "build", minimal_definition()).await;
@@ -453,7 +453,7 @@ async fn rerun_two_modes_and_matrix() {
 
 /// AC：列表倒序 + 分页 + 状态过滤 + total；viewer 200 / 无角色 404；非法
 // 分页/状态 422。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn list_descends_paginates_filters_and_matrix() {
     let (app, _admin, alice, bob, carol, dave) = fixture().await;
     save_definition(&app, &carol, "build", minimal_definition()).await;
@@ -555,7 +555,7 @@ async fn list_descends_paginates_filters_and_matrix() {
 
 /// 项目级聚合读取：跨 pipeline 统一按 updated_at + 稳定 id 排序，服务端分页、
 /// pipeline/status 过滤及 viewer/无角色权限矩阵。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn project_list_aggregates_sorts_filters_and_authorizes() {
     let (app, _admin, alice, bob, carol, dave) = fixture().await;
     save_definition(&app, &carol, "build", minimal_definition()).await;
@@ -616,7 +616,7 @@ async fn project_list_aggregates_sorts_filters_and_authorizes() {
 
 /// AC：详情状态/触发人/attempt/耗时/阶段与任务状态；缺机密名任务 → 构建
 // failed、任务 detail 记名（不泄值）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn detail_shows_stages_and_missing_secret_records_name() {
     let (app, _admin, alice, bob, carol, dave) = fixture().await;
     save_definition(&app, &carol, "build", definition_with_secret("MISSING_KEY")).await;
@@ -701,7 +701,7 @@ async fn delete_build_with_query(
 /// AC（票 #78）：手动删构建——项目 admin 档（viewer/runner 403、无角色 404）；
 /// 运行中/排队不可删（409 可读错误）；终态删除 204 + 日志/产物级联删除
 /// （builds/jobs 记录保留，ADR-0013 语义）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delete_build_requires_admin_rejects_live_and_purges_data() {
     let (app, _admin, alice, bob, carol, dave) = fixture().await;
     save_definition(&app, &carol, "build", minimal_definition()).await;
@@ -806,7 +806,7 @@ async fn delete_build_requires_admin_rejects_live_and_purges_data() {
 
 /// #128：普通构建数据清理默认保留 S3 产物；管理员显式选择删除时，端点
 /// 只受理异步任务并立即让正文停止列举，任务状态可公开观察。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delete_build_preserves_s3_by_default_and_explicit_delete_is_queued() {
     let (app, _admin, _alice, bob, carol, _dave) = fixture().await;
     save_definition(&app, &carol, "build", minimal_definition()).await;

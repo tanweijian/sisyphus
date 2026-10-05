@@ -401,8 +401,8 @@ mod tests {
 
     /// 独立临时目录 + 已迁移库 + 项目 demo（git，默认分支 main）+ 触发引擎。
     /// 返回 pool 供断言直读（builds/triggers repo 共池）。
-    async fn fixture() -> (tempfile::TempDir, SqlitePool, TriggerEngine) {
-        let dir = tempfile::tempdir().expect("临时目录");
+    async fn fixture() -> (crate::test_tempdir::TempDir, SqlitePool, TriggerEngine) {
+        let dir = crate::test_tempdir::tempdir().expect("临时目录");
         crate::config::Config::load(
             dir.path().to_path_buf(),
             crate::config::Overrides::default(),
@@ -528,9 +528,9 @@ mod tests {
     // ---- cron ----
 
     /// AC：cron 按表达式匹配时间、默认分支 head 触发构建、启停生效；命中点去重。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cron_fires_at_matching_time_with_default_branch() {
-        let (dir, pool, trigger) = fixture().await;
+        let (_dir, pool, trigger) = fixture().await;
         save_project_and_pipeline(&pool, ScmType::Git, Some("main")).await;
         let cron = create_cron(&pool, "0 2 * * *", true).await;
         // 钉锚点 0（epoch）——绕开 created_at 真实时，直接测匹配逻辑。
@@ -559,11 +559,10 @@ mod tests {
         let report = trigger.tick(two_am).await.expect("再扫");
         assert_eq!(report.cron_fired, 0, "同命中点不重触发");
         assert_eq!(builds(&pool).await.len(), 1);
-        let _ = (dir, cron);
     }
 
     /// AC：cron 未到命中点不触发。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cron_does_not_fire_before_match() {
         let (_dir, pool, trigger) = fixture().await;
         save_project_and_pipeline(&pool, ScmType::Git, Some("main")).await;
@@ -577,7 +576,7 @@ mod tests {
     }
 
     /// AC：cron 启停生效——停用后扫表不命中。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cron_disabled_does_not_fire() {
         let (_dir, pool, trigger) = fixture().await;
         save_project_and_pipeline(&pool, ScmType::Git, Some("main")).await;
@@ -591,7 +590,7 @@ mod tests {
     }
 
     /// AC：cron 多 missed 不补跑多份——区间含多个命中点时只触发最晚一个。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cron_catchup_fires_once_for_latest_missed() {
         let (_dir, pool, trigger) = fixture().await;
         save_project_and_pipeline(&pool, ScmType::Git, Some("main")).await;
@@ -606,14 +605,20 @@ mod tests {
 
     // ---- poll 基线 / 去重 / 节奏 / 失败历史 ----
 
-    /// 已建项目（git/svn）+ 定义 + poll 触发器 + 可控探测，返回 (pool, trigger,
+    /// 已建项目（git/svn）+ 定义 + poll 触发器 + 可控探测，返回 (dir, pool, trigger,
     /// poll_row, probe)。
     async fn poll_fixture(
         scm: ScmType,
         branch: Option<&str>,
         interval_minutes: i64,
-    ) -> (SqlitePool, TriggerEngine, TriggerRow, Arc<FakeProbe>) {
-        let dir = tempfile::tempdir().expect("临时目录");
+    ) -> (
+        crate::test_tempdir::TempDir,
+        SqlitePool,
+        TriggerEngine,
+        TriggerRow,
+        Arc<FakeProbe>,
+    ) {
+        let dir = crate::test_tempdir::tempdir().expect("临时目录");
         crate::config::Config::load(
             dir.path().to_path_buf(),
             crate::config::Overrides::default(),
@@ -641,19 +646,14 @@ mod tests {
             })
             .await
             .expect("建 poll");
-        // TempDir 随测试存活：存进静态丢弃槽防过早清理。
-        LEAK_DIR.lock().expect("leak slot").push(dir);
-        (pool, trigger, poll, probe)
+        (dir, pool, trigger, poll, probe)
     }
 
-    // TempDir 必须活到测试结束才清理；poll_fixture 把目录存进此静态槽
-    // （poll 用例不绑定局部 _dir——用例只需 pool/probe）。
-    static LEAK_DIR: std::sync::Mutex<Vec<tempfile::TempDir>> = std::sync::Mutex::new(Vec::new());
-
     /// AC：创建/启用时记基线不触发、只对之后的新提交触发、commit-id 去重。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn poll_records_baseline_then_triggers_only_on_new_commit() {
-        let (pool, trigger, poll, probe) = poll_fixture(ScmType::Git, Some("main"), 5).await;
+        let (_data_dir, pool, trigger, poll, probe) =
+            poll_fixture(ScmType::Git, Some("main"), 5).await;
         let repo = TriggerRepo::new(pool.clone());
         let t0 = T0;
         let step = 5 * MIN; // 节奏 5 分钟
@@ -713,9 +713,10 @@ mod tests {
     }
 
     /// AC：poll 按项目节奏轮询——未到期不探测。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn poll_skips_before_interval() {
-        let (pool, trigger, _poll, probe) = poll_fixture(ScmType::Git, Some("main"), 5).await;
+        let (_data_dir, pool, trigger, _poll, probe) =
+            poll_fixture(ScmType::Git, Some("main"), 5).await;
         let t0 = T0;
         let step = 5 * MIN;
         // 首探记基线（t0）。
@@ -736,9 +737,10 @@ mod tests {
     }
 
     /// AC：poll 探测失败记入历史、按节奏重试、不自动禁用。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn poll_probe_failure_records_history_and_retries_without_disabling() {
-        let (pool, trigger, poll, probe) = poll_fixture(ScmType::Git, Some("main"), 5).await;
+        let (_data_dir, pool, trigger, poll, probe) =
+            poll_fixture(ScmType::Git, Some("main"), 5).await;
         let repo = TriggerRepo::new(pool.clone());
         let t0 = T0;
         let step = 5 * MIN;
@@ -772,9 +774,10 @@ mod tests {
     }
 
     /// AC：poll 空仓库（Ok(None)）不触发。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn poll_empty_repo_does_not_trigger() {
-        let (pool, trigger, _poll, probe) = poll_fixture(ScmType::Git, Some("main"), 5).await;
+        let (_data_dir, pool, trigger, _poll, probe) =
+            poll_fixture(ScmType::Git, Some("main"), 5).await;
         probe.push_head(None);
         let r = trigger.tick(T0).await.expect("空仓库首探");
         // 空仓库首探：无 baseline 可记（无提交），归 no_commit。
@@ -785,9 +788,10 @@ mod tests {
 
     /// AC：启用 poll 触发器时重置基线 → 下次探测记当前 head 作基线、不触发
     /// （ADR-0016「启用时记基线不触发」：禁用期间落地的提交随基线吸收）。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn poll_enable_resets_baseline_and_records_without_triggering() {
-        let (pool, trigger, poll, probe) = poll_fixture(ScmType::Git, Some("main"), 5).await;
+        let (_data_dir, pool, trigger, poll, probe) =
+            poll_fixture(ScmType::Git, Some("main"), 5).await;
         let repo = TriggerRepo::new(pool.clone());
         let t0 = T0;
         let step = 5 * MIN;
@@ -814,9 +818,9 @@ mod tests {
     }
 
     /// AC：svn 项目 poll 触发钉 revision（非 commit），无分支概念。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn poll_svn_triggers_with_revision_not_commit() {
-        let (pool, trigger, _poll, probe) = poll_fixture(ScmType::Svn, None, 5).await;
+        let (_data_dir, pool, trigger, _poll, probe) = poll_fixture(ScmType::Svn, None, 5).await;
         let t0 = T0;
         let step = 5 * MIN;
         // 首探记基线 r100。
@@ -838,7 +842,7 @@ mod tests {
     }
 
     /// AC：坏 spec 跳过（cron 非 5 字段、poll 节奏 < 1）——扫描不炸、记 spec_skipped。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn bad_spec_is_skipped_without_aborting_scan() {
         let (_dir, pool, trigger) = fixture().await;
         save_project_and_pipeline(&pool, ScmType::Git, Some("main")).await;
@@ -1032,9 +1036,16 @@ mod tests {
     }
 
     /// 真实探测 fixture：迁移库 + 项目 demo（git，scm_url 给定）+ release 定义 +
-    /// poll 触发器 + SystemScmProbe（真实 git ls-remote）。返回 (pool, trigger, poll)。
-    async fn real_poll_fixture(scm_url: String) -> (SqlitePool, TriggerEngine, TriggerRow) {
-        let dir = tempfile::tempdir().expect("临时目录");
+    /// poll 触发器 + SystemScmProbe（真实 git ls-remote）。返回 (dir, pool, trigger, poll)。
+    async fn real_poll_fixture(
+        scm_url: String,
+    ) -> (
+        crate::test_tempdir::TempDir,
+        SqlitePool,
+        TriggerEngine,
+        TriggerRow,
+    ) {
+        let dir = crate::test_tempdir::tempdir().expect("临时目录");
         crate::config::Config::load(
             dir.path().to_path_buf(),
             crate::config::Overrides::default(),
@@ -1081,20 +1092,20 @@ mod tests {
             })
             .await
             .expect("建 poll");
-        LEAK_DIR.lock().expect("leak slot").push(dir);
-        (pool, trigger, poll)
+        (dir, pool, trigger, poll)
     }
 
     /// AC1/AC6：真实探测下 poll 对新提交触发并创建构建（commit 钉到新提交）。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn real_poll_triggers_on_new_commit_and_creates_build() {
         if !git_available() {
             eprintln!("skip: git 不可用");
             return;
         }
-        let dir = tempfile::tempdir().expect("临时目录");
+        let dir = crate::test_tempdir::tempdir().expect("临时目录");
         let (src, bare, initial_sha) = real_bare_repo(dir.path());
-        let (pool, trigger, poll) = real_poll_fixture(bare.to_string_lossy().into_owned()).await;
+        let (_data_dir, pool, trigger, poll) =
+            real_poll_fixture(bare.to_string_lossy().into_owned()).await;
         let repo = TriggerRepo::new(pool.clone());
         let t0 = T0;
         let step = 5 * MIN;
@@ -1148,19 +1159,19 @@ mod tests {
 
     /// AC2：真实探测失败走既有 trigger 逻辑——记 last_probe_error、按节奏重试、
     /// 不自动禁用（基线不动）。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn real_poll_probe_failure_records_history_without_disabling() {
         if !git_available() {
             eprintln!("skip: git 不可用");
             return;
         }
-        let dir = tempfile::tempdir().expect("临时目录");
+        let dir = crate::test_tempdir::tempdir().expect("临时目录");
         let bad_url = dir
             .path()
             .join("no-such-repo")
             .to_string_lossy()
             .into_owned();
-        let (pool, trigger, poll) = real_poll_fixture(bad_url).await;
+        let (_data_dir, pool, trigger, poll) = real_poll_fixture(bad_url).await;
         let repo = TriggerRepo::new(pool.clone());
 
         let r = trigger.tick(T0).await.expect("探测失败");

@@ -436,7 +436,7 @@ mod tests {
 
     #[test]
     fn postgres_startup_master_key_policy_creates_and_validates_local_key() {
-        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
+        let dir = crate::test_tempdir::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
         let config = Config::load(
             dir.path().to_path_buf(),
             Default::default(),
@@ -454,9 +454,9 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fresh_setup_does_not_open_sqlite_until_it_is_selected() {
-        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
+        let dir = crate::test_tempdir::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
         let config = Config::load(
             dir.path().to_path_buf(),
             Default::default(),
@@ -479,9 +479,9 @@ mod tests {
         assert!(db.exists());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn failed_postgres_probe_leaves_setup_retryable_and_no_sqlite_file() {
-        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
+        let dir = crate::test_tempdir::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
         let config = Config::load(
             dir.path().to_path_buf(),
             Default::default(),
@@ -510,9 +510,9 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn partial_postgres_override_is_read_only_and_password_is_masked() {
-        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
+        let dir = crate::test_tempdir::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
         let cli = crate::config::Overrides {
             database: crate::database_config::DatabaseOverrides {
                 backend: Some("postgresql".into()),
@@ -559,12 +559,12 @@ mod tests {
 
     /// Exercises a failed real PostgreSQL Setup followed by correction in the
     /// same Setup session. CI provides a disposable database for this test.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields"]
     async fn postgres_setup_failures_can_retry_without_sqlite_fallback() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
         std::fs::create_dir_all(&root).expect("test root");
-        let dir = tempfile::tempdir_in(root).expect("data dir");
+        let dir = crate::test_tempdir::tempdir_in(root).expect("data dir");
         let read = |name: &str| {
             std::env::var(format!("SISYPHUS_TEST_POSTGRES_{name}"))
                 .expect("PostgreSQL test setting")
@@ -695,13 +695,13 @@ mod tests {
     }
 
     /// Requires an empty disposable PostgreSQL database owned by a non-superuser.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields"]
     async fn postgres_setup_login_restart_and_identity_contract() {
         let root =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/postgres-tests");
         std::fs::create_dir_all(&root).expect("test root");
-        let dir = tempfile::tempdir_in(root).expect("data dir");
+        let dir = crate::test_tempdir::tempdir_in(root).expect("data dir");
         let read = |name: &str| {
             std::env::var(format!("SISYPHUS_TEST_POSTGRES_{name}"))
                 .expect("test PostgreSQL configuration")
@@ -1209,7 +1209,7 @@ mod tests {
     }
 
     /// Run against an empty disposable database, serially with the setup test.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields"]
     async fn postgres_agent_api_scheduler_and_grpc_complete_build() {
         use sisyphus_proto::agent::{
@@ -1223,7 +1223,7 @@ mod tests {
         let root =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/postgres-tests");
         std::fs::create_dir_all(&root).unwrap();
-        let dir = tempfile::tempdir_in(root).unwrap();
+        let dir = crate::test_tempdir::tempdir_in(root).unwrap();
         let read = |name: &str| std::env::var(format!("SISYPHUS_TEST_POSTGRES_{name}")).unwrap();
         let env = crate::config::Overrides {
             database: crate::database_config::DatabaseOverrides {

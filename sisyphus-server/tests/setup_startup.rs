@@ -3,6 +3,9 @@
 #[path = "common/sqlite.rs"]
 mod sqlite_fixture;
 
+#[path = "../../tests/support/tempdir.rs"]
+mod test_tempdir;
+
 use std::io::Read;
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -60,11 +63,11 @@ fn launch_once(data_dir: &Path) -> (String, String) {
     (out, err)
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn startup_prints_one_rotating_token_only_until_setup_completes() {
     // Keep every test-created file inside the repository.
     let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-    let dir = tempfile::tempdir_in(target).expect("temporary repo data directory");
+    let dir = test_tempdir::tempdir_in(target).expect("temporary repo data directory");
     let (first_log, first_output) = launch_once(dir.path());
     let first_tokens: Vec<_> = first_output
         .lines()

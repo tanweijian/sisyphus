@@ -282,10 +282,10 @@ fn listed(row: PatRow) -> Listed {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn application_contract_covers_validation_lifecycle_and_audit() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-        let dir = tempfile::tempdir_in(root).expect("data dir");
+        let dir = crate::test_tempdir::tempdir_in(root).expect("data dir");
         let persistence = sisyphus_store::SqliteStore::open(dir.path())
             .await
             .expect("migration");

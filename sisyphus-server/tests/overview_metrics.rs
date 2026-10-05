@@ -51,15 +51,22 @@ fn version() -> Version {
 
 /// 进程内装配：真实 store（临时库）+ REST 组合根 + 真实调度循环 + 真实 gRPC。
 struct Harness {
-    _dir: tempfile::TempDir,
     app: TestApp,
     _sched: tokio::task::JoinHandle<()>,
     grpc_addr: std::net::SocketAddr,
     grpc_handle: tokio::task::JoinHandle<()>,
+    _dir: common::test_tempdir::TempDir,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self._sched.abort();
+        self.grpc_handle.abort();
+    }
 }
 
 async fn harness() -> Harness {
-    let dir = tempfile::tempdir().expect("临时数据目录");
+    let dir = common::test_tempdir::tempdir().expect("临时数据目录");
     let pool = common::sqlite::migrated_pool(dir.path())
         .await
         .expect("bootstrap");
@@ -296,7 +303,7 @@ async fn bearer_get(app: &TestApp, path: &str, token: &str) -> axum::response::R
     .await
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn overview_and_metrics_report_true_state() {
     let h = harness().await;
     // 登录（首个 admin）→ cookie；建 PAT（/metrics Bearer 鉴权面）。
@@ -518,10 +525,10 @@ async fn overview_and_metrics_report_true_state() {
     h.grpc_handle.abort();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn metrics_public_when_auth_disabled() {
     // `[metrics] auth = false`：/metrics 公开（无凭证 200）。
-    let dir = tempfile::tempdir().expect("临时数据目录");
+    let dir = common::test_tempdir::tempdir().expect("临时数据目录");
     let pool = common::sqlite::migrated_pool(dir.path())
         .await
         .expect("bootstrap");
@@ -565,7 +572,7 @@ async fn metrics_public_when_auth_disabled() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn overview_requires_auth() {
     let h = harness().await;
     let resp = common::get(&h.app, "/api/v1/overview").await;

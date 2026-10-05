@@ -473,7 +473,7 @@ mod tests {
 
     #[test]
     fn fresh_installation_is_unselected_and_existing_sqlite_stays_sqlite() {
-        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
+        let dir = crate::test_tempdir::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
         let empty = DatabaseOverrides::default();
         assert_eq!(
             merge(dir.path(), &empty, &empty, &DatabaseFile::default()).expect("fresh"),
@@ -494,7 +494,7 @@ mod tests {
 
     #[test]
     fn postgres_defaults_to_full_tls_verification_and_redacts_password() {
-        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
+        let dir = crate::test_tempdir::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
         let file = DatabaseFile {
             backend: Some("postgresql".into()),
             postgres: PostgresFile {
@@ -518,7 +518,7 @@ mod tests {
 
     #[test]
     fn configured_postgres_identity_cannot_switch_to_sqlite() {
-        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
+        let dir = crate::test_tempdir::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
         std::fs::write(dir.path().join("installation.id"), b"identity").expect("identity");
         let empty = DatabaseOverrides::default();
         let sqlite = DatabaseFile {
@@ -530,7 +530,7 @@ mod tests {
 
     #[test]
     fn partial_postgres_override_waits_for_setup_but_not_after_installation() {
-        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
+        let dir = crate::test_tempdir::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
         let cli = DatabaseOverrides {
             backend: Some("postgresql".into()),
             host: Some("db.example.test".into()),
@@ -547,7 +547,7 @@ mod tests {
 
     #[test]
     fn persist_does_not_copy_cli_or_environment_secrets() {
-        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
+        let dir = crate::test_tempdir::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
         let path = dir.path().join(CONFIG_FILE_NAME);
         let settings = PostgresSettings {
             host: "db.example.test".into(),

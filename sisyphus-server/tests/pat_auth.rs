@@ -60,7 +60,7 @@ fn has_set_cookie(resp: &Response) -> bool {
 
 /// 创建响应一次性返回 `sis_` 前缀完整令牌；列表与后续任何响应不再出现值
 /// （票 B2b-T3 AC1）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn create_returns_full_token_once_and_list_never_exposes_value() {
     let app = test_app().await;
     let (cookie, token, id) = mint_pat(&app, "ci-deploy", None).await;
@@ -112,7 +112,7 @@ async fn create_returns_full_token_once_and_list_never_exposes_value() {
 
 /// Bearer PAT 可调用全部业务端点，与 cookie 等价（票 B2b-T3 AC2）；不带
 /// 任何 CSRF 凭证照常可用（Bearer 免疫，脚本与 CI 无需处理 cookie/同源头）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bearer_pat_calls_all_business_endpoints_equivalent_to_cookie() {
     let app = test_app().await;
     let (_cookie, token, _id) = mint_pat(&app, "ci", None).await;
@@ -207,7 +207,7 @@ async fn bearer_pat_calls_all_business_endpoints_equivalent_to_cookie() {
 /// 格式错 / 吊销 / 过期的 token 一律 401（票 B2b-T3 AC2/AC4）；认证中间件
 /// 的通道选择：Bearer scheme 优先于 cookie（显式凭据），非 Bearer scheme
 /// 回落 cookie 面。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bearer_401_matrix_and_channel_precedence() {
     let app = test_app().await;
     let (cookie, token, id) = mint_pat(&app, "matrix", None).await;
@@ -279,7 +279,7 @@ async fn bearer_401_matrix_and_channel_precedence() {
 
 /// 带过期的 PAT 到期后认证失败（票 B2b-T3 AC4）：直改库把过期时间推到
 /// 过去（不睡时钟）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn expired_pat_fails_auth() {
     let app = test_app().await;
     let far_future = 4_102_444_800_000_i64; // 2100-01-01，建时合法。
@@ -300,7 +300,7 @@ async fn expired_pat_fails_auth() {
 
 /// 属主被禁用：PAT 通道同样拒绝（禁用的爆炸半径含 PAT，踢线级联删行随
 /// 用户管理批次，认证面先行兜底）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn disabled_user_fails_pat_auth() {
     let app = test_app().await;
     let (_cookie, token, _id) = mint_pat(&app, "doomed-owner", None).await;
@@ -317,7 +317,7 @@ async fn disabled_user_fails_pat_auth() {
 /// 通道语义：PAT 认证的响应不续发会话 cookie（无会话可滑）；Bearer 登出
 /// 无事可做（204 无 Set-Cookie、PAT 仍有效、既有会话不受影响）；cookie
 /// 登出照旧删行清 cookie，PAT 不受牵连。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn channel_semantics_no_cookie_renewal_and_logout_split() {
     let app = test_app().await;
     let (cookie, token, _id) = mint_pat(&app, "channels", None).await;
@@ -347,7 +347,7 @@ async fn channel_semantics_no_cookie_renewal_and_logout_split() {
 }
 
 /// 创建/吊销端点的校验与错误形态：422 定位路径、404 统一 JSON、401 面。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn create_and_revoke_error_surface() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;

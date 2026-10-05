@@ -200,7 +200,7 @@ async fn upload_pkg(
 // 包上传 / 下载（REST 面，无需 Agent）
 // ===========================================================================
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn package_upload_parses_filename_window_and_sha256() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -273,7 +273,7 @@ async fn package_upload_parses_filename_window_and_sha256() {
     assert_eq!(body_json(resp).await.as_array().unwrap().len(), 2);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn package_download_requires_agent_token_and_returns_sha256_header() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -358,7 +358,7 @@ async fn package_download_requires_agent_token_and_returns_sha256_header() {
 // 完整升级往返（fake Agent + 真实通道 + oneshot REST）
 // ===========================================================================
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn legacy_package_survives_restart_and_delivers_offline_upgrade_without_reupload() {
     use sisyphus_store::{
         SqliteStore,
@@ -367,7 +367,7 @@ async fn legacy_package_survives_restart_and_delivers_offline_upgrade_without_re
     const PKG: &str = "sisyphus-agent-0.1.0-linux-x86_64.tar.gz";
     const SHA: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-    let dir = tempfile::tempdir_in(root).expect("legacy data dir");
+    let dir = common::test_tempdir::tempdir_in(root).expect("legacy data dir");
 
     // Seed the historical file layout and metadata without the new upload flow.
     let persistence = SqliteStore::open(dir.path())
@@ -493,7 +493,7 @@ async fn legacy_package_survives_restart_and_delivers_offline_upgrade_without_re
     scheduler_task.abort();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn full_upgrade_roundtrip_upload_command_drain_download_version_update() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -647,7 +647,7 @@ async fn full_upgrade_roundtrip_upload_command_drain_download_version_update() {
 // 过旧 Agent：任务面拒连 + 升级面保留
 // ===========================================================================
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn n_minus_one_agent_dispatchable_and_receives_upgrade() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -729,7 +729,7 @@ async fn n_minus_one_agent_dispatchable_and_receives_upgrade() {
 // 工作区 / 缓存：列表经通道往返 + 删除指令下发
 // ===========================================================================
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workspace_list_roundtrip_and_clean_delivered() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -809,7 +809,7 @@ async fn workspace_list_roundtrip_and_clean_delivered() {
     handle.abort();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cache_list_roundtrip_and_delete_delivered() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -869,7 +869,7 @@ async fn cache_list_roundtrip_and_delete_delivered() {
 }
 
 /// 全量升级受理摘要：issued/skipped（在线即送 + 已在目标版本跳过）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn upgrade_all_issues_to_non_target_skips_at_target() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;

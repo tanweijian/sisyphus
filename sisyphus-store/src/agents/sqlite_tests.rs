@@ -10,9 +10,9 @@ mod tests {
     use sisyphus_model::validate::BuildSnapshot;
 
     /// 独立临时目录 + 已迁移库 + 预置项目（store 缝测试形态）。
-    async fn fixture() -> (tempfile::TempDir, SqlitePool) {
+    async fn fixture() -> (crate::test_tempdir::TempDir, SqlitePool) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-        let dir = tempfile::tempdir_in(root).expect("临时目录");
+        let dir = crate::test_tempdir::tempdir_in(root).expect("临时目录");
         let pool = crate::SqliteStore::open(dir.path())
             .await
             .expect("open")
@@ -33,7 +33,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn create_list_get_and_unique_name() {
         let (_dir, pool) = fixture().await;
         let repo = AgentRepo::new(pool.clone());
@@ -85,7 +85,7 @@ mod tests {
     /// 票 #57 AC（store 缝）：注册码换 token 的查行面 + 原子兑码——
     /// 未兑可换（token 换新、置已用）、重兑返回 false（并发闸）、无效码
     /// None、有效期字段随建条目落定。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn register_code_redeem_is_one_time_and_rotates_token() {
         let (_dir, pool) = fixture().await;
         let repo = AgentRepo::new(pool.clone());
@@ -178,7 +178,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn lifecycle_online_offline_disable_and_spec_edit() {
         let (_dir, pool) = fixture().await;
         let repo = AgentRepo::new(pool.clone());
@@ -261,7 +261,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn has_slots_counts_inflight_tasks_until_terminal() {
         let (_dir, pool) = fixture().await;
         let agents = AgentRepo::new(pool.clone());
@@ -441,7 +441,7 @@ mod tests {
         assert!(AgentRepo::matches_tags(&[], &[]));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn heartbeat_persists_disk_usage_labels_and_respects_disabled() {
         let (_dir, pool) = fixture().await;
         let repo = AgentRepo::new(pool.clone());
@@ -523,7 +523,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn list_online_filters_by_online_flag() {
         let (_dir, pool) = fixture().await;
         let repo = AgentRepo::new(pool.clone());
@@ -546,7 +546,7 @@ mod tests {
 
     /// 票 #45 AC：匹配查询——在线 + 空槽 + 标签 AND 全集命中才下发候选；
     /// 离线/停用/无槽/缺标签都不命中。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn match_job_respects_online_slots_and_tag_and_semantics() {
         let (_dir, pool) = fixture().await;
         let repo = AgentRepo::new(pool.clone());
@@ -716,7 +716,7 @@ mod tests {
 
     /// 票 B2c-T4：候选匹配面——`match_candidates` 返回全部候选（在线 + 空槽 +
     /// 标签 AND），`id` 偏好优先；sched 下发失败重试同一 Agent 用。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn match_candidates_returns_ordered_preferred_first() {
         let (_dir, pool) = fixture().await;
         let repo = AgentRepo::new(pool.clone());
@@ -764,7 +764,7 @@ mod tests {
     // 排空与版本不兼容的派发门。
     // -----------------------------------------------------------------------
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn agent_version_round_trips_as_json() {
         let (_dir, pool) = fixture().await;
         let repo = AgentRepo::new(pool.clone());
@@ -832,7 +832,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn upgrade_status_set_clear_and_error_preserved() {
         let (_dir, pool) = fixture().await;
         let repo = AgentRepo::new(pool.clone());
@@ -877,7 +877,7 @@ mod tests {
     /// 票 #76 AC：升级指令持久化 + 离线补发视图——待补发指令落库可读，收到
     /// 首条 UpgradeStatus 回执（upgrade_phase 置位）即移出补发视图，clear
     /// 清空。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pending_upgrade_resend_view_tracks_until_acked() {
         let (_dir, pool) = fixture().await;
         let repo = AgentRepo::new(pool.clone());
@@ -945,7 +945,7 @@ mod tests {
 
     /// 票 #76 AC：排空中 Agent 不接新任务（调度断言）——upgrade_phase=draining
     /// 或 pending_upgrade 已记的在线 Agent 不进 match_candidates 候选。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn match_candidates_skips_draining_agent() {
         let (_dir, pool) = fixture().await;
         let repo = AgentRepo::new(pool.clone());
@@ -1011,7 +1011,7 @@ mod tests {
     ///
     /// 当前发行 0.1.0 的 N-1 下界是 0.0.0，无更低 semver，过旧路径不可达；
     /// 过旧算法由 proto 窗口测试覆盖。此处用过新版本走同一 `version_incompatible` 门。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn match_candidates_skips_version_incompatible_agent() {
         let (_dir, pool) = fixture().await;
         let repo = AgentRepo::new(pool.clone());

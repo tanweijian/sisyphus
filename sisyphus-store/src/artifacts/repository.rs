@@ -1159,7 +1159,7 @@ mod tests {
     use futures::stream::{self, StreamExt};
 
     /// #121：0019 可直接升级已有行的 0012 schema，且不要求补造任务归属。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn storage_compat_migration_backfills_legacy_rows() {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
@@ -1209,7 +1209,7 @@ mod tests {
 
     /// 临时库装配：bootstrap（迁移含 0012 artifacts 表）+ 父行（项目/构建）。
     async fn fixture() -> (
-        tempfile::TempDir,
+        crate::test_tempdir::TempDir,
         LocalDiskArtifactStore,
         ArtifactMetadataRepo,
     ) {
@@ -1243,7 +1243,7 @@ mod tests {
         format!("{:x}", Sha256::digest(data))
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn store_streams_to_disk_with_sha256_and_meta_path() {
         let (dir, store, repo) = fixture().await;
         let data = b"hello artifact bytes".repeat(100);
@@ -1269,7 +1269,7 @@ mod tests {
         assert_eq!(found, Some(meta));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn open_roundtrips_streaming_bytes() {
         let (dir, store, _repo) = fixture().await;
         let data = vec![7u8; 200_000]; // > 64 KiB，跨块。
@@ -1286,7 +1286,7 @@ mod tests {
         assert!(dir.path().join("artifacts/1/big.bin").exists());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn store_reupload_same_name_overwrites_atomically() {
         let (_dir, store, repo) = fixture().await;
         store
@@ -1308,7 +1308,7 @@ mod tests {
         assert_eq!(rows.len(), 1, "(build, name) 唯一——覆盖非新增");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn record_is_idempotent_upsert() {
         let (_dir, _store, repo) = fixture().await;
         let meta = ArtifactMeta {
@@ -1327,7 +1327,7 @@ mod tests {
         assert_eq!(repo.list_by_build(1).await.unwrap().len(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn same_name_from_different_jobs_is_scoped_by_job_and_attempt() {
         let (_dir, store, repo) = fixture().await;
         sqlx::query("INSERT INTO jobs (id, build_id, stage_index, name, status, attempt, labels, timeout_minutes, retry_count, allow_failure) VALUES (11, 1, 0, 'linux', 'succeeded', 1, '[]', 0, 0, 0), (12, 1, 0, 'windows', 'succeeded', 1, '[]', 0, 0, 0)")
@@ -1370,7 +1370,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn open_missing_artifact_is_not_found() {
         let (_dir, store, repo) = fixture().await;
         // ByteStream 无 Debug（expect_err 不可用）：.err() 折 Option 断言。
@@ -1384,7 +1384,7 @@ mod tests {
         assert!(repo.find(1, "absent").await.unwrap().is_none());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn names_with_path_segments_are_rejected() {
         let (_dir, store, _repo) = fixture().await;
         for bad in [
@@ -1410,7 +1410,7 @@ mod tests {
             .expect("多字节名合法");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn list_by_build_orders_by_name_and_scopes_to_build() {
         let (dir, store, repo) = fixture().await;
         let pool = &repo.pool;
@@ -1436,7 +1436,7 @@ mod tests {
         assert!(dir.path().join("artifacts/2/c.bin").exists());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn failed_stream_write_cleans_tmp_and_leaves_no_artifact() {
         let (dir, store, repo) = fixture().await;
         // 中途报错的流：半截写入须清理，不产生可见产物。
@@ -1455,7 +1455,7 @@ mod tests {
         assert!(repo.find(1, "broken.bin").await.unwrap().is_none());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn repository_query_scopes_s3_items_and_expands_ready_sets() {
         let (_dir, _store, repo) = fixture().await;
         let pool = repo.pool.clone();

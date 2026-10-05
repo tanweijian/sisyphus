@@ -69,7 +69,7 @@ fn assert_content_type(resp: &Response, prefix: &str) {
 }
 
 /// AC1：非 `/api` 未命中路径与根路径都返回内嵌 index.html。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn non_api_miss_returns_embedded_index_html() {
     if skip_unless_dist_built() {
         return;
@@ -89,7 +89,7 @@ async fn non_api_miss_returns_embedded_index_html() {
 }
 
 /// AC2：本地覆盖目录中的同名文件优先于内嵌资源（index.html 与嵌套资产都成立）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_override_dir_shadows_embedded_assets() {
     let app = test_app().await;
     // 生产不预建 web/（handler 容忍缺失），放覆盖文件的用例自建。
@@ -131,7 +131,7 @@ async fn local_override_dir_shadows_embedded_assets() {
 }
 
 /// AC3：`/api` 前缀未命中仍回统一 JSON 404，不落入 SPA fallback。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn api_prefix_miss_stays_json_404_without_fallback() {
     let app = test_app().await;
 
@@ -153,7 +153,7 @@ async fn api_prefix_miss_stays_json_404_without_fallback() {
 }
 
 /// AC3 续：healthz 与 Swagger 不受静态层影响。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn healthz_and_swagger_unaffected_by_static_layer() {
     let app = test_app().await;
 
@@ -175,7 +175,7 @@ async fn healthz_and_swagger_unaffected_by_static_layer() {
 /// 路径穿越不外泄文件系统：明文与百分号编码的 `..`、反斜杠、盘符形态
 /// 都不得读出覆盖目录之外的文件（含数据目录里的 SQLite 库文件），
 /// 一律落回 SPA 入口页。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn path_traversal_cannot_escape_override_dir() {
     let app = test_app().await;
 

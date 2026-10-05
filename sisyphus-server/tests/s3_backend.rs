@@ -3,6 +3,9 @@
 #[path = "common/sqlite.rs"]
 mod sqlite_fixture;
 
+#[path = "../../tests/support/tempdir.rs"]
+mod test_tempdir;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -218,8 +221,8 @@ fn s3_cfg(addr: SocketAddr, bucket: &str, key: &str, secret: &str) -> S3Config {
     }
 }
 
-async fn pool() -> (tempfile::TempDir, SqlitePool) {
-    let dir = tempfile::tempdir().expect("tmp");
+async fn pool() -> (test_tempdir::TempDir, SqlitePool) {
+    let dir = test_tempdir::tempdir().expect("tmp");
     sisyphus_server::config::Config::load(
         dir.path().to_path_buf(),
         sisyphus_server::config::Overrides::default(),
@@ -232,7 +235,7 @@ async fn pool() -> (tempfile::TempDir, SqlitePool) {
     (dir, pool)
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn prepare_s3_rejects_wrong_credentials() {
     let (addr, _mock) = spawn_mock("good-key", "sisy").await;
     let (_dir, pool) = pool().await;
@@ -247,7 +250,7 @@ async fn prepare_s3_rejects_wrong_credentials() {
     assert!(!err.to_string().contains("secret"), "{err}");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn prepare_s3_rejects_missing_bucket() {
     let (addr, _mock) = spawn_mock("good-key", "sisy").await;
     let (_dir, pool) = pool().await;
@@ -261,7 +264,7 @@ async fn prepare_s3_rejects_missing_bucket() {
     assert!(matches!(err, StorageError::MissingBucket(_)), "{err}");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn prepare_s3_records_identity_and_rejects_replacement_with_objects() {
     let (addr, _mock) = spawn_mock("good-key", "old").await;
     let (_dir, pool) = pool().await;
@@ -305,7 +308,7 @@ async fn prepare_s3_records_identity_and_rejects_replacement_with_objects() {
     assert!(!msg.contains("secret"), "{msg}");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_connection_covers_required_ops_and_cleans_up() {
     let (addr, mock) = spawn_mock("good-key", "sisy").await;
     let cfg = s3_cfg(addr, "sisy", "good-key", "secret");
@@ -335,7 +338,7 @@ async fn test_connection_covers_required_ops_and_cleans_up() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unconfigured_prepare_is_none() {
     let (_dir, pool) = pool().await;
     let got = sisyphus_store::SqliteStore::from_database(

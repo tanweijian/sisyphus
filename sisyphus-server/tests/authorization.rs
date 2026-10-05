@@ -134,7 +134,7 @@ async fn get_definition(app: &TestApp, cookie: &str, project: &str) -> Response 
 
 /// 三档矩阵在定义端点上的 AC：viewer GET 200 / PUT 403；runner GET 200 /
 /// PUT 403；admin PUT 200；全局 admin 不配成员即可 PUT（隐含项目 admin）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn role_matrix_on_definition_endpoints() {
     let (app, admin, alice, bob, carol, _dave) = fixture_with_roles("demo").await;
 
@@ -170,7 +170,7 @@ async fn role_matrix_on_definition_endpoints() {
 
 /// 用户管理变更后的权限集成：禁用一位全局 admin 后，另一位仍启用的全局
 /// admin 继续隐含全部项目 admin 权限。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remaining_global_admin_keeps_project_admin_after_peer_disabled() {
     let app = common::test_app().await;
     let admin = common::setup_and_login(&app).await;
@@ -226,7 +226,7 @@ async fn remaining_global_admin_keeps_project_admin_after_peer_disabled() {
 
 /// 项目详情显式返回调用者的有效角色；全局 admin 无成员行也映射为 admin。
 /// 前端据此呈现动作，但写接口仍独立执行最终授权。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn project_detail_exposes_effective_role_without_weakening_write_authorization() {
     let (app, global_admin, viewer, runner, project_admin, _unassigned) =
         fixture_with_roles("demo").await;
@@ -261,7 +261,7 @@ async fn project_detail_exposes_effective_role_without_weakening_write_authoriza
 }
 
 /// 两名项目管理员同时首次创建：HTTP 条件在服务端裁决，不依赖 GET 预检。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn conditional_pipeline_create_is_atomic_and_ordinary_edit_stays_compatible() {
     let (app, admin, alice, _bob, carol, _dave) = fixture_with_roles("demo").await;
     let headers = [
@@ -341,7 +341,7 @@ async fn conditional_pipeline_create_is_atomic_and_ordinary_edit_stays_compatibl
 
 /// 无角色已登录用户：项目列表不含、单查与定义读写都 404（不泄存在性）；
 /// 非全局 admin 建项目 403；普通用户列表只含有角色的项目。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn visibility_filtering_and_no_existence_leak() {
     let (app, admin, alice, _bob, carol, dave) = fixture_with_roles("demo").await;
     create_project(&app, &admin, "other").await;
@@ -406,7 +406,7 @@ async fn visibility_filtering_and_no_existence_leak() {
 
 /// 项目清单的管理权限过滤（票 #118）：`permission=admin` 只返回调用者可管理
 /// 的项目；全局 admin 隐含管理全部项目；不带参数仍保持既有可见性清单。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn project_list_can_filter_to_admin_projects_without_changing_default_visibility() {
     let (app, admin, alice, _bob, _carol, _dave) = fixture_with_roles("viewer-project").await;
     create_project(&app, &admin, "admin-project").await;
@@ -489,7 +489,7 @@ async fn project_list_can_filter_to_admin_projects_without_changing_default_visi
 
 /// 成员管理：项目 admin 查看 / 整组分配（分配即时生效、移除即时失去）；
 /// viewer / runner 403；输入校验（不存在 / 重复 / 空用户名）422。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn member_management_takes_effect_immediately() {
     let (app, _admin, alice, bob, carol, dave) = fixture_with_roles("demo").await;
 
@@ -655,7 +655,7 @@ async fn member_management_takes_effect_immediately() {
 
 /// 用户目录：项目 admin 可读（仅 id + username）；viewer / runner / 无角色
 /// 403；全局 admin 200；禁用用户不在目录。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn user_directory_gated_to_project_admins() {
     let (app, admin, alice, bob, carol, dave) = fixture_with_roles("demo").await;
 
@@ -708,7 +708,7 @@ async fn user_directory_gated_to_project_admins() {
 
 /// Bearer PAT 的授权 = owner 本人：viewer 的 PAT 在定义保存端点同样 403
 /// （授权 extractor 只看角色，与认证通道无关）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pat_carries_owner_role_into_authorization() {
     let (app, _admin, alice, _bob, _carol, _dave) = fixture_with_roles("demo").await;
 
@@ -753,7 +753,7 @@ async fn pat_carries_owner_role_into_authorization() {
 
 /// 直插成员行的旧状态不受影响（回归护栏）：共享池上显式成员与隐含 admin
 /// 并存时，role_of 判定以成员表为准、is_admin 只升不降。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn explicit_member_row_wins_for_regular_users() {
     let (app, _admin, _alice, _bob, carol, _dave) = fixture_with_roles("demo").await;
     let pool: &SqlitePool = &app.pool;

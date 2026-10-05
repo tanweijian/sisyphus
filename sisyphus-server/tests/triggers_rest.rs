@@ -168,7 +168,7 @@ const POLL_BODY: &str = r#"{ "kind": "poll", "poll": { "interval_minutes": 5 } }
 // ----- 用例 -----
 
 /// AC：项目 admin 列/建/改触发器；同 (pipeline, kind) 重复 409。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn admin_can_create_list_get_and_patch_triggers() {
     let (app, admin, _alice, _bob, _carol, _dave) = fixture().await;
 
@@ -246,7 +246,7 @@ async fn admin_can_create_list_get_and_patch_triggers() {
 }
 
 /// AC：poll 启用（false→true）重置基线（ADR-0016「启用时记基线不触发」）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn poll_enable_resets_baseline() {
     let (app, admin, _alice, _bob, _carol, _dave) = fixture().await;
     create_trigger(&app, &admin, "release", POLL_BODY).await;
@@ -269,7 +269,7 @@ async fn poll_enable_resets_baseline() {
 }
 
 /// AC：runner 档不足（触发器管理需项目 admin 档）→ 403。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn runner_is_forbidden() {
     let (app, _admin, _alice, bob, _carol, _dave) = fixture().await;
     // 先由 admin 建 cron，runner 再尝试各类操作均 403。
@@ -301,7 +301,7 @@ async fn runner_is_forbidden() {
 }
 
 /// AC：viewer 档不足 → 403。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn viewer_is_forbidden() {
     let (app, _admin, alice, _bob, _carol, _dave) = fixture().await;
     assert_eq!(
@@ -318,7 +318,7 @@ async fn viewer_is_forbidden() {
 }
 
 /// AC：无角色项目对触发器端点 404 不可见（存在性不外泄，ADR-0014）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_role_is_404_invisible() {
     let (app, _admin, _alice, _bob, _carol, dave) = fixture().await;
     assert_eq!(
@@ -339,7 +339,7 @@ async fn no_role_is_404_invisible() {
 }
 
 /// AC：建触发器要求 pipeline 存在——不存在 404（不建孤儿触发器）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn create_on_missing_pipeline_is_404() {
     let (app, admin, _alice, _bob, _carol, _dave) = fixture().await;
     let resp = create_trigger(&app, &admin, "nope", CRON_BODY).await;
@@ -348,7 +348,7 @@ async fn create_on_missing_pipeline_is_404() {
 
 /// AC：spec 校验——坏 cron（非 5 字段）/坏 poll（节奏 0）/patch spec 与
 /// kind 不匹配 → 422。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invalid_spec_is_422() {
     let (app, admin, _alice, _bob, _carol, _dave) = fixture().await;
     // 坏 cron：4 字段。
@@ -403,7 +403,7 @@ async fn invalid_spec_is_422() {
 }
 
 /// AC：poll interval 缺省取 config 默认（5 分钟）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn poll_interval_defaults_to_config_when_omitted() {
     let (app, admin, _alice, _bob, _carol, _dave) = fixture().await;
     // poll spec 不给 interval → 取 config 默认 5。
@@ -414,7 +414,7 @@ async fn poll_interval_defaults_to_config_when_omitted() {
 }
 
 /// AC：触发器端点删除本批不做——DELETE 不注册 → 405（路径命中、方法未注册）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delete_endpoint_not_registered_is_405() {
     let (app, admin, _alice, _bob, _carol, _dave) = fixture().await;
     create_trigger(&app, &admin, "release", CRON_BODY).await;
@@ -434,7 +434,7 @@ async fn delete_endpoint_not_registered_is_405() {
 }
 
 /// 未认证 → 401（全局中间件面，与各受保护端点同纪律）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unauthenticated_is_401() {
     let app = common::test_app().await;
     let resp = list_triggers(&app, "", "release").await;

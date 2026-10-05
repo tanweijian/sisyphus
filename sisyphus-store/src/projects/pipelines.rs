@@ -281,10 +281,10 @@ mod tests {
     use crate::projects::repository::{NewProject, ProjectRepo, ScmType};
     use sisyphus_storage::database::SqliteDatabase;
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn deleting_project_hides_and_rejects_pipeline_definitions() {
         let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-        let dir = tempfile::tempdir_in(target).expect("data dir");
+        let dir = crate::test_tempdir::tempdir_in(target).expect("data dir");
         let pool = SqliteDatabase::open(dir.path(), &crate::SQLITE_MIGRATIONS)
             .await
             .expect("database")

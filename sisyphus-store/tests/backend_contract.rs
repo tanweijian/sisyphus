@@ -3,6 +3,9 @@
 //! Preserve project, pipeline and build contract coverage while their repositories
 //! move through the staged persistence migration.
 
+#[path = "../../tests/support/tempdir.rs"]
+mod test_tempdir;
+
 use std::{fmt::Debug, path::Path};
 
 use sisyphus_model::{
@@ -232,10 +235,10 @@ fn pg_store_error(
     sisyphus_storage::postgres::PgError::Query(error.to_string())
 }
 
-fn test_data_dir() -> tempfile::TempDir {
+fn test_data_dir() -> test_tempdir::TempDir {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     std::fs::create_dir_all(&root).expect("test root");
-    tempfile::tempdir_in(root).expect("data directory")
+    test_tempdir::tempdir_in(root).expect("data directory")
 }
 
 fn postgres_test_connection() -> Connection {
@@ -305,7 +308,7 @@ async fn run_business_contract<B: BusinessBackend>(backend: &B) -> i64 {
     project_id
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlite_backend_business_contract() {
     let dir = test_data_dir();
     let stores = SqliteStore::open(dir.path()).await.expect("sqlite");
@@ -323,7 +326,7 @@ async fn sqlite_backend_business_contract() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlite_upgrade_pins_legacy_builds_from_existing_metadata() {
     let dir = test_data_dir();
     let stores = SqliteStore::open(dir.path()).await.expect("sqlite");
@@ -402,7 +405,7 @@ async fn sqlite_upgrade_pins_legacy_builds_from_existing_metadata() {
 /// The test is ignored locally because it needs a disposable database owned by
 /// the non-superuser application account.  CI supplies these fields and runs
 /// this test for both the oldest and newest supported PostgreSQL majors.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields"]
 async fn postgres_backend_business_contract() {
     let dir = test_data_dir();

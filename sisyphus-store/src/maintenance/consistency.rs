@@ -428,7 +428,7 @@ async fn hash_local(path: &Path) -> Result<(u64, String), StoreError> {
 mod tests {
     use super::*;
 
-    async fn fixture() -> (tempfile::TempDir, SqlitePool) {
+    async fn fixture() -> (crate::test_tempdir::TempDir, SqlitePool) {
         let dir = crate::test_support::tempdir().expect("临时目录");
         crate::test_support::prepare_layout(dir.path()).expect("布局");
         let pool = crate::test_support::bootstrap(dir.path())
@@ -441,7 +441,7 @@ mod tests {
         (dir, pool)
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn read_only_check_reports_local_missing_size_and_hash() {
         let (dir, pool) = fixture().await;
         let root = dir.path().join("artifacts");
@@ -480,7 +480,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn backlog_is_reported_without_mutating_rows() {
         let (dir, pool) = fixture().await;
         sqlx::query("INSERT INTO artifacts (build_id, backend, state, name, path, size, sha256, created_at, retention_until) VALUES (1, 'local', 'pending', 'pending.bin', '1/pending.bin', 1, '', 0, 999999999999)")
@@ -502,7 +502,7 @@ mod tests {
         assert_eq!(state, "pending");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn read_only_check_reports_missing_upgrade_package_body() {
         let (dir, pool) = fixture().await;
         sqlx::query(

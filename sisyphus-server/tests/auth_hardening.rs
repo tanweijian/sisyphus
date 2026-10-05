@@ -84,7 +84,7 @@ async fn authed(
 // ---------------------------------------------------------------------------
 
 /// 连续 5 次失败后，第 6 次即使密码正确也 429（统一错误形态 + Retry-After）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sixth_login_attempt_is_429_even_with_correct_password() {
     let app = test_app().await;
     setup_complete(&app, SETUP_BODY).await;
@@ -126,7 +126,7 @@ async fn sixth_login_attempt_is_429_even_with_correct_password() {
 }
 
 /// per-username 键：换 IP 也拦（撞库同一账号被拖慢，与来源无关）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn per_username_cooldown_blocks_login_from_a_different_ip() {
     let app = test_app().await;
     setup_complete(&app, SETUP_BODY).await;
@@ -145,7 +145,7 @@ async fn per_username_cooldown_blocks_login_from_a_different_ip() {
 }
 
 /// per-IP 键：同一来源换用户名也拦（暴破用户名字典被拖慢）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn per_ip_cooldown_blocks_other_usernames_from_same_ip() {
     let app = test_app().await;
     setup_complete(&app, SETUP_BODY).await;
@@ -166,9 +166,9 @@ async fn per_ip_cooldown_blocks_other_usernames_from_same_ip() {
 }
 
 /// 限流为进程内状态：同数据目录重开装配（Server 重启缝）即清，无持久锁定。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rate_limit_state_clears_on_reassembly() {
-    let dir = tempfile::tempdir().expect("临时数据目录");
+    let dir = common::test_tempdir::tempdir().expect("临时数据目录");
     sisyphus_server::config::Config::load(
         dir.path().to_path_buf(),
         Default::default(),
@@ -200,7 +200,7 @@ async fn rate_limit_state_clears_on_reassembly() {
 // ---------------------------------------------------------------------------
 
 /// cookie 认证的非安全方法请求：跨源 Origin 拒（403 CSRF_REJECTED）；GET 不拦。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn csrf_rejects_cross_site_unsafe_methods_but_not_get() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -260,7 +260,7 @@ async fn csrf_rejects_cross_site_unsafe_methods_but_not_get() {
 }
 
 /// 同源凭证（Origin 同源 / Sec-Fetch-Site same-origin / same-site）放行。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn csrf_allows_same_origin_requests() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -309,7 +309,7 @@ async fn csrf_allows_same_origin_requests() {
 
 /// Origin 与 Sec-Fetch-Site 双头皆缺的 cookie 认证请求同样拒；无效 cookie
 /// 的请求先被认证拦（层序：认证 401 在外层）；公开段 login 不经 CSRF。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn csrf_rejects_missing_headers_but_auth_runs_first() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -362,7 +362,7 @@ async fn csrf_rejects_missing_headers_but_auth_runs_first() {
 /// Bearer 请求不经 CSRF 检查（PAT 面）：无效 PAT 是认证 401（轮不到 CSRF
 /// 拒）；有效 PAT（T3 落地，经 /auth/tokens 签发）跨源照常 201——免疫的
 /// 完整生命周期见 tests/pat_auth.rs。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bearer_requests_are_immune_to_csrf() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;

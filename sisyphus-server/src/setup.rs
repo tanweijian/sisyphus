@@ -1057,11 +1057,11 @@ fn database_view(config: &Config, file: &FileConfig) -> DatabaseView {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sqlite_application_validates_and_claims_setup_once() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
         std::fs::create_dir_all(&root).expect("test root");
-        let dir = tempfile::tempdir_in(root).expect("data dir");
+        let dir = crate::test_tempdir::tempdir_in(root).expect("data dir");
         let persistence = SqliteStore::open(dir.path()).await.expect("open");
         let config = Config::load(
             dir.path().to_path_buf(),

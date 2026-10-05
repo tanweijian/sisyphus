@@ -10,8 +10,8 @@ mod tests {
     use sqlx::SqlitePool;
 
     /// 临时库 + 项目行（store 缝测试形态）。
-    async fn fixture() -> (tempfile::TempDir, SqlitePool) {
-        let dir = tempfile::tempdir().expect("临时数据目录");
+    async fn fixture() -> (crate::test_tempdir::TempDir, SqlitePool) {
+        let dir = crate::test_tempdir::tempdir().expect("临时数据目录");
         crate::config::Config::load(
             dir.path().to_path_buf(),
             crate::config::Overrides::default(),
@@ -63,7 +63,7 @@ mod tests {
     }
 
     /// 空库快照：全部零值 + 无警示态（stat 卡全量真值的空态）。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn compute_empty_is_all_zero() {
         let (_dir, pool) = fixture().await;
         let snap = snapshot(&pool).await;
@@ -80,7 +80,7 @@ mod tests {
     }
 
     /// 队列深度 + 原因分类（直插 queued 任务行，waiting_detail 各异）。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn compute_aggregates_queue_by_reason() {
         let (_dir, pool) = fixture().await;
         let build_id = insert_build(&pool, 1, "release", 1).await;
@@ -108,7 +108,7 @@ mod tests {
 
     /// 警示语义：no_slot（有匹配 agent 但无空槽）不算「无匹配」——调度仍会
     /// 推进，不该点亮 `has_no_match`（spec：警示 = 匹配不上，票 B5-T7）。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn compute_no_slot_alone_does_not_flag_no_match() {
         let (_dir, pool) = fixture().await;
         let build_id = insert_build(&pool, 1, "release", 1).await;
@@ -127,7 +127,7 @@ mod tests {
     }
 
     /// 警示态：离线 Agent / 排空 Agent 推导（停用 Agent 离线不计）。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn compute_detects_offline_and_draining_alerts() {
         let (_dir, pool) = fixture().await;
         let agents = sisyphus_store::agents::sqlite::AgentRepo::new(pool.clone());
@@ -178,7 +178,7 @@ mod tests {
     }
 
     /// 构建终态计数（全量 + 当天）+ 产物/日志字节占用。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn compute_counts_terminals_and_storage_bytes() {
         let (_dir, pool) = fixture().await;
         let b1 = insert_build(&pool, 1, "release", 1).await;
@@ -227,7 +227,7 @@ mod tests {
     }
 
     /// 最近构建：跨项目倒序 + 可见性过滤 + limit。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn recent_builds_lists_by_activity_desc() {
         let (_dir, pool) = fixture().await;
         ProjectRepo::new(pool.clone())

@@ -147,10 +147,12 @@ impl MailSender for RecordingSender {
 
 /// 起一个带 RecordingSender 的 notifier，返回其接收端（spawn_notifier 同步订阅，
 /// 调用后再发事件即不漏）。
-fn spawn_recording(state: &sisyphus_server::Server) -> mpsc::UnboundedReceiver<MailMessage> {
+fn spawn_recording(
+    state: &sisyphus_server::Server,
+) -> (mpsc::UnboundedReceiver<MailMessage>, common::BackgroundTask) {
     let (tx, rx) = mpsc::unbounded_channel::<MailMessage>();
-    let _notifier = spawn_notifier(state.bus.clone(), state.notifier(), RecordingSender { tx });
-    rx
+    let notifier = spawn_notifier(state.bus.clone(), state.notifier(), RecordingSender { tx });
+    (rx, common::BackgroundTask(notifier))
 }
 
 /// 订阅 notifier + 收一封邮件（超时即 panic）。
@@ -166,8 +168,8 @@ async fn recv_mail(rx: &mut mpsc::UnboundedReceiver<MailMessage>) -> MailMessage
 // ---------------------------------------------------------------------------
 
 /// 创建本地裸仓库（main + dev 两分支），返回 (TempDir, 裸仓库路径, main sha)。
-fn bare_repo() -> (tempfile::TempDir, PathBuf, String) {
-    let dir = tempfile::tempdir().expect("临时目录");
+fn bare_repo() -> (common::test_tempdir::TempDir, PathBuf, String) {
+    let dir = common::test_tempdir::tempdir().expect("临时目录");
     let src = dir.path().join("src");
     fs::create_dir_all(&src).expect("建 src");
     let git = |args: &[&str]| {
@@ -224,7 +226,6 @@ static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// 真实 store + REST router + 真实调度循环 + 真实 tonic gRPC + 触发引擎（poll）。
 struct Harness {
     _serial: tokio::sync::MutexGuard<'static, ()>,
-    _dir: tempfile::TempDir,
     app: TestApp,
     _sched: tokio::task::JoinHandle<()>,
     grpc_addr: std::net::SocketAddr,
@@ -233,6 +234,7 @@ struct Harness {
     trigger: Arc<TriggerEngine>,
     /// poll 探测端口（可控 head 队列）。
     probe: Arc<FakeProbe>,
+    _dir: common::test_tempdir::TempDir,
 }
 
 /// 用例收尾必须杀掉调度/gRPC 任务：JoinHandle drop 是 detach，僵尸调度循环
@@ -247,7 +249,7 @@ impl Drop for Harness {
 
 async fn harness() -> Harness {
     let _serial = SERIAL.lock().await;
-    let dir = tempfile::tempdir().expect("临时数据目录");
+    let dir = common::test_tempdir::tempdir().expect("临时数据目录");
     let pool = common::sqlite::migrated_pool(dir.path())
         .await
         .expect("bootstrap");
@@ -813,7 +815,7 @@ async fn agent_upload(
 /// → 建 pipeline → 手动触发 + poll 触发各一次 → 执行（日志 + 产物）→ 日志 SSE
 /// 浏览器语义 → 产物上传 → 通知送达 → 单台 Agent 升级往返 → /metrics 指标可见
 /// → 概览页全卡真值无退化。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b5_full_chain_trigger_to_metrics() {
     let h = harness().await;
     let (repo_dir, bare, _sha) = bare_repo();
@@ -860,7 +862,7 @@ async fn b5_full_chain_trigger_to_metrics() {
 
     // 4. SMTP 配置 + notifier 订阅（先于终态事件，不漏）。
     put_smtp_config(&h.app, &admin).await;
-    let mut mail_rx = spawn_recording(&h.app.state);
+    let (mut mail_rx, _notifier) = spawn_recording(&h.app.state);
 
     // 5. 手动触发（REST）→ 202 + 构建号 1。
     let resp = req_with_cookie(
@@ -1362,7 +1364,7 @@ async fn continue_sse_until(
 
 /// AC：取消排队中构建——无在线 Agent 时触发（任务排队）→ REST cancel → 排队
 /// 任务出队、构建 cancelled、/metrics 终态计数 result=cancelled +1。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancel_queued_build_drains_pending_and_marks_cancelled() {
     let h = harness().await;
     let (admin, _token) = seed_only(&h, "https://example.com/demo").await;
@@ -1408,7 +1410,7 @@ async fn cancel_queued_build_drains_pending_and_marks_cancelled() {
 
 /// AC：取消运行中构建——fake Agent 在途（ack 后 running）→ REST cancel →
 /// 通道下发 CancelBuild → 构建 cancelled（b2c 同款路径，本票收口断言）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancel_running_build_dispatches_cancel_to_agent() {
     let h = harness().await;
     let (admin, _token, mut stream, tx) = seed_and_connect(&h, "https://example.com/demo").await;
@@ -1459,7 +1461,7 @@ async fn cancel_running_build_dispatches_cancel_to_agent() {
 
 /// AC：fail-fast 级联——两任务同阶段，首任务 Failed（retry=0）→ 同阶段未完成
 /// 任务 cancelled、构建 failed、/metrics result=failed +1。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fail_fast_cascades_sibling_job_on_failure() {
     let h = harness().await;
     let (admin, _token, mut stream, tx) = seed_and_connect_two_jobs(&h).await;
@@ -1524,7 +1526,7 @@ async fn fail_fast_cascades_sibling_job_on_failure() {
 
 /// AC：超时路径——fake Agent 报 JobPhase::JobTimeout → JobStatus::Timeout（同
 /// 失败类）→ 构建 failed、/metrics result=failed 或 result=timeout 计数 +1。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn timeout_phase_marks_build_failed_and_metrics() {
     let h = harness().await;
     let (admin, _token, mut stream, tx) = seed_and_connect(&h, "https://example.com/demo").await;
@@ -1581,7 +1583,7 @@ async fn timeout_phase_marks_build_failed_and_metrics() {
 
 /// AC：重跑——from_scratch（新构建号 attempt=1）+ from_failed（同号 attempt+1）。
 /// from_failed 已由 b2c 覆盖；本票补 from_scratch 一条并断言构建号递增。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rerun_from_scratch_new_number_and_from_failed_attempt_plus_one() {
     let h = harness().await;
     let (admin, _token, mut stream, tx) = seed_and_connect(&h, "https://example.com/demo").await;

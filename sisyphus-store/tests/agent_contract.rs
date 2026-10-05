@@ -1,15 +1,18 @@
 //! Public Agent persistence behavior shared with Server callers.
 
+#[path = "../../tests/support/tempdir.rs"]
+mod test_tempdir;
+
 use sisyphus_storage::postgres::Connection;
 use sisyphus_store::{
     PostgresStore, SqliteStore,
     agents::{AgentVersion, NewAgent, UpgradePackageMeta},
 };
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn registration_code_is_redeemed_once_and_disabled_agent_cannot_reconnect() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-    let dir = tempfile::tempdir_in(root).expect("data dir");
+    let dir = test_tempdir::tempdir_in(root).expect("data dir");
     let persistence = SqliteStore::open(dir.path()).await.expect("open");
     let agents = persistence.agents();
     let agent = agents
@@ -119,10 +122,10 @@ async fn registration_code_is_redeemed_once_and_disabled_agent_cannot_reconnect(
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn upgrade_package_metadata_replaces_same_name_and_can_be_deleted() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-    let dir = tempfile::tempdir_in(root).expect("data dir");
+    let dir = test_tempdir::tempdir_in(root).expect("data dir");
     let persistence = SqliteStore::open(dir.path()).await.expect("open");
     let packages = persistence.upgrade_packages();
     let mut meta = UpgradePackageMeta {
@@ -157,7 +160,7 @@ async fn upgrade_package_metadata_replaces_same_name_and_can_be_deleted() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields"]
 async fn postgres_registration_and_pending_upgrade_follow_same_contract() {
     let field = |name: &str| {
@@ -174,7 +177,7 @@ async fn postgres_registration_and_pending_upgrade_follow_same_contract() {
         ca_path: None,
     };
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-    let dir = tempfile::tempdir_in(root).expect("data dir");
+    let dir = test_tempdir::tempdir_in(root).expect("data dir");
     let identity = dir.path().join("installation.id");
     let persistence = PostgresStore::open(&connection, &identity, false)
         .await

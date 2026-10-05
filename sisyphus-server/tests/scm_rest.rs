@@ -41,8 +41,8 @@ async fn user_cookie(app: &TestApp, username: &str) -> String {
 }
 
 /// 创建本地裸仓库（main + dev 两分支），返回 (TempDir, 裸仓库路径, main sha)。
-fn bare_repo() -> (tempfile::TempDir, PathBuf, String) {
-    let dir = tempfile::tempdir().expect("临时目录");
+fn bare_repo() -> (common::test_tempdir::TempDir, PathBuf, String) {
+    let dir = common::test_tempdir::tempdir().expect("临时目录");
     let src = dir.path().join("src");
     fs::create_dir_all(&src).expect("建 src");
     let git = |args: &[&str]| {
@@ -130,7 +130,7 @@ async fn project_id(pool: &SqlitePool, name: &str) -> i64 {
 }
 
 /// 创建期测试连接（git）返回当前 head。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scm_probe_git_returns_head() {
     let (repo_dir, bare, sha) = bare_repo();
     let app = common::test_app().await;
@@ -157,7 +157,7 @@ async fn scm_probe_git_returns_head() {
 }
 
 /// 创建期分支枚举：列分支 + 默认分支。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scm_branches_lists_branches_and_default() {
     let (repo_dir, bare, _sha) = bare_repo();
     let app = common::test_app().await;
@@ -186,7 +186,7 @@ async fn scm_branches_lists_branches_and_default() {
 }
 
 /// 非 admin 调创建期探测 → 403（建项目为全局 admin 专属）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scm_probe_forbidden_for_non_admin() {
     let (_repo_dir, bare, _sha) = bare_repo();
     let app = common::test_app().await;
@@ -212,9 +212,9 @@ async fn scm_probe_forbidden_for_non_admin() {
 }
 
 /// 探测失败（坏 URL）错误消息不回显凭据（ADR-0016）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scm_probe_bad_url_error_does_not_echo_credentials() {
-    let dir = tempfile::tempdir().expect("临时目录");
+    let dir = common::test_tempdir::tempdir().expect("临时目录");
     let bad_url = dir.path().join("no-such-repo");
     let app = common::test_app().await;
     let admin = common::setup_and_login(&app).await;
@@ -247,7 +247,7 @@ async fn scm_probe_bad_url_error_does_not_echo_credentials() {
 }
 
 /// 既有项目测试连接（存储凭据）：建项目带凭据 → test-connection 返回 head。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_connection_existing_project_uses_stored_creds() {
     let (repo_dir, bare, sha) = bare_repo();
     let app = common::test_app().await;
@@ -287,7 +287,7 @@ async fn test_connection_existing_project_uses_stored_creds() {
 }
 
 /// PUT scm-credential：加密落库 + 审计，密码明文不入库；viewer 403。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn put_scm_credential_encrypts_and_audits_and_blocks_viewer() {
     let (_repo_dir, bare, _sha) = bare_repo();
     let (app, admin, alice) = fixture(bare.to_string_lossy().to_string()).await;
@@ -343,7 +343,7 @@ async fn put_scm_credential_encrypts_and_audits_and_blocks_viewer() {
 }
 
 /// PUT 空体 = 清凭据（删行）；test-connection 仍可（免认证仓库）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn put_scm_credential_empty_clears() {
     let (_repo_dir, bare, _sha) = bare_repo();
     let (app, admin, _alice) = fixture(bare.to_string_lossy().to_string()).await;

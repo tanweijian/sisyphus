@@ -3,15 +3,18 @@
 #[path = "../../tests/support/tls.rs"]
 mod tls;
 
+#[path = "../../tests/support/tempdir.rs"]
+mod test_tempdir;
+
 use axum::Router;
 use axum::routing::head;
 use sisyphus_storage::S3Config;
 use sisyphus_storage::object_store::s3::S3Client;
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn s3_https_preserves_custom_ca_and_rejects_untrusted_or_wrong_names() {
     assert!(rustls::crypto::CryptoProvider::get_default().is_none());
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_tempdir::tempdir().unwrap();
     let ca_path = dir.path().join("ca.pem");
     std::fs::write(&ca_path, tls::CA).unwrap();
     let server = tls::HttpsServer::spawn(

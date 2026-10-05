@@ -50,7 +50,7 @@ async fn create_agent(app: &TestApp, cookie: &str, body: &str) -> serde_json::Va
     body_json(resp).await
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agents_require_global_admin() {
     let app = test_app().await;
     // 未认证：401（认证中间件全局面）。
@@ -88,7 +88,7 @@ async fn agents_require_global_admin() {
     let _ = admin_cookie;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn create_returns_token_and_register_code_plaintext_once() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -167,7 +167,7 @@ async fn create_returns_token_and_register_code_plaintext_once() {
     assert!(listed.get("register_code").is_none(), "列表永不含注册码");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn create_validates_name_labels_and_concurrency() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -219,7 +219,7 @@ async fn create_validates_name_labels_and_concurrency() {
     assert_eq!(resp.status(), StatusCode::CONFLICT);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn list_and_detail_show_slots_and_disk_usage() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -245,7 +245,7 @@ async fn list_and_detail_show_slots_and_disk_usage() {
     assert_eq!(body_json(resp).await["code"], "NOT_FOUND");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn patch_disables_kicks_and_edits_spec() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -337,7 +337,7 @@ async fn patch_disables_kicks_and_edits_spec() {
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn register_code_exchanges_for_token_one_time() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;
@@ -388,7 +388,7 @@ async fn register_code_exchanges_for_token_one_time() {
     assert!(events[0].2.as_deref().unwrap_or("").contains("linux-1"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn register_rejects_invalid_used_expired_and_disabled() {
     let app = test_app().await;
     let cookie = setup_and_login(&app).await;

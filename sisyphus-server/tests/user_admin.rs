@@ -84,11 +84,11 @@ async fn bearer_get(app: &TestApp, path: &str, token: &str) -> Response {
 }
 
 /// Existing identity rows remain usable through REST after reopening the database.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn identity_routes_keep_historical_credentials_and_audit_after_restart() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     std::fs::create_dir_all(&root).unwrap();
-    let dir = tempfile::tempdir_in(root).unwrap();
+    let dir = common::test_tempdir::tempdir_in(root).unwrap();
     let app = test_app_at(dir.path()).await;
     let admin = common::setup_and_login(&app).await;
     let (alice_cookie, pat) = user_with_credentials(&app, &admin, "alice").await;
@@ -174,7 +174,7 @@ async fn identity_routes_keep_historical_credentials_and_audit_after_restart() {
 }
 
 /// 建/列：默认非管理员、可选 is_admin、重名 409、列表含禁用行且无哈希形态。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn admin_creates_and_lists_users() {
     let app = test_app().await;
     let admin = common::setup_and_login(&app).await;
@@ -228,7 +228,7 @@ async fn admin_creates_and_lists_users() {
 }
 
 /// 票 B2b-T4 AC：非全局 admin 访问用户管理端点 403；未认证 401。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn user_management_requires_global_admin() {
     let app = test_app().await;
     let admin = common::setup_and_login(&app).await;
@@ -283,7 +283,7 @@ async fn user_management_requires_global_admin() {
 
 /// 票 B2b-T4 AC 核心：禁用后 session 与 PAT 立即全部失效（下一请求 401）、
 /// 启用后可重新登录、历史数据不动（用户行保留、原密码不变）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn disable_kicks_sessions_and_pats_and_enable_allows_relogin() {
     let app = test_app().await;
     let admin = common::setup_and_login(&app).await;
@@ -359,7 +359,7 @@ async fn disable_kicks_sessions_and_pats_and_enable_allows_relogin() {
 }
 
 /// 票 B2b-T4 AC：代办重置后旧密码失效、新密码可登录；未知用户 404。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn admin_reset_password_replaces_credentials() {
     let app = test_app().await;
     let admin = common::setup_and_login(&app).await;
@@ -408,7 +408,7 @@ async fn admin_reset_password_replaces_credentials() {
 }
 
 /// 票 B2b-T4 AC：自改密码需验当前密码，验错拒绝；改后新旧密码交替生效。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn self_change_password_requires_current_password() {
     let app = test_app().await;
     let admin = common::setup_and_login(&app).await;
@@ -464,7 +464,7 @@ async fn self_change_password_requires_current_password() {
 
 /// 票 B2b-T4 AC：注册开关默认关（403）；开启后自注册成功且为非管理员、
 /// 可登录；空库时即便开关开也 403（首个账号必须走 setup wizard）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn register_gated_by_config_switch() {
     // 默认形态（config 内置默认关，TestApp 装配与之一致）：403。
     let app = test_app().await;
@@ -524,9 +524,9 @@ async fn register_gated_by_config_switch() {
 
 /// 票 B2b-T4 AC4 的字面贯通：经 **config.toml 文件层**打开开关（生产装配
 /// 同一序列：toml → Config::load 合并 → Server），register 即 201。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn register_enabled_via_toml_file_reaches_router() {
-    let dir = tempfile::tempdir().expect("临时数据目录");
+    let dir = common::test_tempdir::tempdir().expect("临时数据目录");
     std::fs::write(
         dir.path().join("config.toml"),
         "[auth]\nregistration_enabled = true\n",
@@ -558,7 +558,7 @@ async fn register_enabled_via_toml_file_reaches_router() {
 
 /// 建号/禁用端点的校验与错误形态：用户名字符集 422、缺 disabled 字段
 /// 422、未知用户 404 统一 JSON。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn user_management_validation_surface() {
     let app = test_app().await;
     let admin = common::setup_and_login(&app).await;
@@ -617,7 +617,7 @@ async fn user_management_validation_surface() {
 
 /// 全局管理员安全边界：最后一位仍启用的管理员不可被禁用；已有另一位
 /// 启用管理员时，禁用其中一位正常生效。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn last_enabled_global_admin_cannot_be_disabled() {
     let app = test_app().await;
     let admin = common::setup_and_login(&app).await;

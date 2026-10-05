@@ -217,19 +217,22 @@ fn publish_terminal(app: &TestApp, build_id: i64, number: i64, status: BuildStat
 
 /// 起一个带 RecordingSender 的 notifier，返回其接收端（spawn_notifier 同步订阅，
 /// 调用后再发事件即不漏）。
-fn spawn_recording(app: &TestApp) -> mpsc::UnboundedReceiver<MailMessage> {
+fn spawn_recording(
+    app: &TestApp,
+) -> (mpsc::UnboundedReceiver<MailMessage>, common::BackgroundTask) {
     let (tx, rx) = mpsc::unbounded_channel::<MailMessage>();
-    let _notifier = spawn_notifier(
+    let notifier = spawn_notifier(
         app.state.bus.clone(),
         app.state.notifier(),
         RecordingSender { tx },
     );
-    rx
+    (rx, common::BackgroundTask(notifier))
 }
 
 /// 起一个带自定义 sender 的 notifier（AC3 用 FailingSender）。
-fn spawn_with_sender<S: MailSender + 'static>(app: &TestApp, sender: S) {
-    let _notifier = spawn_notifier(app.state.bus.clone(), app.state.notifier(), sender);
+fn spawn_with_sender<S: MailSender + 'static>(app: &TestApp, sender: S) -> common::BackgroundTask {
+    let notifier = spawn_notifier(app.state.bus.clone(), app.state.notifier(), sender);
+    common::BackgroundTask(notifier)
 }
 
 // ---------------------------------------------------------------------------
@@ -238,11 +241,11 @@ fn spawn_with_sender<S: MailSender + 'static>(app: &TestApp, sender: S) {
 
 /// 失败必发：on_success=false 也发；邮件内容含 构建号/pipeline/项目/状态/触发者
 /// + 收件人 + 发件人。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failure_always_sends_with_content() {
     let (app, admin) = fixture(true, false, &["dev@example.com", "ops@example.com"]).await;
     let (build_id, number) = trigger_build(&app, &admin).await;
-    let mut rx = spawn_recording(&app);
+    let (mut rx, _notifier) = spawn_recording(&app);
     publish_terminal(&app, build_id, number, BuildStatus::Failed);
     let msg = recv_mail(&mut rx).await;
     assert!(
@@ -262,11 +265,11 @@ async fn failure_always_sends_with_content() {
 }
 
 /// 成功 + on_success=true → 发送（状态「成功」）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn success_sends_when_on_success_true() {
     let (app, admin) = fixture(true, true, &["dev@example.com"]).await;
     let (build_id, number) = trigger_build(&app, &admin).await;
-    let mut rx = spawn_recording(&app);
+    let (mut rx, _notifier) = spawn_recording(&app);
     publish_terminal(&app, build_id, number, BuildStatus::Succeeded);
     let msg = recv_mail(&mut rx).await;
     assert!(msg.body.contains("成功"), "成功状态：{}", msg.body);
@@ -277,11 +280,11 @@ async fn success_sends_when_on_success_true() {
 /// 成功 + on_success=false → 跳过。稳健两事件法：先发 Succeeded（应跳过），
 /// 再发 Failed（失败必发）；只应收到 Failed 邮件——若 Succeeded 误发会先收到
 /// 「成功」邮件使断言失败（不依赖「N 秒无邮件」的时序假设）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn success_skipped_when_on_success_false() {
     let (app, admin) = fixture(true, false, &["dev@example.com"]).await;
     let (build_id, number) = trigger_build(&app, &admin).await;
-    let mut rx = spawn_recording(&app);
+    let (mut rx, _notifier) = spawn_recording(&app);
     publish_terminal(&app, build_id, number, BuildStatus::Succeeded);
     publish_terminal(&app, build_id, number, BuildStatus::Failed);
     let msg = recv_mail(&mut rx).await;
@@ -295,11 +298,11 @@ async fn success_skipped_when_on_success_false() {
 }
 
 /// SMTP 未配置 → 跳过（无邮件）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn skipped_when_smtp_not_configured() {
     let (app, admin) = fixture(false, false, &["dev@example.com"]).await;
     let (build_id, number) = trigger_build(&app, &admin).await;
-    let mut rx = spawn_recording(&app);
+    let (mut rx, _notifier) = spawn_recording(&app);
     publish_terminal(&app, build_id, number, BuildStatus::Failed);
     // 失败必发但 SMTP 未配置 → 跳过：3s 内不应收到邮件。
     let none = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await;
@@ -311,7 +314,7 @@ async fn skipped_when_smtp_not_configured() {
 
 /// 真实 engine 终态路径：缺机密 pipeline → drive_build → engine 真发
 /// `BuildStatus::Failed` → 通知发送（守 engine→notify 接线，非纯直接发事件）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failure_sends_via_real_engine_drive() {
     let app = common::test_app().await;
     let admin = common::setup_and_login(&app).await;
@@ -325,7 +328,7 @@ async fn failure_sends_via_real_engine_drive() {
     .await;
     put_smtp_config(&app, &admin).await;
     let (build_id, _number) = trigger_build(&app, &admin).await;
-    let mut rx = spawn_recording(&app);
+    let (mut rx, _notifier) = spawn_recording(&app);
     // drive_build 触发 engine 真发 BuildStatus::Failed（spawn_notifier 已订阅）。
     common::drive_build(&app, build_id).await;
     let msg = recv_mail(&mut rx).await;
@@ -338,7 +341,7 @@ async fn failure_sends_via_real_engine_drive() {
 /// （缺机密 drive → Failed）触发通知，一次终态事件只触发一次 send 调用（无重试
 /// 风暴），且构建行状态不被发送失败影响（不判败）。notifier warn 后继续 loop
 /// 不 panic。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn send_failure_does_not_retry_or_fail_build() {
     let app = common::test_app().await;
     let admin = common::setup_and_login(&app).await;
@@ -353,7 +356,7 @@ async fn send_failure_does_not_retry_or_fail_build() {
     put_smtp_config(&app, &admin).await;
     let (build_id, _number) = trigger_build(&app, &admin).await;
     let sender = FailingSender::new();
-    spawn_with_sender(&app, sender.clone());
+    let _notifier = spawn_with_sender(&app, sender.clone());
     // drive_build 触发 engine 真发 BuildStatus::Failed（一次终态事件）。
     common::drive_build(&app, build_id).await;
 
@@ -385,7 +388,7 @@ async fn send_failure_does_not_retry_or_fail_build() {
 // ---------------------------------------------------------------------------
 
 /// PUT 变更入审计；GET 读脱敏（password_set、无密码值、不含明文密码）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn put_smtp_audits_and_get_is_desensitized() {
     let app = common::test_app().await;
     let admin = common::setup_and_login(&app).await;
@@ -433,7 +436,7 @@ async fn put_smtp_audits_and_get_is_desensitized() {
 }
 
 /// 非全局 admin PUT → 403（全局资源、全局 admin 档）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn put_smtp_rejects_non_global_admin() {
     let app = common::test_app().await;
     let _admin = common::setup_and_login(&app).await;
@@ -475,7 +478,7 @@ async fn put_smtp_rejects_non_global_admin() {
 }
 
 /// GET 未配置时 configured=false、config 省略。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn get_smtp_unconfigured_returns_false() {
     let app = common::test_app().await;
     let admin = common::setup_and_login(&app).await;

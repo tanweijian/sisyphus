@@ -39,6 +39,8 @@ CI（`.github/workflows/ci.yml`）跑这些检查；本地先过一遍省一轮 
 - `cargo test -p sisyphus-server --features dev-docs --test rest_api --test static_web --test rest_contract --test openapi_snapshot` 与 `cargo clippy -p sisyphus-server --all-targets --features dev-docs -- -D warnings` —— 开发文档路由、资产、平台契约与 OpenAPI 快照；默认 workspace 测试同时守护文档关闭行为。发布构建使用 `--no-default-features`。
 - 改前端时在 `sisyphus-web/` 跑 `npm ci && npm run check`（= typecheck + vitest〔含 API 清单防漂移〕+ i18n 对账），再 `npm run build` 与 `npm run smoke`（headless 15 条主路径冒烟，含 404 认证面）
 
+数据库测试的临时目录使用 `tests/support/tempdir.rs`（既有 Server 夹具从 `common::test_tempdir` 引用）。默认目录位于仓库内的 `target/.test-temp`；Windows 下会等待 SQLite 工作线程释放文件句柄，清理失败会报告错误。异步数据库测试使用 `#[tokio::test(flavor = "multi_thread", worker_threads = 2)]`，使 SQLx 归还连接的后台任务能在目录清理期间继续执行。夹具结构体应把目录守卫放在最后一个字段，局部变量先创建目录再创建连接；后台服务在清理目录前必须停止。不要用静态变量保存目录，否则其析构不会执行。
+
 格式统一用 `cargo fmt --all`（仓库有 `style: cargo fmt` 提交记录）；fmt 非 CI 强制，提交前自行跑。Agent 矩阵额外在 Windows 上构建/测试 `sisyphus-agent`——agent 只依赖 proto，跨平台独立可测。
 
 ## 提交信息

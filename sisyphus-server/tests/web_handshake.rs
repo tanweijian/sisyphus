@@ -100,7 +100,7 @@ fn extract_main_bundle_src(index_html: &str) -> String {
 }
 
 /// AC1+2+3：构建产物随 server 嵌入伺服——入口页、主包可达、深链 SPA fallback。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn built_dist_serves_via_combo_root() {
     if skip_unless_dist_built() {
         return;
@@ -143,7 +143,7 @@ async fn built_dist_serves_via_combo_root() {
 }
 
 /// AC4+5：登录 + 列表往返——REST 契约与认证面在组合根上整组可达。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn login_and_list_round_trip_via_combo_root() {
     let app = test_app().await;
 

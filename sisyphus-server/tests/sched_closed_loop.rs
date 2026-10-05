@@ -16,6 +16,9 @@
 #[path = "common/sqlite.rs"]
 mod sqlite_fixture;
 
+#[path = "../../tests/support/tempdir.rs"]
+mod test_tempdir;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -49,16 +52,23 @@ fn version() -> Version {
 
 /// 进程内装配：真实 store（临时库）+ 组合根 + 真实调度循环（事件驱动）。
 struct Harness {
-    _dir: tempfile::TempDir,
     state: sisyphus_server::Server,
     /// 真实调度循环（run 持有 receiver；JoinHandle 在此保活）。
     _sched: tokio::task::JoinHandle<()>,
     grpc_addr: std::net::SocketAddr,
     grpc_handle: tokio::task::JoinHandle<()>,
+    _dir: test_tempdir::TempDir,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self._sched.abort();
+        self.grpc_handle.abort();
+    }
 }
 
 async fn harness() -> Harness {
-    let dir = tempfile::tempdir().expect("临时数据目录");
+    let dir = test_tempdir::tempdir().expect("临时数据目录");
     let pool = sqlite_fixture::migrated_pool(dir.path())
         .await
         .expect("bootstrap");
@@ -208,7 +218,7 @@ async fn collect_job_specs(
     specs
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn full_duplex_dispatch_and_terminal() {
     let h = harness().await;
     let (token, _agent_id) = seed_with_token(&h).await;

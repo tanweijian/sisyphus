@@ -279,10 +279,10 @@ impl PostgresStore {
 
 #[cfg(test)]
 mod test_support {
-    pub fn tempdir() -> std::io::Result<tempfile::TempDir> {
+    pub fn tempdir() -> std::io::Result<crate::test_tempdir::TempDir> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
         std::fs::create_dir_all(&root)?;
-        tempfile::tempdir_in(root)
+        crate::test_tempdir::tempdir_in(root)
     }
 
     pub fn prepare_layout(root: &std::path::Path) -> std::io::Result<()> {
@@ -299,6 +299,10 @@ mod test_support {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/support/tempdir.rs"]
+pub(crate) mod test_tempdir;
 
 #[cfg(test)]
 mod tests {
@@ -367,10 +371,10 @@ mod tests {
         assert!(!setup.setup_needed().await.expect("completed setup"));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sqlite_setup_claim_survives_reopen() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-        let dir = tempfile::tempdir_in(root).expect("data dir");
+        let dir = crate::test_tempdir::tempdir_in(root).expect("data dir");
         let persistence = crate::SqliteStore::open(dir.path()).await.expect("open");
         assert_setup_contract(&persistence).await;
         drop(persistence);
@@ -379,7 +383,7 @@ mod tests {
     }
 
     /// CI supplies a real, isolated PostgreSQL database for this contract.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields"]
     async fn postgres_setup_claim_survives_reopen() {
         let host = std::env::var("SISYPHUS_TEST_POSTGRES_HOST").expect("host");
@@ -398,7 +402,7 @@ mod tests {
             ca_path: None,
         };
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-        let dir = tempfile::tempdir_in(root).expect("data dir");
+        let dir = crate::test_tempdir::tempdir_in(root).expect("data dir");
         let identity = dir.path().join("installation.id");
         let installation_id = "persistence-setup-contract";
         std::fs::write(&identity, installation_id).expect("local installation identity");

@@ -343,9 +343,9 @@ async fn cleanup_stale_staging(dir: &Path) -> Result<(), ObjectError> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn object_lifecycle_streams_and_preserves_relative_keys() {
-        let dir = tempfile::tempdir_in(
+        let dir = crate::test_tempdir::tempdir_in(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target"),
         )
         .unwrap();
@@ -399,9 +399,9 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn invalid_keys_and_failed_verification_never_publish() {
-        let dir = tempfile::tempdir_in(
+        let dir = crate::test_tempdir::tempdir_in(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target"),
         )
         .unwrap();
@@ -447,9 +447,9 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn symlink_inside_root_cannot_escape_for_any_operation() {
-        let dir = tempfile::tempdir_in(
+        let dir = crate::test_tempdir::tempdir_in(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target"),
         )
         .unwrap();

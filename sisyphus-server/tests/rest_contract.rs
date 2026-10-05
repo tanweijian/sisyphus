@@ -21,6 +21,7 @@ use axum::{
     http::{Request, StatusCode, header},
     response::Response,
 };
+use common::test_tempdir::TempDir;
 use http_body_util::BodyExt;
 use sisyphus_server::{
     api,
@@ -29,7 +30,6 @@ use sisyphus_server::{
     postgres,
 };
 use sisyphus_store::object_store::{S3Client, S3Config};
-use tempfile::TempDir;
 use tower::ServiceExt;
 
 mod common;
@@ -49,7 +49,7 @@ static CONTRACT_METRICS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(
 fn bare_git_repository() -> (TempDir, PathBuf, String) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
     fs::create_dir_all(&root).expect("test root");
-    let dir = tempfile::tempdir_in(root).expect("SCM fixture directory");
+    let dir = common::test_tempdir::tempdir_in(root).expect("SCM fixture directory");
     let source = dir.path().join("source");
     fs::create_dir_all(&source).expect("SCM source directory");
     let git = |args: &[&str]| {
@@ -152,7 +152,7 @@ impl ContractApp {
     async fn unselected() -> Self {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
         fs::create_dir_all(&root).expect("test root");
-        let dir = tempfile::tempdir_in(root).expect("unselected data directory");
+        let dir = common::test_tempdir::tempdir_in(root).expect("unselected data directory");
         let config = Config::load(
             dir.path().to_path_buf(),
             Overrides::default(),
@@ -193,7 +193,7 @@ impl ContractApp {
         let connection = postgres_connection()?;
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
         fs::create_dir_all(&root).expect("test root");
-        let dir = tempfile::tempdir_in(root).expect("postgres data directory");
+        let dir = common::test_tempdir::tempdir_in(root).expect("postgres data directory");
         write_postgres_config(dir.path(), &connection);
         let config = Config::load(
             dir.path().to_path_buf(),
@@ -230,7 +230,7 @@ fn contract_s3_client() -> S3Client {
     .expect("contract S3 client")
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unselected_setup_rejects_a_wrong_token_with_the_shared_error_contract() {
     let app = ContractApp::unselected().await;
     let response = request(
@@ -251,7 +251,7 @@ async fn unselected_setup_rejects_a_wrong_token_with_the_shared_error_contract()
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unselected_setup_config_uses_the_shared_typed_contract() {
     let app = ContractApp::unselected().await;
     let token = app.setup_token.as_ref().expect("setup token");
@@ -288,7 +288,7 @@ async fn unselected_setup_config_uses_the_shared_typed_contract() {
     assert!(config.get("postgres").is_none());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unselected_sqlite_setup_completes_once_and_cannot_reopen() {
     let app = ContractApp::unselected().await;
     let token = app.setup_token.as_ref().expect("setup token");
@@ -583,7 +583,7 @@ async fn setup_and_login(app: &ContractApp) -> (String, String) {
     (response_cookie(&login), winner)
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_postgres_connection_keeps_setup_open_for_a_sqlite_retry() {
     let app = ContractApp::unselected().await;
     let token = app.setup_token.as_ref().expect("setup token");
@@ -1301,13 +1301,13 @@ async fn run_contract_suite(app: ContractApp) {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlite_rest_contract_baseline() {
     let _metrics = CONTRACT_METRICS.lock().await;
     run_contract_suite(ContractApp::sqlite().await).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields and a disposable database"]
 async fn postgres_rest_contract_baseline() {
     let _metrics = CONTRACT_METRICS.lock().await;

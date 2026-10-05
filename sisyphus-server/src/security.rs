@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn ensure_generates_then_reuses_existing_file() {
-        let dir = tempfile::tempdir().expect("临时目录");
+        let dir = crate::test_tempdir::tempdir().expect("临时目录");
         let path = dir.path().join("master.key");
 
         let first = ensure_master_key(&path).expect("首启生成");
@@ -339,7 +339,7 @@ mod tests {
     #[test]
     fn key_file_permissions_are_0600_on_unix() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().expect("临时目录");
+        let dir = crate::test_tempdir::tempdir().expect("临时目录");
         let path = dir.path().join("master.key");
         ensure_master_key(&path).expect("生成");
         let mode = std::fs::metadata(&path)
@@ -351,7 +351,7 @@ mod tests {
 
     #[test]
     fn load_rejects_wrong_length_file() {
-        let dir = tempfile::tempdir().expect("临时目录");
+        let dir = crate::test_tempdir::tempdir().expect("临时目录");
         let path = dir.path().join("master.key");
         std::fs::write(&path, [0u8; 16]).expect("写入 16 字节");
         assert!(
@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn ensure_creates_parent_directories_for_remote_volume_path() {
-        let dir = tempfile::tempdir().expect("临时目录");
+        let dir = crate::test_tempdir::tempdir().expect("临时目录");
         let path = dir.path().join("secure").join("nested").join("master.key");
         let key = ensure_master_key(&path).expect("生成");
         assert!(path.is_file(), "父目录自动创建、文件落地");

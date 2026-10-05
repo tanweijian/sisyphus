@@ -729,7 +729,7 @@ mod tests {
     use sisyphus_storage::postgres::Connection;
 
     /// CI runs this against isolated PostgreSQL 14 and 18 databases.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires SISYPHUS_TEST_POSTGRES_* connection fields"]
     async fn postgres_project_management_contract() {
         let connection = Connection {
@@ -746,7 +746,7 @@ mod tests {
             ca_path: None,
         };
         let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
-        let dir = tempfile::tempdir_in(target).expect("data dir");
+        let dir = crate::test_tempdir::tempdir_in(target).expect("data dir");
         let identity = dir.path().join("installation.id");
         std::fs::write(&identity, "issue-181-management").expect("installation identity");
         let persistence = crate::PostgresStore::open(&connection, &identity, false)

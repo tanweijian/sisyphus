@@ -7,6 +7,9 @@
 #[path = "common/sqlite.rs"]
 mod sqlite_fixture;
 
+#[path = "../../tests/support/tempdir.rs"]
+mod test_tempdir;
+
 use sisyphus_proto::agent::{
     ChannelMessage, Handshake, Version, agent_channel_client::AgentChannelClient,
     channel_message::Kind,
@@ -15,11 +18,11 @@ use sisyphus_server::{api, grpc};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rest_and_grpc_serve_side_by_side() {
     // 与二进制 main 相同的装配：REST 走 api::router(Server, web 覆盖目录)
     // （池经 SQLite 适配器 bootstrap），gRPC 走 grpc::service()。
-    let dir = tempfile::tempdir().expect("临时数据目录");
+    let dir = test_tempdir::tempdir().expect("临时数据目录");
     let pool = sqlite_fixture::migrated_pool(dir.path())
         .await
         .expect("bootstrap");

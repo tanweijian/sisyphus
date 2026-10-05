@@ -123,7 +123,7 @@ impl S3IdentityRepo {
 mod tests {
     use super::*;
 
-    async fn fixture() -> (tempfile::TempDir, S3IdentityRepo) {
+    async fn fixture() -> (crate::test_tempdir::TempDir, S3IdentityRepo) {
         let dir = crate::test_support::tempdir().expect("临时数据目录");
         crate::test_support::prepare_layout(dir.path()).expect("布局");
         let pool = crate::test_support::bootstrap(dir.path())
@@ -141,14 +141,14 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn first_config_records_identity() {
         let (_dir, repo) = fixture().await;
         repo.ensure_compatible(&id("a")).await.expect("首次记录");
         assert_eq!(repo.get().await.unwrap().as_ref(), Some(&id("a")));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn same_identity_is_ok() {
         let (_dir, repo) = fixture().await;
         repo.ensure_compatible(&id("a")).await.unwrap();
@@ -157,7 +157,7 @@ mod tests {
             .expect("相同身份放行");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn replacing_identity_without_objects_updates() {
         let (_dir, repo) = fixture().await;
         repo.ensure_compatible(&id("old")).await.unwrap();
@@ -174,7 +174,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn orphan_archive_candidate_still_binds_s3_identity() {
         let (_dir, repo) = fixture().await;
         repo.ensure_compatible(&id("old")).await.unwrap();
@@ -187,7 +187,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn replacing_identity_with_objects_is_rejected() {
         let (_dir, repo) = fixture().await;
         repo.ensure_compatible(&id("old")).await.unwrap();

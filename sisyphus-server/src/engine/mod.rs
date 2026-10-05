@@ -749,8 +749,8 @@ mod tests {
     use sqlx::SqlitePool;
 
     /// 独立临时目录 + 已迁移库 + 项目 demo（engine 缝测试形态）。
-    async fn fixture() -> (tempfile::TempDir, SqlitePool, Engine) {
-        let dir = tempfile::tempdir().expect("临时目录");
+    async fn fixture() -> (crate::test_tempdir::TempDir, SqlitePool, Engine) {
+        let dir = crate::test_tempdir::tempdir().expect("临时目录");
         crate::config::Config::load(
             dir.path().to_path_buf(),
             crate::config::Overrides::default(),
@@ -983,7 +983,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn start_build_creates_queued_build_with_snapshot_and_event() {
         let (_dir, _pool, engine) = fixture().await;
         let mut rx = engine.bus().subscribe();
@@ -1034,7 +1034,7 @@ mod tests {
 
     /// AC：阶段按序、阶段内并行；阶段级 when 不满足整阶段跳过（其内任务
     /// 全不发）；任务级 when 求值正确。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn drive_advances_stages_spawning_parallel_jobs_and_skips_when_false() {
         let (_dir, _pool, engine) = fixture().await;
         let row = save_and_start(&engine, pipeline(), Some("main")).await;
@@ -1095,7 +1095,7 @@ mod tests {
     }
 
     /// AC：任务级 when 不满足 → 该任务 skipped（同阶段其它任务照跑）。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn job_level_when_false_skips_only_that_job() {
         let (_dir, _pool, engine) = fixture().await;
         // lint 的 when 是 main 分支；dev 分支触发 → lint skipped。
@@ -1114,7 +1114,7 @@ mod tests {
 
     /// AC：fail-fast——任务失败且非 allow_failure → 同阶段未完成任务
     /// cancelled、后续阶段 skipped、构建 failed。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fail_fast_cascades_on_non_allow_failure_failure() {
         let (_dir, _pool, engine) = fixture().await;
         let row = save_and_start(&engine, pipeline(), Some("main")).await;
@@ -1143,7 +1143,7 @@ mod tests {
     }
 
     /// AC：allow_failure 豁免成立——失败任务不触发级联，构建照常推进。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn allow_failure_exempts_from_fail_fast() {
         let (_dir, _pool, engine) = fixture().await;
         let mut pipeline = pipeline();
@@ -1188,7 +1188,7 @@ mod tests {
 
     /// AC：自动重试——任务失败且 retry_count 未耗尽 → 同 job 新 attempt
     /// 重新入池；耗尽才 failed。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn auto_retry_reenqueues_same_job_until_exhausted() {
         let (_dir, _pool, engine) = fixture().await;
         // 阶段 1 unit 配 retry_count=1：首败重试一次，再败才级联。
@@ -1238,7 +1238,7 @@ mod tests {
 
     /// AC：ResolvedJobSpec 组装——变量替换（含 SISY_WORKSPACE 占位）、env
     /// 覆盖合并、隐式容器标签、只含待跑节点，产物落 spec 快照。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn resolved_spec_is_assembled_and_snapshotted() {
         let (_dir, _pool, engine) = fixture().await;
         let row = save_and_start(&engine, pipeline(), Some("main")).await;
@@ -1295,7 +1295,7 @@ mod tests {
 
     /// AC：任务引用不存在的机密名 → 该任务立即 failed（detail 记名）且
     /// 级联 fail-fast。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn missing_secret_fails_job_with_name_and_cascades() {
         let (_dir, _pool, engine) = fixture().await;
         let mut pipeline = pipeline();
@@ -1323,7 +1323,7 @@ mod tests {
     }
 
     /// AC：机密按名解密注入 env（存在即注入；值与密文同库 round-trip）。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn existing_secret_is_decrypted_into_env() {
         let (_dir, pool, _engine) = fixture().await;
         let key_path = _dir.path().join("master.key");
@@ -1366,7 +1366,7 @@ mod tests {
     }
 
     /// AC：FIFO——同 pipeline 同时只跑一条，后来者排队；驱动只放行队头。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fifo_serializes_builds_and_drive_promotes_oldest() {
         let (_dir, _pool, engine) = fixture().await;
         let first = save_and_start(&engine, pipeline(), Some("main")).await;
@@ -1413,7 +1413,7 @@ mod tests {
 
     /// AC：从头重跑（新号 attempt=1）与从失败任务重跑（同号 attempt+1、
     /// 成功任务保留）两种语义可用。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rerun_from_failed_resumes_with_preserved_successes() {
         let (_dir, _pool, engine) = fixture().await;
         let row = save_and_start(&engine, pipeline(), Some("main")).await;
@@ -1467,7 +1467,7 @@ mod tests {
 
     /// code-review 回归：从失败任务重跑时，阶段级 when 重新求值——之前被
     /// 整阶段跳过的阶段（when 不满足）其任务依然不发，不因重跑重开。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rerun_keeps_when_false_stage_skipped() {
         let (_dir, _pool, engine) = fixture().await;
         let row = save_and_start(&engine, pipeline(), Some("main")).await;
@@ -1546,7 +1546,7 @@ mod tests {
 
     /// AC：poll 触发源与手动/cron 一样统一走 start_build（快照含轮询到的
     /// 提交、构建号按序、触发源落库）。
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn poll_trigger_source_runs_through_start_build() {
         let (_dir, _pool, engine) = fixture().await;
         engine
@@ -1589,7 +1589,7 @@ mod tests {
         assert_eq!(spec.scm.commit, "deadbeef");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn start_build_missing_project_or_pipeline_is_not_found() {
         let (_dir, _pool, engine) = fixture().await;
         let err = engine

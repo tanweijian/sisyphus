@@ -67,7 +67,7 @@ async fn audit_rows(app: &TestApp, cookie: &str, query: &str) -> Vec<Value> {
 
 /// 审计页默认只对全局 admin 开门：非 admin 一律 403（401 之外的面）；
 /// 未认证 401（认证中间件全局面，先于授权）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn audit_endpoint_requires_global_admin() {
     let app = common::test_app().await;
     let admin = common::setup_and_login(&app).await;
@@ -118,7 +118,7 @@ async fn audit_endpoint_requires_global_admin() {
 /// 端点动作 → 审计事件落库接线：setup 建首个 admin、登录成功、建号、
 /// 建项目、配成员、PAT 建/销、机密建/覆写/删、登出——GET /audit 逐类
 /// 断言 actor / 事件类型 / project / detail 形态（机密只记名）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn security_events_land_in_audit_with_actor_and_detail_shape() {
     let app = common::test_app().await;
     // setup wizard：user_created（首个 admin，actor 为自身）。
@@ -268,7 +268,7 @@ async fn security_events_land_in_audit_with_actor_and_detail_shape() {
 
 /// 过滤：时间 / 用户 / 项目 / 事件类型 各自生效 + AND 组合；非法事件类型
 /// 422 不落查询；分页（limit/offset）切页稳定。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn audit_filtering_and_pagination() {
     let app = common::test_app().await;
     let admin = common::setup_and_login(&app).await;
@@ -369,7 +369,7 @@ async fn audit_filtering_and_pagination() {
 
 /// 登录失败事件在审计面可见（限流触达也是失败认证）：5 连败产生 5 笔
 /// login_failure（actor = 被尝试的用户名），正确密码 429 也记账。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn login_failures_and_rate_limit_land_in_audit() {
     let app = common::test_app().await;
     let admin = common::setup_and_login(&app).await;

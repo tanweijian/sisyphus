@@ -51,20 +51,27 @@ fn version() -> Version {
 }
 
 struct Harness {
-    _dir: tempfile::TempDir,
     /// 进程内 Router 组合根（SSE / 下载请求面；含同一 state）。
     app: common::TestApp,
     state: sisyphus_server::Server,
     grpc_addr: std::net::SocketAddr,
+    grpc_handle: tokio::task::JoinHandle<()>,
     /// cookie 值（setup admin 会话——全局 admin 视作项目 admin，viewer 档天然满足）。
     cookie: String,
     agent_token: String,
     build: BuildRow,
     job_id: i64,
+    _dir: common::test_tempdir::TempDir,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.grpc_handle.abort();
+    }
 }
 
 async fn harness() -> Harness {
-    let dir = tempfile::tempdir().expect("临时数据目录");
+    let dir = common::test_tempdir::tempdir().expect("临时数据目录");
     let pool = common::sqlite::migrated_pool(dir.path())
         .await
         .expect("bootstrap");
@@ -97,7 +104,7 @@ async fn harness() -> Harness {
     let grpc_addr = listener.local_addr().expect("addr");
     let sessions = Arc::new(grpc::SessionRegistry::new());
     let grpc_state = state.clone();
-    tokio::spawn(async move {
+    let grpc_handle = tokio::spawn(async move {
         tonic::transport::Server::builder()
             .add_service(grpc::service(
                 grpc_state.grpc_runtime(),
@@ -203,6 +210,7 @@ async fn harness() -> Harness {
         app,
         state,
         grpc_addr,
+        grpc_handle,
         cookie,
         agent_token,
         build,
@@ -396,7 +404,7 @@ where
 
 /// 全链路：grpc 落库（含断线补传幂等）→ SSE 回放+尾随+终态关流 →
 /// Last-Event-ID 续传 → 整份下载。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn log_pipeline_full_chain() {
     let h = harness().await;
     let tx = connect_agent(&h).await;
@@ -565,7 +573,7 @@ async fn log_pipeline_full_chain() {
 }
 
 /// 整份下载（AC：text/plain、全部 chunk 解压拼接）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn download_full_log_as_plain_text() {
     let h = harness().await;
     let tx = connect_agent(&h).await;
@@ -610,7 +618,7 @@ async fn download_full_log_as_plain_text() {
 }
 
 /// 无认证 401；不存在的任务/attempt 404；非法 from 422（纪律面）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stream_endpoint_discipline() {
     let h = harness().await;
 
@@ -645,7 +653,7 @@ async fn stream_endpoint_discipline() {
 
 /// 多事件单帧 chunk（proto 契约允许）：from 游标落在块中间时整块补发、
 /// 事件级过滤只发游标及之后的事件（跨游标续传不丢尾）。
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn multi_event_chunk_straddling_from_cursor() {
     let h = harness().await;
     let tx = connect_agent(&h).await;

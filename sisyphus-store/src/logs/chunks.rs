@@ -164,8 +164,8 @@ mod tests {
     use crate::logs::LogStreamEvent;
 
     /// 临时库装配：bootstrap（迁移含 0011 logs 表）+ BuildLogStore。
-    async fn fixture() -> (tempfile::TempDir, BuildLogStore) {
-        let dir = tempfile::tempdir().expect("临时数据目录");
+    async fn fixture() -> (crate::test_tempdir::TempDir, BuildLogStore) {
+        let dir = crate::test_tempdir::tempdir().expect("临时数据目录");
         let pool = sisyphus_storage::database::bootstrap_with_migrations(
             dir.path(),
             &crate::SQLITE_MIGRATIONS,
@@ -210,7 +210,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn append_read_roundtrips_gzip_chunks() {
         let (_dir, store) = fixture().await;
         store
@@ -243,7 +243,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn append_is_idempotent_by_start_seq() {
         let (_dir, store) = fixture().await;
         // 首传 + 断线补传重放同一批：不重不乱序。
@@ -270,7 +270,7 @@ mod tests {
         assert_eq!(events[2].seq(), 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn read_from_filters_and_orders_across_attempts() {
         let (_dir, store) = fixture().await;
         // 乱序到达（先 seq 高后 seq 低）：读取按 start_seq 升序。
@@ -306,7 +306,7 @@ mod tests {
         assert_eq!(store.read_from(loc(), 0).await.unwrap().len(), 4);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn read_from_includes_chunk_straddling_cursor() {
         let (_dir, store) = fixture().await;
         // 多事件单 chunk（proto 契约允许一帧多事件）：覆盖 seq 0..=2。
@@ -327,14 +327,14 @@ mod tests {
         assert!(got.is_empty(), "end_seq < from 不返回");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn append_empty_is_noop() {
         let (_dir, store) = fixture().await;
         store.append(loc(), vec![]).await.expect("空批");
         assert!(store.read_from(loc(), 0).await.unwrap().is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rows_carry_derived_metadata_columns() {
         let (_dir, store) = fixture().await;
         let events = vec![

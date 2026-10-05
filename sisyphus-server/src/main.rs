@@ -382,7 +382,7 @@ mod tests {
     fn sqlite_instance_lock_rejects_a_second_server_handle() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/.test-temp");
         std::fs::create_dir_all(&root).expect("test root");
-        let dir = tempfile::tempdir_in(root).expect("lock directory");
+        let dir = crate::test_tempdir::tempdir_in(root).expect("lock directory");
         let path = dir.path().join("server.lock");
         let first = std::fs::OpenOptions::new()
             .create(true)
@@ -404,3 +404,7 @@ mod tests {
             .expect("lock is released after server exit");
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/support/tempdir.rs"]
+mod test_tempdir;
