@@ -86,6 +86,25 @@ jobs:
       - name: 对账（生成产物未漂移）
         run: cargo run -p sisyphus-codegen -- check
 
+  # Directory resolution and permissions need native Linux and Windows processes.
+  server-directories:
+    needs: frontend
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: sisyphus-web/dist
+      - name: Native startup, directory and single-instance contracts
+        run: cargo test -p sisyphus-server --test platform_directories --test setup_startup --test single_instance
+
   # PostgreSQL acceptance matrix.  PostgreSQL 14 is the oldest upstream
   # supported major at this release and 18 is the newest stable major.  The
   # same setup contract and end-to-end Server contracts run against both real

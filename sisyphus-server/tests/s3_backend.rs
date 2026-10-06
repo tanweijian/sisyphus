@@ -224,7 +224,12 @@ fn s3_cfg(addr: SocketAddr, bucket: &str, key: &str, secret: &str) -> S3Config {
 async fn pool() -> (test_tempdir::TempDir, SqlitePool) {
     let dir = test_tempdir::tempdir().expect("tmp");
     sisyphus_server::config::Config::load(
-        dir.path().to_path_buf(),
+        sisyphus_server::directories::Directories {
+            config: dir.path().to_path_buf(),
+            data: dir.path().to_path_buf(),
+            config_source: sisyphus_server::config::ConfigSource::Default,
+            data_source: sisyphus_server::config::ConfigSource::Default,
+        },
         sisyphus_server::config::Overrides::default(),
         sisyphus_server::config::Overrides::default(),
     )

@@ -410,7 +410,12 @@ async fn harness_with_setup_mode(
     let cfg = s3_cfg(addr, "sisy", "good-key", "secret");
     if via_setup {
         let initial_config = sisyphus_server::config::Config::load(
-            dir.path().to_path_buf(),
+            sisyphus_server::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: sisyphus_server::config::ConfigSource::Default,
+                data_source: sisyphus_server::config::ConfigSource::Default,
+            },
             sisyphus_server::config::Overrides::default(),
             sisyphus_server::config::Overrides::default(),
         )
@@ -452,7 +457,12 @@ async fn harness_with_setup_mode(
     let restarted_config = if via_setup {
         Some(
             sisyphus_server::config::Config::load(
-                dir.path().to_path_buf(),
+                sisyphus_server::directories::Directories {
+                    config: dir.path().to_path_buf(),
+                    data: dir.path().to_path_buf(),
+                    config_source: sisyphus_server::config::ConfigSource::Default,
+                    data_source: sisyphus_server::config::ConfigSource::Default,
+                },
                 sisyphus_server::config::Overrides::default(),
                 sisyphus_server::config::Overrides::default(),
             )
@@ -1166,7 +1176,12 @@ async fn setup_selected_local_backend_survives_restart_and_stores_new_log_locall
     );
 
     let switched_config = sisyphus_server::config::Config::load(
-        h._dir.path().to_path_buf(),
+        sisyphus_server::directories::Directories {
+            config: h._dir.path().to_path_buf(),
+            data: h._dir.path().to_path_buf(),
+            config_source: sisyphus_server::config::ConfigSource::Default,
+            data_source: sisyphus_server::config::ConfigSource::Default,
+        },
         sisyphus_server::config::Overrides {
             build_data_backend: Some("s3".into()),
             ..Default::default()
@@ -1230,7 +1245,12 @@ async fn setup_default_s3_backend_survives_restart_and_stores_new_log_in_s3() {
 
     // A later restart may choose local for new archives; this S3 archive keeps its own locator.
     let switched_config = sisyphus_server::config::Config::load(
-        h._dir.path().to_path_buf(),
+        sisyphus_server::directories::Directories {
+            config: h._dir.path().to_path_buf(),
+            data: h._dir.path().to_path_buf(),
+            config_source: sisyphus_server::config::ConfigSource::Default,
+            data_source: sisyphus_server::config::ConfigSource::Default,
+        },
         sisyphus_server::config::Overrides {
             build_data_backend: Some("local".into()),
             ..Default::default()

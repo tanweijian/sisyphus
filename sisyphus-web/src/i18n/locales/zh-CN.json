@@ -46,6 +46,7 @@
     "storageTitle": "数据存储路径",
     "storageDesc": "请确认下方数据存储路径是否正确。",
     "paths": {
+      "config_dir": "配置目录",
       "data_dir": "数据目录",
       "local_artifacts": "本地产物目录",
       "master_key_path": "主密钥路径"
@@ -53,7 +54,7 @@
     "sources": {
       "cli": "命令行参数",
       "environment": "环境变量",
-      "config_file": "config.toml",
+      "config_file": "配置目录中的 config.toml",
       "default": "默认值"
     },
     "readOnly": "只读",
@@ -83,7 +84,7 @@
     "logRetentionDays": "日志归档保留期（天）",
     "retentionRestart": "提交后会写入持久配置，但当前 Server 仍使用上面标注的生效值；重启 Server 后新设置才会启用。",
     "retentionInvalid": "保留期必须是大于等于 1 的整数。",
-    "changePaths": "如需调整数据目录，请在启动前设置 --data-dir 或 SISYPHUS_DATA_DIR；主密钥路径可通过 --master-key-path、SISYPHUS_MASTER_KEY_PATH 或 config.toml 调整。修改启动路径后重启 Server 才会生效。",
+    "changePaths": "如需调整配置目录或数据目录，请在启动前设置 --config-dir / SISYPHUS_CONFIG_DIR 或 --data-dir / SISYPHUS_DATA_DIR；config.toml 保存在上方显示的配置目录；主密钥路径可通过 --master-key-path、SISYPHUS_MASTER_KEY_PATH 或 config.toml 调整。修改启动路径后重启 Server 才会生效。",
     "step1Title": "管理员",
     "step1Desc": "创建首位超级管理员。完成后请使用所选用户名和密码登录。",
     "submitting": "提交中…",

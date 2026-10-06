@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use clap::Parser;
 
-use sisyphus_server::config::{Config, LogFormat, Overrides, resolve_data_dir};
+use sisyphus_server::config::{Config, LogFormat, Overrides};
 use sisyphus_server::database_config::{DatabaseConfig, DatabaseOverrides};
 use sisyphus_server::{Server, api, grpc};
 use sisyphus_store::SqliteStore;
@@ -41,7 +41,16 @@ struct Args {
     /// Trusted PostgreSQL CA file.
     #[arg(long)]
     postgres_ca_path: Option<String>,
-    /// 单一数据落点（显式 CLI 优先于 SISYPHUS_DATA_DIR，默认 ./data）
+    /// 配置目录：CLI > 非空 SISYPHUS_CONFIG_DIR > 平台用户目录。
+    /// Linux: $XDG_CONFIG_HOME/sisyphus 或 $HOME/.config/sisyphus；Windows: %LOCALAPPDATA%/sisyphus/config。
+    /// 空 CLI 值报错，空白环境变量忽略；覆盖项的相对路径以启动工作目录为基准。
+    /// HOME/XDG_*/LOCALAPPDATA 必须为绝对路径；定位或权限失败即退出。
+    #[arg(long)]
+    config_dir: Option<PathBuf>,
+    /// 数据目录：CLI > 非空 SISYPHUS_DATA_DIR > 平台用户目录。
+    /// Linux: $XDG_DATA_HOME/sisyphus 或 $HOME/.local/share/sisyphus；Windows: %LOCALAPPDATA%/sisyphus/data。
+    /// 空 CLI 值报错，空白环境变量忽略；覆盖项的相对路径以启动工作目录为基准。
+    /// HOME/XDG_*/LOCALAPPDATA 必须为绝对路径；定位或权限失败即退出。
     #[arg(long)]
     data_dir: Option<PathBuf>,
     /// REST API 监听地址（CLI 覆盖层，默认 0.0.0.0:8080）
@@ -123,16 +132,19 @@ impl From<&Args> for Overrides {
 async fn main() {
     let args = Args::parse();
     let env = Overrides::from_env();
-    let (data_dir, data_dir_source) = resolve_data_dir(
+    let directories = match sisyphus_server::directories::Directories::resolve(
+        args.config_dir.clone(),
         args.data_dir.clone(),
-        std::env::var("SISYPHUS_DATA_DIR").ok().as_deref(),
-    );
-
-    let config = match Config::load(data_dir, Overrides::from(&args), env) {
-        Ok(mut config) => {
-            config.data_dir_source = data_dir_source;
-            config
+    ) {
+        Ok(directories) => directories,
+        Err(error) => {
+            eprintln!("目录定位失败：{error}");
+            std::process::exit(2);
         }
+    };
+
+    let config = match Config::load(directories, Overrides::from(&args), env) {
+        Ok(config) => config,
         Err(e) => {
             eprintln!("配置加载失败：{e}");
             std::process::exit(2);
@@ -148,7 +160,7 @@ async fn main() {
     {
         Ok(file) => file,
         Err(error) => {
-            tracing::error!(%error, "无法打开实例锁文件");
+            tracing::error!(path = %lock_path.display(), %error, "无法打开实例锁文件");
             std::process::exit(2);
         }
     };
@@ -297,6 +309,7 @@ async fn main() {
     tracing::info!(
         rest_addr = %rest_addr,
         grpc_addr = %grpc_addr,
+        config_dir = %config.config_dir.display(),
         data_dir = %config.data_dir.display(),
         "sisyphus-server 启动：REST + agent channel 双服务"
     );

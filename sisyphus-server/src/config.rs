@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::database_config::{DatabaseConfig, DatabaseFile, DatabaseOverrides};
+use crate::directories::Directories;
 use serde::Deserialize;
 pub use sisyphus_storage::database::{BACKUPS_DIR, DB_FILE_NAME};
 pub use sisyphus_storage::object_store::S3Config;
@@ -88,7 +89,7 @@ impl From<ArtifactTransferLimits> for sisyphus_store::artifacts::publication::Tr
     }
 }
 
-/// 数据目录内的配置文件名。
+/// 配置目录内的启动配置文件名。
 pub const CONFIG_FILE_NAME: &str = "config.toml";
 /// 数据目录内的主密钥文件名（ADR-0015：默认落数据目录，路径可经 config
 /// 改到独立卷；首启自动生成 32 字节随机文件）。
@@ -121,16 +122,6 @@ impl ConfigSource {
     }
 }
 
-/// Resolve the data directory before opening config.toml or the database.
-pub fn resolve_data_dir(cli: Option<PathBuf>, env: Option<&str>) -> (PathBuf, ConfigSource) {
-    if let Some(path) = cli {
-        return (path, ConfigSource::Cli);
-    }
-    if let Some(path) = env.filter(|value| !value.trim().is_empty()) {
-        return (PathBuf::from(path), ConfigSource::Environment);
-    }
-    (PathBuf::from("./data"), ConfigSource::Default)
-}
 /// 数据目录内的静态资源本地覆盖子目录名（数据目录布局 ADR-0010；分层
 /// 资产 ADR-0005，票 B2a-T5）：放入与内嵌产物同名的文件即压过内嵌版本；
 /// 目录不存在即无覆盖。
@@ -153,7 +144,11 @@ pub type LogArchiveBackend = BuildDataBackend;
 pub struct Config {
     /// Selected relational backend, or no choice before first Setup.
     pub database: DatabaseConfig,
-    /// 单一数据落点（ADR-0010）。
+    /// Startup configuration directory, independently located before file loading.
+    pub config_dir: PathBuf,
+    /// Source of the startup configuration directory.
+    pub config_dir_source: ConfigSource,
+    /// Local persistent instance directory (ADR-0035).
     pub data_dir: PathBuf,
     /// Source of the startup data directory; set by the CLI entry point.
     pub data_dir_source: ConfigSource,
@@ -685,6 +680,8 @@ pub enum ConfigError {
     InvalidLogValue(String),
     /// 布尔开关取值非法（期望 true/false）。
     InvalidBool(String),
+    /// Directory location or permission check failed, with its path.
+    InvalidDirectory(String),
     /// 数据目录或配置文件 IO 失败。
     Io(std::io::Error),
     /// 可选 S3 配置不完整或取值非法。
@@ -701,6 +698,7 @@ impl std::fmt::Display for ConfigError {
             ConfigError::InvalidBool(v) => {
                 write!(f, "布尔取值非法：{v}（期望 true/false）")
             }
+            ConfigError::InvalidDirectory(e) => write!(f, "目录错误：{e}"),
             ConfigError::Io(e) => write!(f, "配置 IO 失败：{e}"),
             ConfigError::InvalidS3(v) => write!(f, "S3 配置非法：{v}"),
         }
@@ -810,25 +808,40 @@ pub fn parse_toml(text: &str) -> Result<FileConfig, ConfigError> {
 }
 
 impl Config {
-    /// 从数据目录加载启动配置：确保目录布局、生成/读取 config.toml、
+    /// 从独立配置目录加载启动配置：确保目录布局、生成/读取 config.toml、
     /// 与环境变量及 CLI 覆盖层合并（ADR-0010）。环境变量层由调用方注入
     /// （生产路径传 [`Overrides::from_env`]，测试传空层保证封闭）。
-    pub fn load(data_dir: PathBuf, cli: Overrides, env: Overrides) -> Result<Config, ConfigError> {
+    pub fn load(
+        directories: Directories,
+        cli: Overrides,
+        env: Overrides,
+    ) -> Result<Config, ConfigError> {
+        crate::directories::prepare(&directories.config)?;
+        crate::directories::prepare(&directories.data)?;
         // 数据目录布局（ADR-0010）：数据库文件落在根，产物/升级包/迁移备份各占子目录。
         for sub in [ARTIFACTS_DIR, UPGRADE_PACKAGES_DIR, BACKUPS_DIR] {
-            std::fs::create_dir_all(data_dir.join(sub))?;
+            let path = directories.data.join(sub);
+            std::fs::create_dir_all(&path).map_err(|error| {
+                crate::directories::directory_error(&path, "创建数据子目录", error)
+            })?;
         }
 
         // config.toml：不存在则生成带注释样例并立即以生成值继续（ADR-0010）。
-        let path = data_dir.join(CONFIG_FILE_NAME);
+        let path = directories.config.join(CONFIG_FILE_NAME);
         let file = if path.is_file() {
-            parse_toml(&std::fs::read_to_string(&path)?)?
+            let contents = std::fs::read_to_string(&path).map_err(|error| {
+                crate::directories::directory_error(&path, "读取启动配置", error)
+            })?;
+            parse_toml(&contents)?
         } else {
-            std::fs::write(&path, sample_toml())?;
+            crate::database_config::write_private_file_new(&path, sample_toml().as_bytes())
+                .map_err(|error| {
+                    crate::directories::directory_error(&path, "生成启动配置", error)
+                })?;
             FileConfig::default()
         };
 
-        merge(data_dir, &cli, &env, &file)
+        merge(directories, &cli, &env, &file)
     }
 }
 
@@ -863,11 +876,17 @@ impl Overrides {
 
 /// 按「CLI > 环境变量 > 文件 > 内置默认」合并出启动配置。
 pub fn merge(
-    data_dir: PathBuf,
+    directories: Directories,
     cli: &Overrides,
     env: &Overrides,
     file: &FileConfig,
 ) -> Result<Config, ConfigError> {
+    let Directories {
+        config: config_dir,
+        data: data_dir,
+        config_source: config_dir_source,
+        data_source: data_dir_source,
+    } = directories;
     let pick = |cli: &Option<String>, env: &Option<String>, file: Option<&str>| -> Option<String> {
         cli.clone()
             .or_else(|| env.clone())
@@ -1032,8 +1051,10 @@ pub fn merge(
 
     Ok(Config {
         database,
+        config_dir,
+        config_dir_source,
         data_dir,
-        data_dir_source: ConfigSource::Default,
+        data_dir_source,
         rest_addr,
         grpc_addr,
         log_level,
@@ -1329,22 +1350,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn data_dir_precedence_distinguishes_explicit_cli_from_default() {
-        assert_eq!(
-            resolve_data_dir(None, Some("/srv/sisyphus")),
-            (PathBuf::from("/srv/sisyphus"), ConfigSource::Environment)
-        );
-        assert_eq!(
-            resolve_data_dir(Some(PathBuf::from("/opt/instance")), Some("/srv/sisyphus")),
-            (PathBuf::from("/opt/instance"), ConfigSource::Cli)
-        );
-        assert_eq!(
-            resolve_data_dir(None, Some("  ")),
-            (PathBuf::from("./data"), ConfigSource::Default)
-        );
-    }
-
-    #[test]
     fn master_key_source_follows_precedence_without_persisting_environment() {
         let dir = crate::test_tempdir::tempdir().expect("data dir");
         let config_path = dir.path().join(CONFIG_FILE_NAME);
@@ -1352,7 +1357,12 @@ mod tests {
             .expect("write config");
 
         let file_config = Config::load(
-            dir.path().to_path_buf(),
+            crate::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             Overrides::default(),
             Overrides::default(),
         )
@@ -1364,8 +1374,17 @@ mod tests {
             master_key_path: Some("env.key".into()),
             ..Overrides::default()
         };
-        let config = Config::load(dir.path().to_path_buf(), Overrides::default(), env.clone())
-            .expect("environment override");
+        let config = Config::load(
+            crate::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
+            Overrides::default(),
+            env.clone(),
+        )
+        .expect("environment override");
         assert_eq!(config.master_key_source, ConfigSource::Environment);
         assert_eq!(config.master_key_path, dir.path().join("env.key"));
 
@@ -1373,7 +1392,17 @@ mod tests {
             master_key_path: Some("cli.key".into()),
             ..Overrides::default()
         };
-        let config = Config::load(dir.path().to_path_buf(), cli, env).expect("CLI override");
+        let config = Config::load(
+            crate::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
+            cli,
+            env,
+        )
+        .expect("CLI override");
         assert_eq!(config.master_key_source, ConfigSource::Cli);
         assert_eq!(config.master_key_path, dir.path().join("cli.key"));
         assert_eq!(
@@ -1385,7 +1414,12 @@ mod tests {
     #[test]
     fn merge_returns_defaults_when_no_layer_overrides() {
         let cfg = merge(
-            PathBuf::from("/tmp/data"),
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &Overrides::default(),
             &FileConfig::default(),
@@ -1431,7 +1465,12 @@ mod tests {
     fn log_retention_is_independent_of_artifact_retention() {
         let file = parse_toml("[retention]\nretention_days = 7\n").unwrap();
         let cfg = merge(
-            PathBuf::from("data"),
+            crate::directories::Directories {
+                config: PathBuf::from("data"),
+                data: PathBuf::from("data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &Overrides::default(),
             &file,
@@ -1443,9 +1482,19 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            merge(PathBuf::from("data"), &cli, &Overrides::default(), &file)
-                .unwrap()
-                .log_retention_days,
+            merge(
+                crate::directories::Directories {
+                    config: PathBuf::from("data"),
+                    data: PathBuf::from("data"),
+                    config_source: crate::config::ConfigSource::Default,
+                    data_source: crate::config::ConfigSource::Default,
+                },
+                &cli,
+                &Overrides::default(),
+                &file
+            )
+            .unwrap()
+            .log_retention_days,
             14
         );
     }
@@ -1467,7 +1516,12 @@ mod tests {
             ..FileConfig::default()
         };
         let cfg = merge(
-            PathBuf::from("/tmp/data"),
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &Overrides::default(),
             &file,
@@ -1490,7 +1544,12 @@ mod tests {
         };
         assert!(matches!(
             merge(
-                PathBuf::from("/tmp/data"),
+                crate::directories::Directories {
+                    config: PathBuf::from("/tmp/data"),
+                    data: PathBuf::from("/tmp/data"),
+                    config_source: crate::config::ConfigSource::Default,
+                    data_source: crate::config::ConfigSource::Default,
+                },
                 &Overrides::default(),
                 &Overrides::default(),
                 &invalid,
@@ -1507,7 +1566,12 @@ mod tests {
         };
         assert!(matches!(
             merge(
-                PathBuf::from("/tmp/data"),
+                crate::directories::Directories {
+                    config: PathBuf::from("/tmp/data"),
+                    data: PathBuf::from("/tmp/data"),
+                    config_source: crate::config::ConfigSource::Default,
+                    data_source: crate::config::ConfigSource::Default,
+                },
                 &Overrides::default(),
                 &Overrides::default(),
                 &unsafe_single_request,
@@ -1529,7 +1593,12 @@ mod tests {
             ..FileConfig::default()
         };
         let cfg = merge(
-            PathBuf::from("/tmp/data"),
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &Overrides::default(),
             &file,
@@ -1546,10 +1615,26 @@ mod tests {
             retention_days: Some("45".into()),
             ..Overrides::default()
         };
-        let cfg = merge(PathBuf::from("/tmp/data"), &cli, &env, &file).expect("CLI 层");
+        let cfg = merge(
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
+            &cli,
+            &env,
+            &file,
+        )
+        .expect("CLI 层");
         assert_eq!(cfg.retention_days, 60, "CLI 压过 env 与文件");
         let cfg = merge(
-            PathBuf::from("/tmp/data"),
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &env,
             &file,
@@ -1567,7 +1652,12 @@ mod tests {
         };
         assert!(matches!(
             merge(
-                PathBuf::from("/tmp/data"),
+                crate::directories::Directories {
+                    config: PathBuf::from("/tmp/data"),
+                    data: PathBuf::from("/tmp/data"),
+                    config_source: crate::config::ConfigSource::Default,
+                    data_source: crate::config::ConfigSource::Default,
+                },
                 &Overrides::default(),
                 &Overrides::default(),
                 &file_zero
@@ -1582,7 +1672,12 @@ mod tests {
         };
         assert!(matches!(
             merge(
-                PathBuf::from("/tmp/data"),
+                crate::directories::Directories {
+                    config: PathBuf::from("/tmp/data"),
+                    data: PathBuf::from("/tmp/data"),
+                    config_source: crate::config::ConfigSource::Default,
+                    data_source: crate::config::ConfigSource::Default,
+                },
                 &bad,
                 &Overrides::default(),
                 &FileConfig::default()
@@ -1673,8 +1768,18 @@ mod tests {
             storage: StorageFile::default(),
         };
 
-        let cfg =
-            merge(PathBuf::from("/tmp/data"), &cli, &env, &file).expect("各层齐全时合并应成功");
+        let cfg = merge(
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
+            &cli,
+            &env,
+            &file,
+        )
+        .expect("各层齐全时合并应成功");
 
         // CLI 压过环境变量与文件。
         assert_eq!(cfg.grpc_addr, "127.0.0.1:60001");
@@ -1700,7 +1805,12 @@ mod tests {
             ..FileConfig::default()
         };
         let cfg = merge(
-            PathBuf::from("/tmp/data"),
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &Overrides::default(),
             &file_abs,
@@ -1720,7 +1830,12 @@ mod tests {
             ..FileConfig::default()
         };
         let cfg = merge(
-            PathBuf::from("/tmp/data"),
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &Overrides::default(),
             &file_rel,
@@ -1737,7 +1852,12 @@ mod tests {
             ..Overrides::default()
         };
         let cfg = merge(
-            PathBuf::from("/tmp/data"),
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &cli,
             &Overrides::default(),
             &file_abs,
@@ -1747,7 +1867,12 @@ mod tests {
 
         // 无任何覆盖：数据目录内默认文件名。
         let cfg = merge(
-            PathBuf::from("/tmp/data"),
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &Overrides::default(),
             &FileConfig::default(),
@@ -1769,7 +1894,12 @@ mod tests {
             ..FileConfig::default()
         };
         let cfg = merge(
-            PathBuf::from("/tmp/data"),
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &Overrides::default(),
             &file_on,
@@ -1794,7 +1924,12 @@ mod tests {
                 ..Overrides::default()
             };
             let cfg = merge(
-                PathBuf::from("/tmp/data"),
+                crate::directories::Directories {
+                    config: PathBuf::from("/tmp/data"),
+                    data: PathBuf::from("/tmp/data"),
+                    config_source: crate::config::ConfigSource::Default,
+                    data_source: crate::config::ConfigSource::Default,
+                },
                 &Overrides::default(),
                 &env,
                 &file_on,
@@ -1810,7 +1945,12 @@ mod tests {
         };
         assert!(matches!(
             merge(
-                PathBuf::from("/tmp/data"),
+                crate::directories::Directories {
+                    config: PathBuf::from("/tmp/data"),
+                    data: PathBuf::from("/tmp/data"),
+                    config_source: crate::config::ConfigSource::Default,
+                    data_source: crate::config::ConfigSource::Default,
+                },
                 &Overrides::default(),
                 &env,
                 &file_on
@@ -1825,7 +1965,12 @@ mod tests {
 
         // 样例值与内置默认一致——「生成即用」不改变启动行为的前提。
         let cfg = merge(
-            PathBuf::from("/tmp/data"),
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &Overrides::default(),
             &file,
@@ -1873,7 +2018,12 @@ mod tests {
             ..FileConfig::default()
         };
         let cfg = merge(
-            PathBuf::from("/tmp/data"),
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &Overrides::default(),
             &file,
@@ -1889,7 +2039,12 @@ mod tests {
             ..FileConfig::default()
         };
         let cfg = merge(
-            PathBuf::from("/tmp/data"),
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &Overrides::default(),
             &file_zero,
@@ -1915,7 +2070,12 @@ mod tests {
             ..FileConfig::default()
         };
         let cfg = merge(
-            PathBuf::from("/tmp/data"),
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &Overrides::default(),
             &file,
@@ -1931,7 +2091,12 @@ mod tests {
             ..FileConfig::default()
         };
         let cfg = merge(
-            PathBuf::from("/tmp/data"),
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &Overrides::default(),
             &file_zero,
@@ -1946,7 +2111,12 @@ mod tests {
             ..FileConfig::default()
         };
         let cfg = merge(
-            PathBuf::from("/tmp/data"),
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &Overrides::default(),
             &file_neg,
@@ -1971,7 +2141,12 @@ mod tests {
             ..FileConfig::default()
         };
         let cfg = merge(
-            PathBuf::from("/tmp/data"),
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &Overrides::default(),
             &file,
@@ -1988,10 +2163,26 @@ mod tests {
             metrics_auth: Some("false".into()),
             ..Overrides::default()
         };
-        let cfg = merge(PathBuf::from("/tmp/data"), &cli, &env, &file).expect("CLI 层");
+        let cfg = merge(
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
+            &cli,
+            &env,
+            &file,
+        )
+        .expect("CLI 层");
         assert!(cfg.metrics_auth, "CLI true 压过 env 与文件");
         let cfg = merge(
-            PathBuf::from("/tmp/data"),
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &env,
             &file,
@@ -2006,7 +2197,12 @@ mod tests {
                 ..Overrides::default()
             };
             let cfg = merge(
-                PathBuf::from("/tmp/data"),
+                crate::directories::Directories {
+                    config: PathBuf::from("/tmp/data"),
+                    data: PathBuf::from("/tmp/data"),
+                    config_source: crate::config::ConfigSource::Default,
+                    data_source: crate::config::ConfigSource::Default,
+                },
                 &Overrides::default(),
                 &env,
                 &FileConfig::default(),
@@ -2022,7 +2218,12 @@ mod tests {
         };
         assert!(matches!(
             merge(
-                PathBuf::from("/tmp/data"),
+                crate::directories::Directories {
+                    config: PathBuf::from("/tmp/data"),
+                    data: PathBuf::from("/tmp/data"),
+                    config_source: crate::config::ConfigSource::Default,
+                    data_source: crate::config::ConfigSource::Default,
+                },
                 &bad,
                 &Overrides::default(),
                 &FileConfig::default()
@@ -2057,7 +2258,12 @@ mod tests {
         };
         assert!(matches!(
             merge(
-                PathBuf::from("/tmp/data"),
+                crate::directories::Directories {
+                    config: PathBuf::from("/tmp/data"),
+                    data: PathBuf::from("/tmp/data"),
+                    config_source: crate::config::ConfigSource::Default,
+                    data_source: crate::config::ConfigSource::Default,
+                },
                 &bad_addr,
                 &Overrides::default(),
                 &FileConfig::default()
@@ -2071,7 +2277,12 @@ mod tests {
         };
         assert!(matches!(
             merge(
-                PathBuf::from("/tmp/data"),
+                crate::directories::Directories {
+                    config: PathBuf::from("/tmp/data"),
+                    data: PathBuf::from("/tmp/data"),
+                    config_source: crate::config::ConfigSource::Default,
+                    data_source: crate::config::ConfigSource::Default,
+                },
                 &bad_level,
                 &Overrides::default(),
                 &FileConfig::default()
@@ -2085,7 +2296,12 @@ mod tests {
         };
         assert!(matches!(
             merge(
-                PathBuf::from("/tmp/data"),
+                crate::directories::Directories {
+                    config: PathBuf::from("/tmp/data"),
+                    data: PathBuf::from("/tmp/data"),
+                    config_source: crate::config::ConfigSource::Default,
+                    data_source: crate::config::ConfigSource::Default,
+                },
                 &bad_format,
                 &Overrides::default(),
                 &FileConfig::default()
@@ -2098,7 +2314,12 @@ mod tests {
     fn load_on_empty_dir_creates_layout_and_uses_generated_values() {
         let dir = crate::test_tempdir::tempdir().expect("临时目录");
         let cfg = Config::load(
-            dir.path().to_path_buf(),
+            crate::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             Overrides::default(),
             Overrides::default(),
         )
@@ -2129,7 +2350,12 @@ mod tests {
         .unwrap();
 
         let cfg = Config::load(
-            dir.path().to_path_buf(),
+            crate::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             Overrides::default(),
             Overrides::default(),
         )
@@ -2163,7 +2389,12 @@ mod tests {
             ..FileConfig::default()
         };
         let cfg = merge(
-            PathBuf::from("/tmp/data"),
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &Overrides::default(),
             &file,
@@ -2190,7 +2421,12 @@ mod tests {
         let mut file = FileConfig::default();
         file.storage.s3 = Some(complete_s3_file());
         let defaults = merge(
-            PathBuf::from("data"),
+            crate::directories::Directories {
+                config: PathBuf::from("data"),
+                data: PathBuf::from("data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &Overrides::default(),
             &file,
@@ -2199,7 +2435,12 @@ mod tests {
         assert_eq!(defaults.build_data_backend, BuildDataBackend::S3);
         file.storage.build_data_backend = Some("local".into());
         let local = merge(
-            PathBuf::from("data"),
+            crate::directories::Directories {
+                config: PathBuf::from("data"),
+                data: PathBuf::from("data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &Overrides::default(),
             &file,
@@ -2210,7 +2451,12 @@ mod tests {
         file.storage.log_archive_backend = Some("local".into());
         assert!(
             merge(
-                PathBuf::from("data"),
+                crate::directories::Directories {
+                    config: PathBuf::from("data"),
+                    data: PathBuf::from("data"),
+                    config_source: crate::config::ConfigSource::Default,
+                    data_source: crate::config::ConfigSource::Default,
+                },
                 &Overrides::default(),
                 &Overrides::default(),
                 &file
@@ -2235,7 +2481,12 @@ mod tests {
             ..FileConfig::default()
         };
         let err = merge(
-            PathBuf::from("/tmp/data"),
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &Overrides::default(),
             &file,
@@ -2266,7 +2517,12 @@ mod tests {
             ..Overrides::default()
         };
         let cfg = merge(
-            PathBuf::from("/tmp/data"),
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &Overrides::default(),
             &env,
             &file,
@@ -2281,7 +2537,18 @@ mod tests {
             s3_secret_access_key: Some("cli-secret".into()),
             ..Overrides::default()
         };
-        let cfg = merge(PathBuf::from("/tmp/data"), &cli, &env, &file).unwrap();
+        let cfg = merge(
+            crate::directories::Directories {
+                config: PathBuf::from("/tmp/data"),
+                data: PathBuf::from("/tmp/data"),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
+            &cli,
+            &env,
+            &file,
+        )
+        .unwrap();
         let s3 = cfg.s3.as_ref().unwrap();
         assert_eq!(s3.bucket, "from-cli");
         assert_eq!(s3.secret_access_key, "cli-secret");
@@ -2304,7 +2571,12 @@ mod tests {
         };
         assert!(matches!(
             merge(
-                PathBuf::from("/tmp/data"),
+                crate::directories::Directories {
+                    config: PathBuf::from("/tmp/data"),
+                    data: PathBuf::from("/tmp/data"),
+                    config_source: crate::config::ConfigSource::Default,
+                    data_source: crate::config::ConfigSource::Default,
+                },
                 &Overrides::default(),
                 &Overrides::default(),
                 &bad_ep

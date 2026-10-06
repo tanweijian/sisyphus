@@ -154,7 +154,12 @@ impl ContractApp {
         fs::create_dir_all(&root).expect("test root");
         let dir = common::test_tempdir::tempdir_in(root).expect("unselected data directory");
         let config = Config::load(
-            dir.path().to_path_buf(),
+            sisyphus_server::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: sisyphus_server::config::ConfigSource::Default,
+                data_source: sisyphus_server::config::ConfigSource::Default,
+            },
             Overrides::default(),
             Overrides::default(),
         )
@@ -196,7 +201,12 @@ impl ContractApp {
         let dir = common::test_tempdir::tempdir_in(root).expect("postgres data directory");
         write_postgres_config(dir.path(), &connection);
         let config = Config::load(
-            dir.path().to_path_buf(),
+            sisyphus_server::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: sisyphus_server::config::ConfigSource::Default,
+                data_source: sisyphus_server::config::ConfigSource::Default,
+            },
             Overrides::default(),
             Overrides::default(),
         )

@@ -1052,7 +1052,12 @@ mod tests {
     ) -> (crate::test_tempdir::TempDir, SqlitePool, MasterKey, i64) {
         let dir = crate::test_tempdir::tempdir().expect("临时目录");
         config::Config::load(
-            dir.path().to_path_buf(),
+            crate::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             config::Overrides::default(),
             config::Overrides::default(),
         )

@@ -170,7 +170,12 @@ async fn per_ip_cooldown_blocks_other_usernames_from_same_ip() {
 async fn rate_limit_state_clears_on_reassembly() {
     let dir = common::test_tempdir::tempdir().expect("临时数据目录");
     sisyphus_server::config::Config::load(
-        dir.path().to_path_buf(),
+        sisyphus_server::directories::Directories {
+            config: dir.path().to_path_buf(),
+            data: dir.path().to_path_buf(),
+            config_source: sisyphus_server::config::ConfigSource::Default,
+            data_source: sisyphus_server::config::ConfigSource::Default,
+        },
         Default::default(),
         Default::default(),
     )

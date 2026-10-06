@@ -123,6 +123,7 @@ export interface SetupConfig {
       ca_path: SetupValue<string>
     }
   }
+  config_dir: SetupPath
   data_dir: SetupPath
   local_artifacts: SetupPath
   master_key_path: SetupPath

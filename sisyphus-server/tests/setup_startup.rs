@@ -20,6 +20,8 @@ fn launch_once(data_dir: &Path) -> (String, String) {
     drop(listener);
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_sisyphus-server"))
+        .arg("--config-dir")
+        .arg(data_dir)
         .arg("--data-dir")
         .arg(data_dir)
         .arg("--rest-addr")

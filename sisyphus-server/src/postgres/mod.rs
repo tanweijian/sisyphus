@@ -438,7 +438,12 @@ mod tests {
     fn postgres_startup_master_key_policy_creates_and_validates_local_key() {
         let dir = crate::test_tempdir::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
         let config = Config::load(
-            dir.path().to_path_buf(),
+            crate::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             Default::default(),
             Default::default(),
         )
@@ -458,7 +463,12 @@ mod tests {
     async fn fresh_setup_does_not_open_sqlite_until_it_is_selected() {
         let dir = crate::test_tempdir::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
         let config = Config::load(
-            dir.path().to_path_buf(),
+            crate::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             Default::default(),
             Default::default(),
         )
@@ -483,7 +493,12 @@ mod tests {
     async fn failed_postgres_probe_leaves_setup_retryable_and_no_sqlite_file() {
         let dir = crate::test_tempdir::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
         let config = Config::load(
-            dir.path().to_path_buf(),
+            crate::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             Default::default(),
             Default::default(),
         )
@@ -522,8 +537,17 @@ mod tests {
             },
             ..Default::default()
         };
-        let config =
-            Config::load(dir.path().to_path_buf(), cli, Default::default()).expect("config");
+        let config = Config::load(
+            crate::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
+            cli,
+            Default::default(),
+        )
+        .expect("config");
         let runtime = Runtime::new(config).await.expect("runtime");
         let headers = authorized_headers(&runtime).await;
         let view = management_request(
@@ -570,7 +594,12 @@ mod tests {
                 .expect("PostgreSQL test setting")
         };
         let config = Config::load(
-            dir.path().to_path_buf(),
+            crate::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             Default::default(),
             Default::default(),
         )
@@ -719,8 +748,17 @@ mod tests {
             },
             ..Default::default()
         };
-        let config = Config::load(dir.path().to_path_buf(), Default::default(), env.clone())
-            .expect("config");
+        let config = Config::load(
+            crate::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
+            Default::default(),
+            env.clone(),
+        )
+        .expect("config");
         let runtime = Runtime::new(config).await.expect("migrate");
         assert!(runtime.setup_needed().await.unwrap());
         let headers = authorized_headers(&runtime).await;
@@ -793,8 +831,17 @@ mod tests {
             StatusCode::NOT_FOUND
         );
         drop(runtime);
-        let config = Config::load(dir.path().to_path_buf(), Default::default(), env.clone())
-            .expect("reload");
+        let config = Config::load(
+            crate::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
+            Default::default(),
+            env.clone(),
+        )
+        .expect("reload");
         let restarted = Runtime::new(config).await.expect("idempotent migration");
         for (method, path) in [
             (axum::http::Method::GET, "/auth/tokens"),
@@ -1150,8 +1197,17 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
         // Fresh connection and migration run retain project, membership and secret metadata.
-        let config =
-            Config::load(dir.path().to_path_buf(), Default::default(), env.clone()).unwrap();
+        let config = Config::load(
+            crate::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
+            Default::default(),
+            env.clone(),
+        )
+        .unwrap();
         let second_reopen = Runtime::new(config).await.expect("management restart");
         let response = management_request(
             &second_reopen,
@@ -1201,7 +1257,17 @@ mod tests {
         );
         drop(restarted);
         std::fs::write(dir.path().join(INSTALLATION_ID_FILE), "wrong-instance").unwrap();
-        let config = Config::load(dir.path().to_path_buf(), Default::default(), env).unwrap();
+        let config = Config::load(
+            crate::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
+            Default::default(),
+            env,
+        )
+        .unwrap();
         assert!(matches!(
             Runtime::new(config).await,
             Err(PgError::Identity(_))
@@ -1238,7 +1304,17 @@ mod tests {
             },
             ..Default::default()
         };
-        let config = Config::load(dir.path().to_path_buf(), Default::default(), env).unwrap();
+        let config = Config::load(
+            crate::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
+            Default::default(),
+            env,
+        )
+        .unwrap();
         let runtime = Runtime::new(config).await.expect("PostgreSQL migration");
         let setup_headers = authorized_headers(&runtime).await;
         assert_eq!(

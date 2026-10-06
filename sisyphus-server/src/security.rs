@@ -1,7 +1,6 @@
 //! 机密加密域逻辑（ADR-0015，票 B2b-T6）：主密钥文件 + XChaCha20-Poly1305。
 //!
-//! - **主密钥文件**：首启自动生成 32 字节随机文件（Unix 0600；Windows 无
-//!   POSIX 权限位、尽力而为），已有文件不重生成；路径经 config 可改到
+//! - **主密钥文件**：首启自动生成 32 字节随机文件（Unix 0600；Windows 受限 ACL），已有文件不重生成；路径经 config 可改到
 //!   独立卷（运维纵深）。无启动口令、无 OS 钥匙串（ADR-0010 单二进制
 //!   零依赖：口令解锁破坏「换二进制即重启」的升级承诺）。
 //! - **值加密**：XChaCha20-Poly1305（RustCrypto，纯 Rust、无 AES 硬件
@@ -29,7 +28,7 @@ pub const CIPHERTEXT_VERSION: u8 = 1;
 /// XChaCha20-Poly1305 的 nonce 长（192 位 = 24 字节，随机生成免管理）。
 pub const NONCE_LEN: usize = 24;
 /// 密钥文件权限（Unix 0600：仅属主可读写；Windows 无 POSIX 权限位，
-/// 文件权限面由所在卷 ACL 语义承担，尽力而为）。
+/// 使用受限 ACL，仅属主、SYSTEM 与 Administrators 可访问）。
 #[cfg(unix)]
 pub const KEY_FILE_PERMS: u32 = 0o600;
 
@@ -180,7 +179,7 @@ fn write_key_file(path: &Path, key: &MasterKey) -> Result<(), SecretsError> {
 }
 
 /// 设密钥文件权限。Unix：0600（仅属主）；非 Unix（Windows）：无 POSIX
-/// 权限位，尽力而为（AC 原文）——留缝，未来收紧。
+/// 权限位，采用仅属主、SYSTEM 与 Administrators 可访问的受限 ACL。
 #[cfg(unix)]
 fn set_file_perms(path: &Path) -> Result<(), SecretsError> {
     use std::os::unix::fs::PermissionsExt;
@@ -188,7 +187,13 @@ fn set_file_perms(path: &Path) -> Result<(), SecretsError> {
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn set_file_perms(path: &Path) -> Result<(), SecretsError> {
+    crate::database_config::restrict_file(path)?;
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
 fn set_file_perms(_path: &Path) -> Result<(), SecretsError> {
     Ok(())
 }

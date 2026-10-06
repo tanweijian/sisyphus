@@ -48,13 +48,14 @@ RUN apt-get update \
         git subversion ca-certificates tini wget \
     && rm -rf /var/lib/apt/lists/*
 
-# 非 root 用户（home 即默认数据目录 /data）。
-RUN useradd --system --create-home --home-dir /data --shell /usr/sbin/nologin sisyphus
+# 非 root 用户；配置与实例数据分别持久化，两个目录都需支持首次引导写入。
+RUN useradd --system --create-home --home-dir /data --shell /usr/sbin/nologin sisyphus \
+    && install -d -o sisyphus -g sisyphus -m 0700 /config /data
 
 COPY --from=builder /app/target/release/sisyphus-server /usr/local/bin/sisyphus-server
 
 USER sisyphus
-VOLUME /data
+VOLUME ["/config", "/data"]
 # 8080 = REST API（ADR-0010 默认）；50051 = Agent gRPC 通道——注意 Server 默认
 # bind 127.0.0.1:50051（loopback），容器内对 Agent 不可达，需经 SISYPHUS_GRPC_ADDR
 # 覆盖为 0.0.0.0:50051 并在 compose 发布端口（见 examples/docker-compose.yml）。
@@ -65,5 +66,6 @@ EXPOSE 8080 50051
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
     CMD wget --quiet --tries=1 --spider http://localhost:8080/healthz || exit 1
 
+ENV SISYPHUS_CONFIG_DIR=/config
 ENV SISYPHUS_DATA_DIR=/data
 ENTRYPOINT ["/usr/bin/tini", "--", "sisyphus-server"]

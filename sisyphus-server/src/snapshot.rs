@@ -13,7 +13,12 @@ mod tests {
     async fn fixture() -> (crate::test_tempdir::TempDir, SqlitePool) {
         let dir = crate::test_tempdir::tempdir().expect("临时数据目录");
         crate::config::Config::load(
-            dir.path().to_path_buf(),
+            crate::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             crate::config::Overrides::default(),
             crate::config::Overrides::default(),
         )

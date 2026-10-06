@@ -10023,6 +10023,7 @@
         "type": "object",
         "description": "Active startup paths; all are display-only until Server restart.",
         "required": [
+          "config_dir",
           "data_dir",
           "local_artifacts",
           "master_key_path",
@@ -10036,6 +10037,10 @@
           "build_data_backend": {
             "$ref": "#/components/schemas/SetupTextResponse",
             "description": "Effective shared destination for new build artifacts and log archives."
+          },
+          "config_dir": {
+            "$ref": "#/components/schemas/SetupPathResponse",
+            "description": "Directory containing startup config.toml, including saved database connection settings."
           },
           "data_dir": {
             "$ref": "#/components/schemas/SetupPathResponse",

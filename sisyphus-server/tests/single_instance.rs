@@ -16,6 +16,8 @@ struct Server(Child);
 impl Server {
     fn start(data_dir: &Path) -> Self {
         let child = Command::new(env!("CARGO_BIN_EXE_sisyphus-server"))
+            .arg("--config-dir")
+            .arg(data_dir)
             .arg("--data-dir")
             .arg(data_dir)
             .arg("--rest-addr")
@@ -45,6 +47,8 @@ impl Server {
         connection: &sisyphus_storage::postgres::Connection,
     ) -> Self {
         let child = Command::new(env!("CARGO_BIN_EXE_sisyphus-server"))
+            .arg("--config-dir")
+            .arg(data_dir)
             .arg("--data-dir")
             .arg(data_dir)
             .arg("--rest-addr")

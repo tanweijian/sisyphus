@@ -320,6 +320,8 @@ pub struct SetupConfigResponse {
     /// Database choice is present while the installation can still select or repair a backend.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub database: Option<SetupDatabaseResponse>,
+    /// Directory containing startup config.toml, including saved database connection settings.
+    pub config_dir: SetupPathResponse,
     /// Directory containing the database and local instance files.
     pub data_dir: SetupPathResponse,
     /// Local artifact directory, including artifacts created before S3 use.
@@ -342,6 +344,7 @@ impl From<crate::setup::ConfigView> for SetupConfigResponse {
     fn from(view: crate::setup::ConfigView) -> Self {
         Self {
             database: view.database.map(Into::into),
+            config_dir: SetupPathResponse::from_value(view.config_dir),
             data_dir: SetupPathResponse::from_value(view.data_dir),
             local_artifacts: SetupPathResponse::from_value(view.local_artifacts),
             master_key_path: SetupPathResponse::from_value(view.master_key_path),

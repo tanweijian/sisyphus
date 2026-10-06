@@ -86,7 +86,12 @@ pub async fn test_app_at(data_dir: &Path) -> TestApp {
 /// [`test_app_at`] 的开关参数形态（与 [`test_app_with`] 对应）。
 pub async fn test_app_at_with(data_dir: &Path, registration_enabled: bool) -> TestApp {
     let config = Config::load(
-        data_dir.to_path_buf(),
+        sisyphus_server::directories::Directories {
+            config: data_dir.to_path_buf(),
+            data: data_dir.to_path_buf(),
+            config_source: sisyphus_server::config::ConfigSource::Default,
+            data_source: sisyphus_server::config::ConfigSource::Default,
+        },
         Overrides::default(),
         Overrides::default(),
     )

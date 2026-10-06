@@ -17,6 +17,7 @@ pub mod config;
 pub mod credentials;
 pub mod database_config;
 pub mod deletion;
+pub mod directories;
 pub mod engine;
 pub mod events;
 mod execution;

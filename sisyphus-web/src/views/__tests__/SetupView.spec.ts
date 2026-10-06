@@ -31,6 +31,7 @@ async function advanceToAdmin(wrapper: VueWrapper): Promise<void> {
 }
 
 const setupPaths = {
+  config_dir: { value: '/config', source: 'environment', editable: false },
   data_dir: { value: '/data', source: 'environment', editable: false },
   local_artifacts: { value: '/data/artifacts', source: 'environment', editable: false },
   master_key_path: { value: '/keys/master.key', source: 'config_file', editable: false },
@@ -93,6 +94,7 @@ describe('first-run Setup', () => {
     await vi.waitFor(() => expect(wrapper.find('.setup-paths').exists()).toBe(true))
 
     expect(wrapper.findAll('.setup-paths code').map((path) => path.text())).toEqual([
+      '/config',
       './data',
       './data/artifacts',
       './data/master.key',
@@ -112,6 +114,7 @@ describe('first-run Setup', () => {
     await button(wrapper, '验证').trigger('click')
     await vi.waitFor(() => expect(wrapper.find('.setup-paths').exists()).toBe(true))
     expect(wrapper.find('input[name="admin-username"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('/config')
     expect(wrapper.text()).toContain('/data/artifacts')
     expect(wrapper.text()).toContain('/keys/master.key')
     expect(wrapper.text()).toContain('环境变量')

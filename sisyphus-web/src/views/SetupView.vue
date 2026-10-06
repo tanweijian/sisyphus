@@ -38,7 +38,7 @@ const s3PathStyle = ref(true)
 const s3AccessKeyId = ref('')
 const s3SecretAccessKey = ref('')
 const restartRequired = ref(false)
-const pathKeys = ['data_dir', 'local_artifacts', 'master_key_path'] as const
+const pathKeys = ['config_dir', 'data_dir', 'local_artifacts', 'master_key_path'] as const
 const submitting = ref(false)
 const errorMessage = ref('')
 

@@ -23,7 +23,7 @@
 cd sisyphus-web
 npm ci                        # 首次构建或前端依赖变化后安装
 cd ..
-cargo run -p sisyphus-server -- --data-dir ./data
+cargo run -p sisyphus-server
 ```
 
 Server 的 Cargo 构建会自动执行 `npm run build`，前端源码或构建配置变化后会重新构建；前端构建失败会中止 Cargo 构建。debug 运行时读取 `sisyphus-web/dist`，release 编译时嵌入该目录。CI / Docker 使用预构建产物，或本地使用独立 Vite 开发服务时，可设置 `SISYPHUS_SKIP_WEB_BUILD=1` 跳过自动前端构建（PowerShell：`$env:SISYPHUS_SKIP_WEB_BUILD = '1'`；恢复自动构建：`Remove-Item Env:SISYPHUS_SKIP_WEB_BUILD`）。
@@ -34,7 +34,18 @@ PostgreSQL 需事先创建数据库和非超级用户的专用应用账号，账
 
 发布验收覆盖 PostgreSQL 14（当前支持范围的最低稳定主版本）和 PostgreSQL 18（最新稳定主版本）；正式发布按 PostgreSQL 上游仍支持的稳定主版本提供兼容性验证。Server 发行包同时包含 SQLite 和 PostgreSQL 驱动，Agent 发行包不携带数据库驱动。部署、备份、恢复和凭据轮换步骤见 [数据库后端运维](docs/operations/database-backend-operations.md)。
 
-省略 `--data-dir` 时，Server 先读取非空的 `SISYPHUS_DATA_DIR`，否则使用当前工作目录下的 `./data`；显式 `--data-dir` 始终优先。Setup 验证 Token 后会显示本次启动生效的数据目录、本地产物目录和主密钥路径及来源。这些启动路径在 Web 中只读；修改参数、环境变量或 `config.toml` 中的主密钥路径后需重启 Server。环境变量不会写入 `config.toml`。Agent 和项目在登录后的管理页面创建。
+Server 自动分别定位配置目录与数据目录，默认位置不依赖工作目录，也不根据 root 身份切换：
+
+| 平台 | 配置目录 | 数据目录 |
+| --- | --- | --- |
+| Linux | `$XDG_CONFIG_HOME/sisyphus`，未设置或为空时为 `$HOME/.config/sisyphus` | `$XDG_DATA_HOME/sisyphus`，未设置或为空时为 `$HOME/.local/share/sisyphus` |
+| Windows | `%LOCALAPPDATA%\sisyphus\config` | `%LOCALAPPDATA%\sisyphus\data` |
+
+两个目录分别遵循显式 `--config-dir` / `--data-dir` > 非空 `SISYPHUS_CONFIG_DIR` / `SISYPHUS_DATA_DIR` > 平台默认值。空 CLI 值报错，空白环境变量忽略；目录覆盖项的相对路径统一以启动工作目录为基准，平台用户目录变量须为绝对路径，缺失或非法时明确失败。启动时检查目录的创建、写入及原子替换权限，失败不会创建工作目录中的兜底实例，也不探测或迁移旧 `./data`。
+
+`config.toml` 及首次 Setup 保存的数据库连接参数位于配置目录；主密钥、SQLite、安装身份、对象正文、升级包、备份与实例锁位于数据目录。相对主密钥路径仍以数据目录为基准。Setup 显示真实配置目录、数据目录及来源，路径只读；改变启动路径需要重启，环境变量不会写回配置文件。Agent 和项目在登录后的管理页面创建。
+
+系统服务应显式覆盖两个目录，并预先为普通服务账号授予读写权限，见 [systemd 模板](examples/sisyphus-server.service) 与 [Windows 目录和权限示例](docs/operations/service-windows.md)。
 
 ### 接入一台构建机（Agent）
 
@@ -71,13 +82,13 @@ docker build -t sisyphus-server .
 
 ```bash
 # 常驻（8080 = REST + Web UI）
-docker run -d --name sisyphus-server -p 8080:8080 -v ./data:/data sisyphus-server
+docker run -d --name sisyphus-server -p 8080:8080 -v sisyphus-config:/config -v sisyphus-data:/data sisyphus-server
 docker logs sisyphus-server  # 从启动输出读取 Setup Token
 ```
 
 随后打开 Web Setup 输入 Token 并创建首位超级管理员。
 
-镜像默认设置 `SISYPHUS_DATA_DIR=/data`，所以挂载 `/data` 即可持久化；可通过 `-e SISYPHUS_DATA_DIR=/other -v ./data:/other` 覆盖。显式传入 `--data-dir` 时仍由 CLI 优先。更改容器数据目录前应先停止 Server，并同步调整卷挂载；Setup 不会迁移已有 SQLite 或本地产物。
+镜像显式设置 `SISYPHUS_CONFIG_DIR=/config` 和 `SISYPHUS_DATA_DIR=/data`，两个卷均须持久化。命名卷初次挂载保留镜像内非 root 服务账号的目录所有权；使用 bind mount 时，需预先为同一账号授予两个宿主机目录的读写权限，配置目录也需支持原子替换。更改目录时同步调整对应环境变量和卷挂载，显式 CLI 优先；Setup 不迁移已有数据。
 
 官方镜像 `ghcr.io/godreach/sisyphus-server:latest` 为 linux/amd64 + arm64 多架构 manifest（由 release 工作流在各平台原生构建）；本地 `docker build` 产单架构镜像。需要远端 Agent 经 gRPC 接入时，覆盖 `SISYPHUS_GRPC_ADDR=0.0.0.0:50051` 并发布 50051 端口——完整示例见 [examples/docker-compose.yml](examples/docker-compose.yml)。
 

@@ -110,6 +110,7 @@ pub(crate) struct S3View {
 #[derive(Debug, Clone)]
 pub(crate) struct ConfigView {
     pub database: Option<DatabaseView>,
+    pub config_dir: Value<PathBuf>,
     pub data_dir: Value<PathBuf>,
     pub local_artifacts: Value<PathBuf>,
     pub master_key_path: Value<PathBuf>,
@@ -276,6 +277,11 @@ impl Application {
         Ok(ConfigView {
             database: matches!(self.backend, Backend::Dynamic { .. })
                 .then(|| database_view(config, &file)),
+            config_dir: Value {
+                value: config.config_dir.clone(),
+                source: config.config_dir_source,
+                editable: false,
+            },
             data_dir: Value {
                 value: config.data_dir.clone(),
                 source: config.data_dir_source,
@@ -754,7 +760,12 @@ async fn validate_storage(
     }
 
     let merged = crate::config::merge(
-        config.data_dir.clone(),
+        crate::directories::Directories {
+            config: config.config_dir.clone(),
+            data: config.data_dir.clone(),
+            config_source: config.config_dir_source,
+            data_source: config.data_dir_source,
+        },
         &config.setup_cli,
         &config.setup_env,
         &file,
@@ -796,7 +807,7 @@ fn persist_storage(
 ) -> Result<(), Error> {
     if changed {
         crate::config::persist_setup_settings(
-            &config.data_dir.join(crate::config::CONFIG_FILE_NAME),
+            &config.config_dir.join(crate::config::CONFIG_FILE_NAME),
             input.retention_days,
             input.log_retention_days,
             input.build_data_backend.as_deref(),
@@ -809,7 +820,7 @@ fn persist_storage(
 
 fn persist_database(config: &Config, choice: &DatabaseConfig) -> Result<(), Error> {
     crate::database_config::persist(
-        &config.data_dir.join(crate::config::CONFIG_FILE_NAME),
+        &config.config_dir.join(crate::config::CONFIG_FILE_NAME),
         choice,
         &config.setup_cli.database,
         &config.setup_env.database,
@@ -878,7 +889,7 @@ fn internal(context: &str, error: &dyn std::fmt::Display) -> Error {
 }
 
 fn read_file(config: &Config) -> Result<FileConfig, Error> {
-    let path = config.data_dir.join(crate::config::CONFIG_FILE_NAME);
+    let path = config.config_dir.join(crate::config::CONFIG_FILE_NAME);
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -1064,7 +1075,12 @@ mod tests {
         let dir = crate::test_tempdir::tempdir_in(root).expect("data dir");
         let persistence = SqliteStore::open(dir.path()).await.expect("open");
         let config = Config::load(
-            dir.path().to_path_buf(),
+            crate::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             Default::default(),
             Default::default(),
         )

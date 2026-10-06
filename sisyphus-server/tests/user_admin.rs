@@ -533,7 +533,12 @@ async fn register_enabled_via_toml_file_reaches_router() {
     )
     .expect("写 config.toml");
     let cfg = sisyphus_server::config::Config::load(
-        dir.path().to_path_buf(),
+        sisyphus_server::directories::Directories {
+            config: dir.path().to_path_buf(),
+            data: dir.path().to_path_buf(),
+            config_source: sisyphus_server::config::ConfigSource::Default,
+            data_source: sisyphus_server::config::ConfigSource::Default,
+        },
         sisyphus_server::config::Overrides::default(),
         sisyphus_server::config::Overrides::default(),
     )

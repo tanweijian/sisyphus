@@ -86,7 +86,12 @@ async fn build_data_backend_requires_s3_and_can_be_corrected_before_setup_comple
     drop(app);
 
     let restarted = Config::load(
-        dir.path().to_path_buf(),
+        sisyphus_server::directories::Directories {
+            config: dir.path().to_path_buf(),
+            data: dir.path().to_path_buf(),
+            config_source: sisyphus_server::config::ConfigSource::Default,
+            data_source: sisyphus_server::config::ConfigSource::Default,
+        },
         Overrides::default(),
         Overrides::default(),
     )
@@ -114,7 +119,17 @@ async fn cli_and_environment_backend_settings_are_read_only_and_never_persisted_
         log_retention_days: Some("13".into()),
         ..Overrides::default()
     };
-    let config = Config::load(dir.path().to_path_buf(), cli, env).unwrap();
+    let config = Config::load(
+        sisyphus_server::directories::Directories {
+            config: dir.path().to_path_buf(),
+            data: dir.path().to_path_buf(),
+            config_source: sisyphus_server::config::ConfigSource::Default,
+            data_source: sisyphus_server::config::ConfigSource::Default,
+        },
+        cli,
+        env,
+    )
+    .unwrap();
     let pool = common::sqlite::migrated_pool(dir.path()).await.unwrap();
     let key = sisyphus_server::security::ensure_master_key(&config.master_key_path).unwrap();
     let state = Server::from_persistence(
@@ -252,7 +267,12 @@ async fn invalid_s3_can_be_retried_then_activates_after_restart() {
     drop(app);
 
     let restarted = Config::load(
-        dir.path().to_path_buf(),
+        sisyphus_server::directories::Directories {
+            config: dir.path().to_path_buf(),
+            data: dir.path().to_path_buf(),
+            config_source: sisyphus_server::config::ConfigSource::Default,
+            data_source: sisyphus_server::config::ConfigSource::Default,
+        },
         Overrides::default(),
         Overrides::default(),
     )
@@ -295,7 +315,17 @@ async fn partial_environment_override_is_redacted_and_read_only() {
         s3_secret_access_key: Some("env-secret".into()),
         ..Overrides::default()
     };
-    let config = Config::load(dir.path().to_path_buf(), Overrides::default(), env).unwrap();
+    let config = Config::load(
+        sisyphus_server::directories::Directories {
+            config: dir.path().to_path_buf(),
+            data: dir.path().to_path_buf(),
+            config_source: sisyphus_server::config::ConfigSource::Default,
+            data_source: sisyphus_server::config::ConfigSource::Default,
+        },
+        Overrides::default(),
+        env,
+    )
+    .unwrap();
     let pool = common::sqlite::migrated_pool(dir.path()).await.unwrap();
     let key = sisyphus_server::security::ensure_master_key(&config.master_key_path).unwrap();
     let state = Server::from_persistence(
@@ -348,7 +378,12 @@ async fn partial_environment_override_is_redacted_and_read_only() {
 async fn existing_s3_objects_block_a_new_backend_identity() {
     let dir = repo_dir();
     Config::load(
-        dir.path().to_path_buf(),
+        sisyphus_server::directories::Directories {
+            config: dir.path().to_path_buf(),
+            data: dir.path().to_path_buf(),
+            config_source: sisyphus_server::config::ConfigSource::Default,
+            data_source: sisyphus_server::config::ConfigSource::Default,
+        },
         Overrides::default(),
         Overrides::default(),
     )

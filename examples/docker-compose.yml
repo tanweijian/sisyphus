@@ -1,7 +1,7 @@
 # sisyphus-server Docker Compose 示例（票 B5-T10 / #82，ADR-0010）。
 #
 # 官方镜像仅 Server：ghcr.io/godreach/sisyphus-server，多架构 manifest
-# （linux/amd64 + linux/arm64），debian-slim 基底，非 root，/data 卷，
+# （linux/amd64 + linux/arm64），debian-slim 基底，非 root，/config 与 /data 卷，
 # EXPOSE 8080（REST）+ 50051（gRPC）。
 #
 # 端口策略（ADR-0005）：REST 8080 默认 bind 0.0.0.0 → 直接发布即可；
@@ -22,6 +22,8 @@ services:
       # 远端 Agent 经 gRPC 连接时取消注释，并确保下方 SISYPHUS_GRPC_ADDR 覆盖：
       # - "50051:50051"
     environment:
+      SISYPHUS_CONFIG_DIR: "/config"
+      SISYPHUS_DATA_DIR: "/data"
       # gRPC 通道对远端 Agent 开放时覆盖 loopback 默认：
       # SISYPHUS_GRPC_ADDR: "0.0.0.0:50051"
       # 日志级别/格式（CLI 覆盖层，ADR-0010/0019）：
@@ -30,4 +32,11 @@ services:
       # /metrics 端点鉴权（默认开；仅可信内网可关，ADR-0019）：
       # SISYPHUS_METRICS_AUTH: "false"
     volumes:
-      - ./data:/data        # 镜像默认 SISYPHUS_DATA_DIR=/data；改路径时同步修改环境变量和卷挂载
+      # 命名卷首次挂载保留镜像内服务账号的目录所有权。
+      # 使用宿主机 bind mount 时，预先为镜像服务账号授予两个目录的读写权限。
+      - sisyphus-config:/config
+      - sisyphus-data:/data
+
+volumes:
+  sisyphus-config:
+  sisyphus-data:

@@ -268,6 +268,7 @@ export function createHandlers(options: MockHandlerOptions) {
     setupVerify: http.post('/api/v1/auth/setup/verify', async () =>
       new HttpResponse(null, { status: 204 })),
     setupConfig: http.get('/api/v1/auth/setup/config', () => HttpResponse.json({
+      config_dir: { value: '/config', source: 'environment', editable: false },
       data_dir: { value: '/data', source: 'environment', editable: false },
       local_artifacts: { value: '/data/artifacts', source: 'environment', editable: false },
       master_key_path: { value: '/data/master.key', source: 'default', editable: false },

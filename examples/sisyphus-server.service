@@ -5,12 +5,13 @@
 # 用法：
 #   sudo install -m 0644 sisyphus-server.service /etc/systemd/system/
 #   sudo useradd --system --create-home --home-dir /var/lib/sisyphus --shell /usr/sbin/nologin sisyphus
-#   sudo mkdir -p /var/lib/sisyphus && sudo chown sisyphus:sisyphus /var/lib/sisyphus
+#   sudo install -d -o sisyphus -g sisyphus -m 0700 /etc/sisyphus /var/lib/sisyphus
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now sisyphus-server
 #
-# 二进制路径按实际解压位置改 ExecStart；数据目录默认 /var/lib/sisyphus（内含
-# sisyphus.db + artifacts/ + master.key，首启自动生成 config.toml + master.key）。
+# 二进制路径按实际解压位置改 ExecStart；显式配置目录 /etc/sisyphus 保存 config.toml，
+# 数据目录 /var/lib/sisyphus 保存 sisyphus.db、artifacts/、master.key、身份与备份。
+# 配置目录也必须可写：首次 Web 选择数据库后需原子保存连接参数。
 # gRPC 默认 bind 127.0.0.1:50051（loopback）——远端 Agent 需经环境变量
 # SISYPHUS_GRPC_ADDR=0.0.0.0:50051 覆盖（见 Environment）。
 #
@@ -27,15 +28,15 @@ Type=simple
 User=sisyphus
 Group=sisyphus
 # 二进制路径——按实际解压位置改：
-ExecStart=/usr/local/bin/sisyphus-server --data-dir /var/lib/sisyphus
+ExecStart=/usr/local/bin/sisyphus-server --config-dir /etc/sisyphus --data-dir /var/lib/sisyphus
 # 远端 Agent 经 gRPC 连接时取消注释（覆盖 loopback 默认 127.0.0.1:50051）：
 #Environment=SISYPHUS_GRPC_ADDR=0.0.0.0:50051
 Environment=SISYPHUS_LOG_LEVEL=info
 Environment=SISYPHUS_LOG_FORMAT=json
 Restart=on-failure
 RestartSec=5s
-# 数据目录权限：
-ReadWritePaths=/var/lib/sisyphus
+# 仅授权两个应用目录写入，支持配置临时文件的创建及原子替换：
+ReadWritePaths=/etc/sisyphus /var/lib/sisyphus
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true

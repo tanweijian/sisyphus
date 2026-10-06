@@ -217,7 +217,12 @@ impl Server {
         };
         let setup_completion = Arc::new(tokio::sync::Mutex::new(()));
         let setup_config_snapshot = crate::config::merge(
-            data_dir.clone(),
+            crate::directories::Directories {
+                config: data_dir.clone(),
+                data: data_dir.clone(),
+                config_source: crate::config::ConfigSource::Default,
+                data_source: crate::config::ConfigSource::Default,
+            },
             &crate::config::Overrides::default(),
             &crate::config::Overrides::default(),
             &crate::config::FileConfig::default(),

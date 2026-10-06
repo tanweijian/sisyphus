@@ -60,7 +60,7 @@ Storage 提供类型化数据库与通用对象能力；Store 拥有业务仓储
 ## 配置
 
 - **优先级**：CLI flag > `SISYPHUS_` 前缀环境变量 > `config.toml` > 内置默认（ADR-0010）。
-- **单一 `--data-dir`**（默认 `./data`）：内含 SQLite（`sisyphus.db`）、`artifacts/`、`backups/`、`web/`（静态资源本地覆盖）、`master.key`。首启生成带注释的 `config.toml`。
+- **独立目录**（ADR-0035）：`--config-dir` / `SISYPHUS_CONFIG_DIR` 定位启动 `config.toml`；`--data-dir` / `SISYPHUS_DATA_DIR` 定位 SQLite、身份、主密钥、对象正文、备份与锁。默认采用 Linux XDG 或 Windows LocalAppData 用户目录，具体规则与部署权限见仓库 [README](../README.md)。两个覆盖项的相对路径以启动工作目录为基准；相对主密钥路径仍以数据目录为基准。定位或权限失败即退出。
 - **默认端口**：REST `0.0.0.0:8080`、Agent gRPC `127.0.0.1:50051`（各自独立监听，ADR-0005 端口合并策略推迟）。
 - **日志**：默认 stdout JSON，可切 pretty；`RUST_LOG` 整体胜出（ADR-0019）。
 - **注册开关**：默认关（账号由全局 admin 建）；**机密防护边界**见 ADR-0015（防 DB 单独泄露，数据目录整体失守无解）。

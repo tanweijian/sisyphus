@@ -134,14 +134,18 @@ async fn setup_token_is_private_and_grant_gates_every_setup_read_and_write() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_describes_effective_environment_paths_without_persisting_them() {
     use sisyphus_server::Server;
-    use sisyphus_server::config::{Config, ConfigSource, Overrides, resolve_data_dir};
+    use sisyphus_server::config::{Config, ConfigSource, Overrides};
 
     let original = test_app().await;
     let data_dir_text = original.state.data_dir.display().to_string();
-    let (data_dir, source) = resolve_data_dir(None, Some(&data_dir_text));
-    assert_eq!(source, ConfigSource::Environment);
-    let mut config = Config::load(
-        data_dir.clone(),
+    let data_dir = original.state.data_dir.clone();
+    let config = Config::load(
+        sisyphus_server::directories::Directories {
+            config: data_dir.clone(),
+            data: data_dir.clone(),
+            config_source: sisyphus_server::config::ConfigSource::Default,
+            data_source: ConfigSource::Environment,
+        },
         Overrides::default(),
         Overrides {
             master_key_path: Some("keys/from-env.key".into()),
@@ -151,7 +155,6 @@ async fn setup_describes_effective_environment_paths_without_persisting_them() {
         },
     )
     .expect("load with environment override");
-    config.data_dir_source = source;
     let master_key = sisyphus_server::security::ensure_master_key(&config.master_key_path)
         .expect("active master key");
     let state = Server::from_persistence(
@@ -889,7 +892,12 @@ async fn session_slides_on_auth_and_expired_fails() {
 async fn session_survives_router_reassembly() {
     let dir = common::test_tempdir::tempdir().expect("临时数据目录");
     sisyphus_server::config::Config::load(
-        dir.path().to_path_buf(),
+        sisyphus_server::directories::Directories {
+            config: dir.path().to_path_buf(),
+            data: dir.path().to_path_buf(),
+            config_source: sisyphus_server::config::ConfigSource::Default,
+            data_source: sisyphus_server::config::ConfigSource::Default,
+        },
         Default::default(),
         Default::default(),
     )
