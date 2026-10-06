@@ -1,5 +1,7 @@
 # 0026 - 可选 S3 构建产物空间与制品库入口
 
+> S3 配置改为数据库实例设置，文件和环境变量不再覆盖它；配置来源与生效规则见 [ADR-0035](0035-server-directories-and-database-first-setup.md)。
+
 > 存储位置选择已由 [ADR-0033](0033-bind-artifacts-and-log-archives-to-build-backend.md) 修订：S3 连接可保留但新构建仍选本地；产物与日志归档按构建共用一个后端。下文保留原决策背景。
 
 状态：已接受

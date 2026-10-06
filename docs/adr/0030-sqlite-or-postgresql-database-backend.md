@@ -1,5 +1,7 @@
 # 0030 - 首次初始化可选 SQLite 或 PostgreSQL
 
+> 本地目录布局、数据库初始化与管理员创建的分步流程，以及首次连接参数的保存权限由 [ADR-0035](0035-server-directories-and-database-first-setup.md) 补充；数据库后端范围与连接责任仍按本文约定。
+
 日期：2026-09-26
 状态：已接受
 

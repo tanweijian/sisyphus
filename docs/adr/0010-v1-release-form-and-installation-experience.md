@@ -1,5 +1,7 @@
 # 0010 - v1 发布形态与安装体验
 
+> 目录布局、Setup 路径确认及实例设置的配置来源由 [ADR-0035](0035-server-directories-and-database-first-setup.md) 修订；下文保留原决策背景。
+
 > Setup 中原本独立的日志归档后端选择已由 [ADR-0033](0033-bind-artifacts-and-log-archives-to-build-backend.md) 改为产物和日志归档共用的构建数据存储后端。
 
 日期：2026-08-15
