@@ -22,6 +22,7 @@ export interface UserMenuContext {
     adminAudit: string
     adminUpgrade: string
     adminUsers: string
+    adminSettings: string
     language: string
     theme: string
     themeSystem: string
@@ -48,6 +49,7 @@ export function buildUserMenuOptions(
       { key: 'admin-audit', label: ctx.labels.adminAudit, icon: renderIcon('audit') },
       { key: 'admin-upgrade', label: ctx.labels.adminUpgrade, icon: renderIcon('upgrade') },
       { key: 'admin-users', label: ctx.labels.adminUsers, icon: renderIcon('users') },
+      { key: 'admin-settings', label: ctx.labels.adminSettings, icon: renderIcon('settings') },
       { type: 'divider', key: 'd1' },
     )
   }

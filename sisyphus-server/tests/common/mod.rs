@@ -97,6 +97,20 @@ pub async fn test_app_at_with(data_dir: &Path, registration_enabled: bool) -> Te
     )
     .expect("test config");
     let stores = sqlite::migrated_bundle(data_dir).await.expect("bootstrap");
+    if registration_enabled {
+        stores
+            .instance_settings()
+            .set(
+                sisyphus_store::instance_settings::InstanceSettings {
+                    registration_enabled: true,
+                    metrics_auth: true,
+                },
+                "fixture",
+                0,
+            )
+            .await
+            .expect("fixture saved settings");
+    }
     let pool = stores.pool().clone();
     let web = data_dir.join(WEB_DIR);
     // 主密钥按生产首启语义生成/读回（与二进制 main 同装配，票 B2b-T6）。
@@ -105,11 +119,9 @@ pub async fn test_app_at_with(data_dir: &Path, registration_enabled: bool) -> Te
     let state = Server::from_persistence(
         stores,
         data_dir.to_path_buf(),
-        registration_enabled,
         master_key,
         sisyphus_server::config::DEFAULT_POLL_INTERVAL_MINUTES,
         config.retention_days,
-        sisyphus_server::config::DEFAULT_METRICS_AUTH,
     )
     .await
     .expect("装配 Server")

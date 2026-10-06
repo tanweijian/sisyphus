@@ -1732,6 +1732,7 @@
             "schema": {
               "type": "string",
               "enum": [
+                "instance_settings_changed",
                 "log_archive_lost",
                 "login_success",
                 "login_failure",
@@ -2011,7 +2012,7 @@
         "tags": [
           "auth"
         ],
-        "summary": "自注册（票 B2b-T4，ADR-0014）：注册开关（config `[auth]\nregistration_enabled`，默认关）打开时自建**非管理员**账号；关闭时一律\n403（内网由全局 admin 建号）。空库时同样 403——首个账号必须经 Token 验证\n后的 Setup 完成操作成为全局 admin，否则自注册出普通用户后 Setup 永久关闭、实例\n再无管理员入口。成功响应不带会话（与 setup 同形：登录是独立一步）。",
+        "summary": "自注册（ADR-0014）：数据库实例设置的注册开关（默认关）在当前启动快照\n中打开时自建**非管理员**账号；管理页面保存后须重启生效。关闭时一律\n403（内网由全局 admin 建号）。空库时同样 403——首个账号必须经 Token 验证\n后的 Setup 完成操作成为全局 admin，否则自注册出普通用户后 Setup 永久关闭、实例\n再无管理员入口。成功响应不带会话（与 setup 同形：登录是独立一步）。",
         "operationId": "register",
         "requestBody": {
           "content": {
@@ -2342,6 +2343,106 @@
           },
           "404": {
             "description": "id 不存在或不属于当前用户（不暴露存在性）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/config/instance": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Read the saved values and restart differences (global administrator only).",
+        "operationId": "get",
+        "responses": {
+          "200": {
+            "description": "已保存值、当前生效值与待重启差异",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstanceSettingsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未认证",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "需要全局管理员",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Save both settings atomically with their audit; restart to apply changes.",
+        "operationId": "put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstanceSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "已保存；当前进程继续使用有效快照，重启生效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstanceSettingsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未认证",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限不足或 CSRF 拒绝",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "必须提供两个布尔字段，禁止未知字段",
             "content": {
               "application/json": {
                 "schema": {
@@ -8715,6 +8816,56 @@
           "status": {
             "type": "string",
             "description": "固定 `ok`：仅表进程存活，不代表依赖就绪。"
+          }
+        }
+      },
+      "InstanceSettings": {
+        "type": "object",
+        "description": "Product settings saved in the database; changes take effect on restart.",
+        "required": [
+          "registration_enabled",
+          "metrics_auth"
+        ],
+        "properties": {
+          "metrics_auth": {
+            "type": "boolean",
+            "description": "Require user authentication when scraping `/metrics`."
+          },
+          "registration_enabled": {
+            "type": "boolean",
+            "description": "Allow users to register their own non-administrator account."
+          }
+        },
+        "additionalProperties": false
+      },
+      "InstanceSettingsResponse": {
+        "type": "object",
+        "description": "Saved values and the current process snapshot, compared on every read.",
+        "required": [
+          "saved",
+          "effective",
+          "restart_required",
+          "pending_restart"
+        ],
+        "properties": {
+          "effective": {
+            "$ref": "#/components/schemas/InstanceSettings",
+            "description": "Immutable settings used by registration and metrics in this process."
+          },
+          "pending_restart": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of the fields whose saved values require a restart."
+          },
+          "restart_required": {
+            "type": "boolean",
+            "description": "Whether any saved setting differs from the effective snapshot."
+          },
+          "saved": {
+            "$ref": "#/components/schemas/InstanceSettings",
+            "description": "Persisted settings that will be used on next startup."
           }
         }
       },

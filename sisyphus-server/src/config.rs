@@ -20,8 +20,6 @@ pub const DEFAULT_GRPC_ADDR: &str = "127.0.0.1:50051";
 pub const DEFAULT_LOG_LEVEL: &str = "info";
 /// 日志格式默认值：stdout JSON（ADR-0019）。
 pub const DEFAULT_LOG_FORMAT: &str = "json";
-/// 用户自注册开关默认值（ADR-0014：默认关，内网由全局 admin 建号）。
-pub const DEFAULT_REGISTRATION_ENABLED: bool = false;
 /// orphan 宽限默认值（分钟，ADR-0008：Agent 离线后运行中任务 unknown 宽限
 /// 超时判失败；默认 10 分钟，config `[scheduler]` 可覆盖）。
 pub const DEFAULT_ORPHAN_GRACE_MINUTES: i64 = 10;
@@ -29,10 +27,6 @@ pub const DEFAULT_ORPHAN_GRACE_MINUTES: i64 = 10;
 /// 分钟）。新建 poll 触发器未显式给节奏时取此默认值，进触发器 spec；config
 /// `[triggers]` 可覆盖。
 pub const DEFAULT_POLL_INTERVAL_MINUTES: i64 = 5;
-/// `/metrics` 端点鉴权默认值（ADR-0019：默认开——Bearer PAT 任意登录角色，
-/// 运维可为 Prometheus 专建 viewer 用户；config `[metrics] auth = false` 可
-/// 关，文档注明仅限可信内网。与业务路由同端口，不单开）。
-pub const DEFAULT_METRICS_AUTH: bool = true;
 /// 单文件产物默认上限（GiB，票 #124）。
 pub const DEFAULT_ARTIFACT_SINGLE_FILE_LIMIT_GIB: u64 = 10;
 /// 单任务一次发布的产物合计默认上限（GiB，票 #124）。
@@ -160,8 +154,6 @@ pub struct Config {
     pub log_level: String,
     /// 日志输出格式。
     pub log_format: LogFormat,
-    /// 用户自注册开关（register 端点的门；默认关，票 B2b-T4）。
-    pub registration_enabled: bool,
     /// 主密钥文件路径（ADR-0015：默认数据目录内 `master.key`，可经 config
     /// 改到独立卷；首启自动生成、已有文件不重生成，票 B2b-T6）。
     pub master_key_path: PathBuf,
@@ -182,9 +174,6 @@ pub struct Config {
     pub log_retention_days: i64,
     /// Source of the effective log-archive retention setting.
     pub log_retention_days_source: ConfigSource,
-    /// `/metrics` 端点鉴权开关（ADR-0019：默认开；config `[metrics] auth =
-    /// false` 可关——仅限可信内网，文档注明）。
-    pub metrics_auth: bool,
     /// 可选自托管 S3 兼容后端（ADR-0026：未配置时制品库入口不可用）。
     pub s3: Option<S3Config>,
     /// New builds pin this destination for both artifacts and log archives.
@@ -210,17 +199,12 @@ pub struct Overrides {
     pub log_level: Option<String>,
     /// 日志格式覆盖。
     pub log_format: Option<String>,
-    /// 注册开关覆盖（文本形态与各层统一，布尔语义在 merge 缝收口）。
-    pub registration_enabled: Option<String>,
     /// 主密钥文件路径覆盖（文本形态；相对路径按相对数据目录解析）。
     pub master_key_path: Option<String>,
     /// 保留期天数覆盖（文本形态；整数语义在 merge 缝收口，ADR-0013）。
     pub retention_days: Option<String>,
     /// 日志归档保留期覆盖。
     pub log_retention_days: Option<String>,
-    /// `/metrics` 鉴权开关覆盖（文本形态；布尔语义在 merge 缝收口，
-    /// ADR-0019——开关类配置拼错必须启动失败）。
-    pub metrics_auth: Option<String>,
     /// S3 endpoint 覆盖。
     pub s3_endpoint: Option<String>,
     /// S3 region 覆盖。
@@ -540,9 +524,6 @@ pub struct FileConfig {
     /// `[retention]` 段（ADR-0013：日志与产物共享 per-build 保留期）。
     #[serde(default)]
     pub retention: RetentionFile,
-    /// `[metrics]` 段（ADR-0019：/metrics 鉴权开关）。
-    #[serde(default)]
-    pub metrics: MetricsFile,
     /// `[storage]` 段（ADR-0026：可选 S3 兼容后端）。
     #[serde(default)]
     pub storage: StorageFile,
@@ -572,8 +553,6 @@ pub struct LogFile {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuthFile {
-    /// 用户自注册开关（默认关：register 403，内网由全局 admin 建号）。
-    pub registration_enabled: Option<bool>,
     /// 主密钥文件路径（相对路径按相对数据目录解析；默认数据目录内
     /// `master.key`，ADR-0015：可改到独立卷做运维纵深）。
     pub master_key_path: Option<PathBuf>,
@@ -609,15 +588,6 @@ pub struct RetentionFile {
     pub retention_days: Option<i64>,
     /// 日志归档独立保留期（默认 30）。
     pub log_retention_days: Option<i64>,
-}
-
-/// `[metrics]` 段（ADR-0019，票 B5-T7：/metrics 端点鉴权开关）。
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MetricsFile {
-    /// `/metrics` 是否要求鉴权（默认 true：Bearer PAT 任意登录角色；
-    /// false = 公开——仅限可信内网，文档注明）。
-    pub auth: Option<bool>,
 }
 
 /// `[storage]` 段（ADR-0026：可选对象存储后端）。
@@ -743,9 +713,7 @@ level = "info"
 format = "json"
 
 [auth]
-# 用户自注册开关（默认 false = 关闭：POST /auth/register 一律 403，账号由全局管理员建立；
-# true 时用户可自注册非管理员账号。修改后重启生效）
-registration_enabled = false
+# 用户注册开关由管理页面保存到数据库，重启生效。
 # 主密钥文件路径（默认 <data-dir>/master.key；首启自动生成 32 字节随机文件、已有不重生成。
 # 防「DB 文件/备份单独泄露」的最后一环：可改到独立卷做运维纵深——数据目录整体失守
 # （含密钥文件）无解。相对路径按相对数据目录解析，修改后重启生效）
@@ -768,11 +736,7 @@ poll_interval_minutes = 5
 retention_days = 30
 log_retention_days = 30
 
-[metrics]
-# /metrics 端点鉴权开关（默认 true，ADR-0019）：true = 需认证（Bearer PAT 任意
-# 登录角色，运维可为 Prometheus 专建 viewer 用户）；false = 公开。仅限可信
-# 内网关闭——该端点暴露调度队列深度等运行态，公网裸奔等同泄露运营信息。
-auth = true
+# metrics 鉴权由管理页面保存到数据库，默认启用，重启生效。
 
 [storage]
 # 产物部署级限额：单文件默认 10 GiB、单任务一次发布合计默认 20 GiB。
@@ -855,11 +819,11 @@ impl Overrides {
             grpc_addr: get("SISYPHUS_GRPC_ADDR"),
             log_level: get("SISYPHUS_LOG_LEVEL"),
             log_format: get("SISYPHUS_LOG_FORMAT"),
-            registration_enabled: get("SISYPHUS_REGISTRATION_ENABLED"),
+
             master_key_path: get("SISYPHUS_MASTER_KEY_PATH"),
             retention_days: get("SISYPHUS_RETENTION_DAYS"),
             log_retention_days: get("SISYPHUS_LOG_RETENTION_DAYS"),
-            metrics_auth: get("SISYPHUS_METRICS_AUTH"),
+
             s3_endpoint: get("SISYPHUS_S3_ENDPOINT"),
             s3_region: get("SISYPHUS_S3_REGION"),
             s3_bucket: get("SISYPHUS_S3_BUCKET"),
@@ -909,17 +873,6 @@ pub fn merge(
         .unwrap_or_else(|| DEFAULT_LOG_LEVEL.to_string());
     let log_format = pick(&cli.log_format, &env.log_format, file.log.format.as_deref())
         .unwrap_or_else(|| DEFAULT_LOG_FORMAT.to_string());
-
-    // 注册开关：CLI/env 覆盖层是文本（布尔语义在此收口），文件层是原生
-    // toml 布尔，内置默认关（ADR-0014：内网由全局 admin 建号）。
-    let registration_enabled =
-        match pick(&cli.registration_enabled, &env.registration_enabled, None) {
-            Some(value) => parse_bool(&value)?,
-            None => file
-                .auth
-                .registration_enabled
-                .unwrap_or(DEFAULT_REGISTRATION_ENABLED),
-        };
 
     // 主密钥文件路径：CLI > env > 文件 > 默认（数据目录内 master.key）。
     // CLI/env 层是文本，相对路径一律按相对数据目录解析（与文件层同为
@@ -997,13 +950,6 @@ pub fn merge(
         file.retention.log_retention_days,
     );
 
-    // /metrics 鉴权开关：CLI > env > 文件 > 默认（ADR-0019 默认开）。
-    // CLI/env 层是文本（布尔语义在 merge 收口——复用 parse_bool，开关类
-    // 配置拼错必须启动失败）；文件层是原生 toml 布尔。
-    let metrics_auth = match pick(&cli.metrics_auth, &env.metrics_auth, None) {
-        Some(value) => parse_bool(&value)?,
-        None => file.metrics.auth.unwrap_or(DEFAULT_METRICS_AUTH),
-    };
     let s3 = merge_s3(&data_dir, cli, env, file)?;
     let selected = pick(
         &cli.build_data_backend,
@@ -1059,7 +1005,6 @@ pub fn merge(
         grpc_addr,
         log_level,
         log_format,
-        registration_enabled,
         master_key_path,
         master_key_source,
         orphan_grace_minutes,
@@ -1068,7 +1013,6 @@ pub fn merge(
         retention_days_source,
         log_retention_days,
         log_retention_days_source,
-        metrics_auth,
         s3,
         build_data_backend,
         artifact_transfer_limits,
@@ -1431,7 +1375,6 @@ mod tests {
         assert_eq!(cfg.grpc_addr, DEFAULT_GRPC_ADDR);
         assert_eq!(cfg.log_level, DEFAULT_LOG_LEVEL);
         assert_eq!(cfg.log_format, LogFormat::Json);
-        assert!(!cfg.registration_enabled, "注册开关默认关（ADR-0014）");
         assert_eq!(
             cfg.master_key_path,
             PathBuf::from("/tmp/data").join(MASTER_KEY_FILE_NAME),
@@ -1448,10 +1391,6 @@ mod tests {
         assert_eq!(
             cfg.retention_days, DEFAULT_RETENTION_DAYS,
             "日志/产物保留期默认 30 天（ADR-0013）"
-        );
-        assert_eq!(
-            cfg.metrics_auth, DEFAULT_METRICS_AUTH,
-            "/metrics 鉴权默认开（ADR-0019）"
         );
         assert!(cfg.s3.is_none(), "未配置 S3 时后端为空");
         assert_eq!(
@@ -1698,14 +1637,13 @@ mod tests {
         let path = dir.path().join(CONFIG_FILE_NAME);
         std::fs::write(
             &path,
-            "[server]\nrest_addr = '127.0.0.1:9000'\n\n[retention]\nretention_days = 7\n\n[auth]\nregistration_enabled = true\n",
+            "[server]\nrest_addr = '127.0.0.1:9000'\n\n[retention]\nretention_days = 7\n",
         )
         .expect("config");
 
         persist_retention_settings(&path, Some(14), Some(21)).expect("persist");
         let file = parse_toml(&std::fs::read_to_string(&path).expect("read")).expect("parse");
         assert_eq!(file.server.rest_addr.as_deref(), Some("127.0.0.1:9000"));
-        assert_eq!(file.auth.registration_enabled, Some(true));
         assert_eq!(file.retention.retention_days, Some(14));
         assert_eq!(file.retention.log_retention_days, Some(21));
         assert!(
@@ -1736,14 +1674,14 @@ mod tests {
     fn cli_beats_env_beats_file_beats_default() {
         let cli = Overrides {
             grpc_addr: Some("127.0.0.1:60001".into()),
-            registration_enabled: Some("false".into()),
+
             master_key_path: Some("/vol/cli.key".into()),
             ..Overrides::default()
         };
         let env = Overrides {
             grpc_addr: Some("127.0.0.1:60002".into()),
             rest_addr: Some("127.0.0.1:60003".into()),
-            registration_enabled: Some("true".into()),
+
             master_key_path: Some("/vol/env.key".into()),
             ..Overrides::default()
         };
@@ -1758,13 +1696,12 @@ mod tests {
                 format: Some("pretty".into()),
             },
             auth: AuthFile {
-                registration_enabled: Some(true),
                 master_key_path: Some("/vol/file.key".into()),
             },
             scheduler: SchedulerFile::default(),
             triggers: TriggersFile::default(),
             retention: RetentionFile::default(),
-            metrics: MetricsFile::default(),
+
             storage: StorageFile::default(),
         };
 
@@ -1788,8 +1725,6 @@ mod tests {
         // 文件压过内置默认。
         assert_eq!(cfg.log_level, "debug");
         assert_eq!(cfg.log_format, LogFormat::Pretty);
-        // CLI 的 false 压过 env 与文件的 true（关得掉，不只是开得开）。
-        assert!(!cfg.registration_enabled);
         // 主密钥路径同样按 CLI > env > 文件 > 默认合并。
         assert_eq!(cfg.master_key_path, PathBuf::from("/vol/cli.key"));
     }
@@ -1800,7 +1735,6 @@ mod tests {
         let file_abs = FileConfig {
             auth: AuthFile {
                 master_key_path: Some("/secure/volume/master.key".into()),
-                ..AuthFile::default()
             },
             ..FileConfig::default()
         };
@@ -1825,7 +1759,6 @@ mod tests {
         let file_rel = FileConfig {
             auth: AuthFile {
                 master_key_path: Some("keys/master.key".into()),
-                ..AuthFile::default()
             },
             ..FileConfig::default()
         };
@@ -1885,81 +1818,6 @@ mod tests {
     }
 
     #[test]
-    fn registration_switch_merges_across_layers_and_parses_bool_spellings() {
-        let file_on = FileConfig {
-            auth: AuthFile {
-                registration_enabled: Some(true),
-                ..AuthFile::default()
-            },
-            ..FileConfig::default()
-        };
-        let cfg = merge(
-            crate::directories::Directories {
-                config: PathBuf::from("/tmp/data"),
-                data: PathBuf::from("/tmp/data"),
-                config_source: crate::config::ConfigSource::Default,
-                data_source: crate::config::ConfigSource::Default,
-            },
-            &Overrides::default(),
-            &Overrides::default(),
-            &file_on,
-        )
-        .expect("文件层开启应生效");
-        assert!(cfg.registration_enabled, "文件层压过内置默认关");
-
-        // env 层常见拼写全收（CLI/env 是文本，布尔语义在 merge 收口）。
-        for (text, expected) in [
-            ("true", true),
-            ("TRUE", true),
-            ("1", true),
-            ("yes", true),
-            ("on", true),
-            ("false", false),
-            ("0", false),
-            ("no", false),
-            ("off", false),
-        ] {
-            let env = Overrides {
-                registration_enabled: Some(text.into()),
-                ..Overrides::default()
-            };
-            let cfg = merge(
-                crate::directories::Directories {
-                    config: PathBuf::from("/tmp/data"),
-                    data: PathBuf::from("/tmp/data"),
-                    config_source: crate::config::ConfigSource::Default,
-                    data_source: crate::config::ConfigSource::Default,
-                },
-                &Overrides::default(),
-                &env,
-                &file_on,
-            )
-            .unwrap_or_else(|e| panic!("{text} 应解析成功：{e}"));
-            assert_eq!(cfg.registration_enabled, expected, "env 层 {text}");
-        }
-
-        // 拼错的开关值：启动失败（不静默当 false）。
-        let env = Overrides {
-            registration_enabled: Some("tru".into()),
-            ..Overrides::default()
-        };
-        assert!(matches!(
-            merge(
-                crate::directories::Directories {
-                    config: PathBuf::from("/tmp/data"),
-                    data: PathBuf::from("/tmp/data"),
-                    config_source: crate::config::ConfigSource::Default,
-                    data_source: crate::config::ConfigSource::Default,
-                },
-                &Overrides::default(),
-                &env,
-                &file_on
-            ),
-            Err(ConfigError::InvalidBool(_))
-        ));
-    }
-
-    #[test]
     fn sample_toml_parses_to_built_in_defaults() {
         let file = parse_toml(sample_toml()).expect("样例必须是合法 toml");
 
@@ -1980,7 +1838,6 @@ mod tests {
         assert_eq!(cfg.grpc_addr, DEFAULT_GRPC_ADDR);
         assert_eq!(cfg.log_level, DEFAULT_LOG_LEVEL);
         assert_eq!(cfg.log_format, LogFormat::Json);
-        assert!(!cfg.registration_enabled, "样例值与内置默认一致");
         assert_eq!(
             cfg.orphan_grace_minutes, DEFAULT_ORPHAN_GRACE_MINUTES,
             "样例值与内置默认一致（orphan 宽限）"
@@ -1992,10 +1849,6 @@ mod tests {
         assert_eq!(
             cfg.retention_days, DEFAULT_RETENTION_DAYS,
             "样例值与内置默认一致（保留期）"
-        );
-        assert_eq!(
-            cfg.metrics_auth, DEFAULT_METRICS_AUTH,
-            "样例值与内置默认一致（/metrics 鉴权）"
         );
         assert!(cfg.s3.is_none(), "样例注释掉 S3，保持未配置");
 
@@ -2131,115 +1984,10 @@ mod tests {
         ));
     }
 
-    /// 票 B5-T7：`[metrics] auth` 文件层可配；CLI > env > 文件 > 默认全链
-    /// （ADR-0019 默认开）；开关类拼错启动失败；未知字段拒绝。
-    #[test]
-    fn metrics_auth_merges_priority_chain_and_validates() {
-        // 文件层关闭（/metrics 公开——仅限可信内网）。
-        let file = FileConfig {
-            metrics: MetricsFile { auth: Some(false) },
-            ..FileConfig::default()
-        };
-        let cfg = merge(
-            crate::directories::Directories {
-                config: PathBuf::from("/tmp/data"),
-                data: PathBuf::from("/tmp/data"),
-                config_source: crate::config::ConfigSource::Default,
-                data_source: crate::config::ConfigSource::Default,
-            },
-            &Overrides::default(),
-            &Overrides::default(),
-            &file,
-        )
-        .expect("文件层关闭");
-        assert!(!cfg.metrics_auth, "文件层 auth=false 生效");
-
-        // CLI > env > 文件：CLI true 压过文件 false。
-        let cli = Overrides {
-            metrics_auth: Some("true".into()),
-            ..Overrides::default()
-        };
-        let env = Overrides {
-            metrics_auth: Some("false".into()),
-            ..Overrides::default()
-        };
-        let cfg = merge(
-            crate::directories::Directories {
-                config: PathBuf::from("/tmp/data"),
-                data: PathBuf::from("/tmp/data"),
-                config_source: crate::config::ConfigSource::Default,
-                data_source: crate::config::ConfigSource::Default,
-            },
-            &cli,
-            &env,
-            &file,
-        )
-        .expect("CLI 层");
-        assert!(cfg.metrics_auth, "CLI true 压过 env 与文件");
-        let cfg = merge(
-            crate::directories::Directories {
-                config: PathBuf::from("/tmp/data"),
-                data: PathBuf::from("/tmp/data"),
-                config_source: crate::config::ConfigSource::Default,
-                data_source: crate::config::ConfigSource::Default,
-            },
-            &Overrides::default(),
-            &env,
-            &file,
-        )
-        .expect("env 层");
-        assert!(!cfg.metrics_auth, "env false 压过文件");
-
-        // env 层常见布尔拼写全收（复用 parse_bool 语义）。
-        for (text, expected) in [("true", true), ("1", true), ("yes", true), ("off", false)] {
-            let env = Overrides {
-                metrics_auth: Some(text.into()),
-                ..Overrides::default()
-            };
-            let cfg = merge(
-                crate::directories::Directories {
-                    config: PathBuf::from("/tmp/data"),
-                    data: PathBuf::from("/tmp/data"),
-                    config_source: crate::config::ConfigSource::Default,
-                    data_source: crate::config::ConfigSource::Default,
-                },
-                &Overrides::default(),
-                &env,
-                &FileConfig::default(),
-            )
-            .unwrap_or_else(|e| panic!("{text} 应解析成功：{e}"));
-            assert_eq!(cfg.metrics_auth, expected, "env 层 {text}");
-        }
-
-        // 拼错的值：启动失败（不静默）。
-        let bad = Overrides {
-            metrics_auth: Some("onx".into()),
-            ..Overrides::default()
-        };
-        assert!(matches!(
-            merge(
-                crate::directories::Directories {
-                    config: PathBuf::from("/tmp/data"),
-                    data: PathBuf::from("/tmp/data"),
-                    config_source: crate::config::ConfigSource::Default,
-                    data_source: crate::config::ConfigSource::Default,
-                },
-                &bad,
-                &Overrides::default(),
-                &FileConfig::default()
-            ),
-            Err(ConfigError::InvalidBool(_))
-        ));
-
-        // 未知字段拒绝（deny_unknown_fields）。
-        assert!(matches!(
-            parse_toml("[metrics]\nauth_off = true\n"),
-            Err(ConfigError::InvalidToml(_))
-        ));
-    }
-
     #[test]
     fn invalid_toml_and_unknown_field_are_rejected() {
+        assert!(parse_toml("[auth]\nregistration_enabled = true\n").is_err());
+        assert!(parse_toml("[metrics]\nauth = false\n").is_err());
         assert!(matches!(
             parse_toml("==== not toml"),
             Err(ConfigError::InvalidToml(_))

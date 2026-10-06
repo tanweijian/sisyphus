@@ -172,16 +172,16 @@ pub struct Server {
     /// [`crate::security::ensure_master_key`] 生成/读回后注入，机密写入路径
     /// 加密用。
     pub master_key: MasterKey,
-    /// 用户自注册开关（config `[auth] registration_enabled`，默认关；
+    /// 用户自注册开关（数据库启动快照，默认关；
     /// register 端点的门，票 B2b-T4）。
     pub registration_enabled: bool,
     /// poll 触发器轮询节奏默认分钟（config `[triggers] poll_interval_minutes`，
     /// 默认 5，ADR-0016）：新建 poll 触发器未显式给节奏时取此值，进触发器
     /// spec（票 B2c-T6）。
     pub poll_interval_minutes: i64,
-    /// `/metrics` 端点鉴权开关（config `[metrics] auth`，默认开，ADR-0019）：
+    /// `/metrics` 端点鉴权开关（数据库启动快照，默认开，ADR-0019）：
     /// true = 需认证（Bearer PAT 任意登录角色）；false = 公开（仅限可信
-    /// 内网，config 文档注明）。
+    /// 内网，管理页面说明）。
     pub metrics_auth: bool,
     /// 可选 S3 客户端（票 #122：未配置为 None，制品库入口不可用）。
     pub s3: Option<Arc<S3Client>>,
@@ -196,16 +196,16 @@ impl Server {
     }
 
     /// 从业务持久化与配置装配 SQLite 进程能力。
-    #[allow(clippy::too_many_arguments)]
     pub async fn from_persistence(
         persistence: SqliteStore,
         data_dir: PathBuf,
-        registration_enabled: bool,
         master_key: MasterKey,
         poll_interval_minutes: i64,
         retention_days: i64,
-        metrics_auth: bool,
     ) -> Result<Self, sisyphus_store::database::StoreError> {
+        let effective_settings = persistence.instance_settings().get().await?;
+        let registration_enabled = effective_settings.registration_enabled;
+        let metrics_auth = effective_settings.metrics_auth;
         let bus = EventBus::new();
         let users = persistence.users();
         let setup = Arc::new(users.clone());
@@ -262,7 +262,7 @@ impl Server {
             identity_app: IdentityApplication::sqlite(
                 persistence.clone(),
                 master_key,
-                registration_enabled,
+                effective_settings,
                 None,
             ),
             management_app: ManagementApplication::sqlite(persistence.clone(), master_key),
@@ -349,11 +349,9 @@ impl Server {
         Ok(Self::from_persistence(
             persistence,
             config.data_dir.clone(),
-            config.registration_enabled,
             master_key,
             config.poll_interval_minutes,
             config.retention_days,
-            config.metrics_auth,
         )
         .await?
         .with_artifact_transfer_limits(config.artifact_transfer_limits)

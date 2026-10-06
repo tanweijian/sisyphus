@@ -426,6 +426,7 @@
     "artifacts": "Artifacts"
   },
   "routes": {
+    "adminSettings": "Instance settings",
     "overview": "Dashboard",
     "projects": "Projects",
     "projectDetail": "Project detail",
@@ -623,6 +624,7 @@
     "next": "Next"
   },
   "auditEvent": {
+    "instance_settings_changed": "Instance settings changed",
     "log_archive_lost": "Log archive marked permanently lost",
     "login_success": "Login success",
     "login_failure": "Login failure",
@@ -1006,5 +1008,28 @@
     "deletionRetryQueued": "Deletion job requeued.",
     "deletionScope": { "set": "Artifact set", "build": "Build artifact space", "project": "Project" },
     "deletionState": { "queued": "Queued", "running": "Deleting", "failed": "Failed", "completed": "Completed" }
+  },
+  "instanceSettings": {
+    "title": "Instance settings",
+    "description": "Saved values are stored in the database. Restart Server to apply changes.",
+    "adminOnly": "Only global administrators can manage instance settings.",
+    "retry": "Retry",
+    "restartRequired": "Saved settings differ from the running values. Restart Server to apply them.",
+    "inSync": "All saved settings are active.",
+    "saved": "Settings saved.",
+    "setting": "Setting",
+    "effective": "Currently active",
+    "savedValue": "Saved (editable)",
+    "status": "Status",
+    "registration_enabled": "User self-registration",
+    "registration_enabledHelp": "Allow users to create regular accounts. Otherwise administrators create accounts.",
+    "metrics_auth": "Metrics authentication",
+    "metrics_authHelp": "Require user authentication to scrape /metrics. Disable only on a trusted network.",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "pending": "Pending restart",
+    "applied": "Active",
+    "save": "Save settings",
+    "refresh": "Refresh"
   }
 }

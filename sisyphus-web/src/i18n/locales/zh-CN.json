@@ -426,6 +426,7 @@
     "artifacts": "制品库"
   },
   "routes": {
+    "adminSettings": "实例设置",
     "overview": "工作台",
     "projects": "项目库",
     "projectDetail": "项目详情",
@@ -623,6 +624,7 @@
     "next": "下一页"
   },
   "auditEvent": {
+    "instance_settings_changed": "实例设置变更",
     "log_archive_lost": "日志归档标记永久丢失",
     "login_success": "登录成功",
     "login_failure": "登录失败",
@@ -1006,5 +1008,28 @@
     "deletionRetryQueued": "删除任务已重新排队。",
     "deletionScope": { "set": "产物集", "build": "构建产物空间", "project": "项目" },
     "deletionState": { "queued": "排队中", "running": "删除中", "failed": "失败", "completed": "已完成" }
+  },
+  "instanceSettings": {
+    "title": "实例设置",
+    "description": "保存值来自数据库；修改后重启 Server 生效。",
+    "adminOnly": "仅全局管理员可管理实例设置。",
+    "retry": "重试",
+    "restartRequired": "已保存设置与当前生效值不同，需要重启 Server。",
+    "inSync": "已保存设置全部生效。",
+    "saved": "设置已保存。",
+    "setting": "设置",
+    "effective": "当前生效",
+    "savedValue": "已保存（可修改）",
+    "status": "生效状态",
+    "registration_enabled": "用户自注册",
+    "registration_enabledHelp": "允许用户自行创建普通账号。关闭时由管理员建立账号。",
+    "metrics_auth": "Metrics 鉴权",
+    "metrics_authHelp": "开启时抓取 /metrics 需要用户认证；仅在可信内网关闭。",
+    "enabled": "开启",
+    "disabled": "关闭",
+    "pending": "待重启",
+    "applied": "已生效",
+    "save": "保存设置",
+    "refresh": "刷新"
   }
 }

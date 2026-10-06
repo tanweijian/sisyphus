@@ -137,11 +137,9 @@ async fn cli_and_environment_backend_settings_are_read_only_and_never_persisted_
             sisyphus_storage::database::SqliteDatabase::from_pool(pool),
         ),
         dir.path().to_path_buf(),
-        false,
         key,
         config.poll_interval_minutes,
         config.retention_days,
-        config.metrics_auth,
     )
     .await
     .unwrap()
@@ -333,11 +331,9 @@ async fn partial_environment_override_is_redacted_and_read_only() {
             sisyphus_storage::database::SqliteDatabase::from_pool(pool),
         ),
         dir.path().to_path_buf(),
-        false,
         key,
         config.poll_interval_minutes,
         config.retention_days,
-        config.metrics_auth,
     )
     .await
     .unwrap()

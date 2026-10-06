@@ -47,6 +47,8 @@ Server 自动分别定位配置目录与数据目录，默认位置不依赖工�
 
 系统服务应显式覆盖两个目录，并预先为普通服务账号授予读写权限，见 [systemd 模板](examples/sisyphus-server.service) 与 [Windows 目录和权限示例](docs/operations/service-windows.md)。
 
+用户自注册（默认关闭）与 `/metrics` 鉴权（默认开启）由全局管理员在用户菜单的「实例设置」中管理，保存到当前数据库。页面同时显示已保存值、当前进程生效值及待重启差异；保存后重启 Server 才改变实际行为。升级前请从 `config.toml` 移除 `[auth] registration_enabled` 和 `[metrics]` 段；这两项旧 CLI 参数已移除，旧环境变量不再读取。
+
 ### 接入一台构建机（Agent）
 
 在 Web UI「构建机」页建条目并签发一次性注册码，在构建机上运行：

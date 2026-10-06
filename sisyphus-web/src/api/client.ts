@@ -6,6 +6,8 @@ import { http } from './http-singleton'
 import type { CredentialsRequest, MeResponse } from './http'
 import type {
   AgentResponse,
+  InstanceSettings,
+  InstanceSettingsResponse,
   AuditEntryResponse,
   AuditQuery,
   BuildAcceptedResponse,
@@ -58,6 +60,12 @@ import type {
   S3ConfigState,
   S3TestReportDto,
 } from './types'
+
+/** 全局管理员的实例设置读写；保存后重启生效。 */
+export const instanceSettingsApi = {
+  get: () => http.get<InstanceSettingsResponse>('config/instance'),
+  put: (settings: InstanceSettings) => http.put<InstanceSettingsResponse>('config/instance', { json: settings }),
+}
 
 /** 认证端点（后端 `api/auth.rs`，ADR-0014）。 */
 export const authApi = {

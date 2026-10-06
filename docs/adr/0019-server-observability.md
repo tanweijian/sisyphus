@@ -20,7 +20,7 @@ Server 单二进制零依赖（ADR-0004/0005）、调度状态在 SQLite（ADR-0
 ### 指标：facade 双消费
 
 - **`metrics` crate facade 埋点，同一份计数喂两路**：内部快照（REST 出给 UI 概览页）+ `/metrics` Prometheus 文本端点。不绑死 exporter 实现，不预设时序存储。
-- **`/metrics` 同端口 8080，默认鉴权**（`Authorization: Bearer sis_…` PAT，任意登录角色；运维可为 Prometheus 专建 viewer 用户），config `[metrics] auth = false` 可关（文档注明仅限可信内网）。不单开端口。
+- **`/metrics` 同端口 8080，默认鉴权**（`Authorization: Bearer sis_…` PAT，任意登录角色；运维可为 Prometheus 专建 viewer 用户），管理员可在实例设置中关闭，仅限可信内网；保存后重启生效（#210、ADR-0036）。不单开端口。
 - **首批七项指标**：调度队列深度（含「无匹配 Agent/缺标签」原因分类）、Agent 在线/总数、槽位占用/总量、构建终态计数（成功/失败/取消/超时）、构建时长直方图、产物+日志磁盘占用、gRPC 流断连计数。日志入库延迟与 engine 内部更细指标不埋，等真实需求。
 - **UI 只展示当前值**（stat 卡，普通轮询）+ **事实型警示态**：「存在无匹配 Agent 的任务」「有 Agent 离线」「存在排空/不兼容 Agent」--事实判断、零阈值配置；不做内存时序与历史曲线（趋势走 `/metrics` + Grafana 正路）。页面布局归 #15。
 

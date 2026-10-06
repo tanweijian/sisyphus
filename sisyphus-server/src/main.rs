@@ -65,10 +65,6 @@ struct Args {
     /// 日志格式 json/pretty（CLI 覆盖层，默认 json）
     #[arg(long)]
     log_format: Option<String>,
-    /// 用户自注册开关（CLI 覆盖层，默认 false：register 403，账号由全局
-    /// 管理员建立）
-    #[arg(long)]
-    registration_enabled: Option<bool>,
     /// 主密钥文件路径（CLI 覆盖层，默认 <data-dir>/master.key：首启自动生成，
     /// 可改到独立卷；相对路径按相对数据目录解析）
     #[arg(long)]
@@ -80,10 +76,6 @@ struct Args {
     /// 独立日志归档保留期（天，默认 30）
     #[arg(long)]
     log_retention_days: Option<i64>,
-    /// /metrics 端点鉴权开关（CLI 覆盖层，默认开，ADR-0019：Prometheus
-    /// 抓取可关，仅限可信内网）
-    #[arg(long)]
-    metrics_auth: Option<bool>,
     /// 构建产物与终态日志归档共同使用的后端 local/s3。
     #[arg(long)]
     build_data_backend: Option<String>,
@@ -109,11 +101,9 @@ impl From<&Args> for Overrides {
             grpc_addr: args.grpc_addr.clone(),
             log_level: args.log_level.clone(),
             log_format: args.log_format.clone(),
-            registration_enabled: args.registration_enabled.map(|b| b.to_string()),
             master_key_path: args.master_key_path.clone(),
             retention_days: args.retention_days.map(|n| n.to_string()),
             log_retention_days: args.log_retention_days.map(|n| n.to_string()),
-            metrics_auth: args.metrics_auth.map(|b| b.to_string()),
             s3_endpoint: None,
             s3_region: None,
             s3_bucket: None,

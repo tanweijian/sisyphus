@@ -283,6 +283,12 @@ function mockApi(authed, setupNeeded = !authed) {
       if (p === '/api/v1/users') return json(200, [])
       if (p === '/api/v1/users/directory') return json(200, [])
       if (p === '/api/v1/auth/tokens') return json(200, [])
+      if (p === '/api/v1/config/instance') return json(200, {
+        saved: { registration_enabled: false, metrics_auth: true },
+        effective: { registration_enabled: false, metrics_auth: true },
+        restart_required: false,
+        pending_restart: [],
+      })
       // 兜底：未知 GET 回空数组（页面以空态渲染，不崩）。
       return json(200, [])
     }
@@ -396,6 +402,8 @@ async function runAuthed(browser) {
   await visit(page, '/admin/audit', '审计日志', 'admin-audit')
   await visit(page, '/admin/upgrade', '构建机升级', 'admin-upgrade')
   await visit(page, '/admin/users', '用户', 'admin-users')
+  await visit(page, '/admin/settings', '实例设置', 'admin-settings')
+  ok('instance settings controls render', await page.locator('input[name="registration_enabled"]').count() === 1 && await page.locator('input[name="metrics_auth"]').count() === 1)
 
   // 404 认证面（票 #112 / #113）：已登录直访未知路径 → 壳内就地 NResult
   // （catch-all 路由 meta.public，守卫放行；showShell=true → 顶栏 + app-main 内

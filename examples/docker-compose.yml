@@ -30,7 +30,7 @@ services:
       SISYPHUS_LOG_LEVEL: "info"
       SISYPHUS_LOG_FORMAT: "json"
       # /metrics 端点鉴权（默认开；仅可信内网可关，ADR-0019）：
-      # SISYPHUS_METRICS_AUTH: "false"
+      # 注册开关与 metrics 鉴权在 Web「实例设置」中保存，重启生效。
     volumes:
       # 命名卷首次挂载保留镜像内服务账号的目录所有权。
       # 使用宿主机 bind mount 时，预先为镜像服务账号授予两个目录的读写权限。

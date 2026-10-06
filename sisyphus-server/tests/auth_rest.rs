@@ -162,11 +162,9 @@ async fn setup_describes_effective_environment_paths_without_persisting_them() {
             sisyphus_storage::database::SqliteDatabase::from_pool(original.pool.clone()),
         ),
         data_dir.clone(),
-        config.registration_enabled,
         master_key,
         config.poll_interval_minutes,
         config.retention_days,
-        config.metrics_auth,
     )
     .await
     .expect("state")

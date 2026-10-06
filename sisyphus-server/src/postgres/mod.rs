@@ -51,6 +51,7 @@ struct Runtime {
     database_lock: Arc<tokio::sync::Mutex<Option<InstanceLock>>>,
     setup_app: SetupApplication,
     identity_app: IdentityApplication,
+    effective_settings: sisyphus_store::instance_settings::InstanceSettings,
     management_app: ManagementApplication,
     agent_app: AgentApplication,
     sessions: grpc::PgSessions,
@@ -92,7 +93,7 @@ impl Runtime {
                     management: self.management_app.clone(),
                 },
             ),
-            metrics_auth: self.config.metrics_auth,
+            metrics_auth: self.effective_settings.metrics_auth,
         }
     }
 
@@ -144,6 +145,14 @@ impl Runtime {
                 .map_err(PgError::Io)?;
         }
         let postgres = persistence.clone();
+        let effective_settings = match &persistence {
+            Some(store) => store
+                .instance_settings()
+                .get()
+                .await
+                .map_err(|e| PgError::Query(e.to_string()))?,
+            None => sisyphus_store::instance_settings::InstanceSettings::default(),
+        };
         let s3 = if let (Some(store), Some(configured)) = (&postgres, &config.s3) {
             let client = S3Client::new(configured).map_err(|e| PgError::Query(e.to_string()))?;
             client
@@ -175,7 +184,7 @@ impl Runtime {
         let identity_app = IdentityApplication::postgres(
             persistence.clone(),
             config.master_key_path.clone(),
-            config.registration_enabled,
+            effective_settings,
             s3.clone(),
         );
         let management_app =
@@ -192,6 +201,7 @@ impl Runtime {
             database_lock,
             setup_app,
             identity_app,
+            effective_settings,
             management_app,
             agent_app,
             sessions,

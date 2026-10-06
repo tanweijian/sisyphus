@@ -6,6 +6,7 @@
 use std::{path::PathBuf, sync::Arc, sync::OnceLock};
 
 use sisyphus_storage::object_store::s3::S3Client;
+use sisyphus_store::instance_settings::{InstanceSettings, InstanceSettingsRepo};
 use sisyphus_store::{
     PostgresStore, SqliteStore,
     database::StoreError,
@@ -15,6 +16,13 @@ use sisyphus_store::{
     },
     smtp_config::{SmtpConfigRow, SmtpTls},
 };
+
+/// Saved settings compared with the immutable snapshot used by this process.
+pub(crate) struct InstanceSettingsView {
+    pub saved: InstanceSettings,
+    pub effective: InstanceSettings,
+    pub pending_restart: Vec<&'static str>,
+}
 
 use crate::{
     auth::{
@@ -184,7 +192,7 @@ enum MasterKeySource {
 pub(crate) struct Application {
     backend: Backend,
     master_key: MasterKeySource,
-    registration_enabled: bool,
+    effective_settings: InstanceSettings,
     login_limiter: LoginRateLimiter,
     s3: Option<Arc<S3Client>>,
 }
@@ -199,7 +207,7 @@ impl std::fmt::Debug for Application {
                     Backend::Postgres(_) => "postgresql",
                 },
             )
-            .field("registration_enabled", &self.registration_enabled)
+            .field("effective_settings", &self.effective_settings)
             .field("s3_configured", &self.s3.is_some())
             .finish_non_exhaustive()
     }
@@ -209,13 +217,13 @@ impl Application {
     pub(crate) fn sqlite(
         persistence: SqliteStore,
         master_key: MasterKey,
-        registration_enabled: bool,
+        effective_settings: InstanceSettings,
         s3: Option<Arc<S3Client>>,
     ) -> Self {
         Self {
             backend: Backend::Sqlite(persistence),
             master_key: MasterKeySource::Ready(master_key),
-            registration_enabled,
+            effective_settings,
             login_limiter: LoginRateLimiter::new(),
             s3,
         }
@@ -224,13 +232,13 @@ impl Application {
     pub(crate) fn postgres(
         persistence: Arc<tokio::sync::RwLock<Option<PostgresStore>>>,
         master_key_path: PathBuf,
-        registration_enabled: bool,
+        effective_settings: InstanceSettings,
         s3: Option<Arc<S3Client>>,
     ) -> Self {
         Self {
             backend: Backend::Postgres(persistence),
             master_key: MasterKeySource::Path(master_key_path),
-            registration_enabled,
+            effective_settings,
             login_limiter: LoginRateLimiter::new(),
             s3,
         }
@@ -239,6 +247,59 @@ impl Application {
     pub(crate) fn with_s3(mut self, s3: Option<Arc<S3Client>>) -> Self {
         self.s3 = s3;
         self
+    }
+
+    async fn settings_repo(&self) -> Result<InstanceSettingsRepo, Error> {
+        match &self.backend {
+            Backend::Sqlite(store) => Ok(store.instance_settings()),
+            Backend::Postgres(ready) => ready
+                .read()
+                .await
+                .as_ref()
+                .map(PostgresStore::instance_settings)
+                .ok_or_else(|| Error::Forbidden("实例尚未初始化".into())),
+        }
+    }
+
+    fn settings_view(&self, saved: InstanceSettings) -> InstanceSettingsView {
+        let mut pending_restart = Vec::new();
+        if saved.registration_enabled != self.effective_settings.registration_enabled {
+            pending_restart.push("registration_enabled");
+        }
+        if saved.metrics_auth != self.effective_settings.metrics_auth {
+            pending_restart.push("metrics_auth");
+        }
+        InstanceSettingsView {
+            saved,
+            effective: self.effective_settings,
+            pending_restart,
+        }
+    }
+
+    pub(crate) async fn instance_settings(&self) -> Result<InstanceSettingsView, Error> {
+        let saved = self
+            .settings_repo()
+            .await?
+            .get()
+            .await
+            .map_err(store_error)?;
+        Ok(self.settings_view(saved))
+    }
+
+    pub(crate) async fn put_instance_settings(
+        &self,
+        actor: &str,
+        settings: InstanceSettings,
+        now: i64,
+    ) -> Result<InstanceSettingsView, Error> {
+        // Both switches are independent booleans, so all four combinations are
+        // valid. Typed input requires both fields and excludes arbitrary keys.
+        self.settings_repo()
+            .await?
+            .set(settings, actor, now)
+            .await
+            .map_err(store_error)?;
+        Ok(self.settings_view(settings))
     }
 
     async fn postgres_store(&self) -> Result<PostgresStore, Error> {
@@ -278,7 +339,7 @@ impl Application {
         password: String,
         now: i64,
     ) -> Result<User, Error> {
-        if !self.registration_enabled {
+        if !self.effective_settings.registration_enabled {
             return Err(Error::Forbidden(
                 "注册开关未开启：账号由全局管理员创建".into(),
             ));
@@ -1010,7 +1071,12 @@ mod tests {
             .await
             .expect("setup admin")
             .expect("setup available");
-        let app = Application::sqlite(persistence, MasterKey::generate(), false, None);
+        let app = Application::sqlite(
+            persistence,
+            MasterKey::generate(),
+            InstanceSettings::default(),
+            None,
+        );
 
         let created = app
             .create_user(

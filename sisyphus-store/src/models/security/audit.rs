@@ -3,6 +3,8 @@
 /// 审计事件类型（ADR-0015 清单 ∩ B2b 面；落库文本 `as_str()` 为契约值）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuditEvent {
+    /// Non-secret instance settings changed; before/after values are recorded.
+    InstanceSettingsChanged,
     /// 登录成功。
     LoginSuccess,
     /// 登录失败（用户不存在与密码错误同记——不区分，与 401 响应形态一致）。
@@ -66,7 +68,8 @@ pub enum AuditEvent {
 impl AuditEvent {
     /// 全部事件类型（契约单点：`as_str` 映射 + [`Self::parse`] 识别 +
     /// OpenAPI enum 生成的共同来源——新增事件类型只改这里与 [`Self::as_str`]）。
-    pub const ALL: [AuditEvent; 25] = [
+    pub const ALL: [AuditEvent; 26] = [
+        Self::InstanceSettingsChanged,
         Self::LogArchiveLost,
         Self::LoginSuccess,
         Self::LoginFailure,
@@ -97,6 +100,7 @@ impl AuditEvent {
     /// 落库 / 查询过滤文本（契约值；filter 参数按此匹配）。
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::InstanceSettingsChanged => "instance_settings_changed",
             Self::LogArchiveLost => "log_archive_lost",
             Self::LoginSuccess => "login_success",
             Self::LoginFailure => "login_failure",

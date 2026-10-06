@@ -522,43 +522,28 @@ async fn register_gated_by_config_switch() {
     assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
 
-/// 票 B2b-T4 AC4 的字面贯通：经 **config.toml 文件层**打开开关（生产装配
-/// 同一序列：toml → Config::load 合并 → Server），register 即 201。
+/// #210: obsolete startup fields cannot override database-owned settings.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn register_enabled_via_toml_file_reaches_router() {
-    let dir = common::test_tempdir::tempdir().expect("临时数据目录");
+async fn registration_file_override_is_rejected() {
+    let dir = common::test_tempdir::tempdir().unwrap();
     std::fs::write(
         dir.path().join("config.toml"),
         "[auth]\nregistration_enabled = true\n",
     )
-    .expect("写 config.toml");
-    let cfg = sisyphus_server::config::Config::load(
-        sisyphus_server::directories::Directories {
-            config: dir.path().to_path_buf(),
-            data: dir.path().to_path_buf(),
-            config_source: sisyphus_server::config::ConfigSource::Default,
-            data_source: sisyphus_server::config::ConfigSource::Default,
-        },
-        sisyphus_server::config::Overrides::default(),
-        sisyphus_server::config::Overrides::default(),
-    )
-    .expect("加载配置");
-    assert!(cfg.registration_enabled, "toml 层应打开开关");
-
-    let app = common::test_app_at_with(dir.path(), cfg.registration_enabled).await;
-    common::setup_and_login(&app).await;
-    let resp = common::post(
-        &app,
-        "/api/v1/auth/register",
-        r#"{ "username": "toml-user", "password": "toml-user-pass-1" }"#,
-    )
-    .await;
-    assert_eq!(
-        resp.status(),
-        StatusCode::CREATED,
-        "toml 打开后自注册应 201"
+    .unwrap();
+    assert!(
+        sisyphus_server::config::Config::load(
+            sisyphus_server::directories::Directories {
+                config: dir.path().to_path_buf(),
+                data: dir.path().to_path_buf(),
+                config_source: sisyphus_server::config::ConfigSource::Default,
+                data_source: sisyphus_server::config::ConfigSource::Default,
+            },
+            sisyphus_server::config::Overrides::default(),
+            sisyphus_server::config::Overrides::default(),
+        )
+        .is_err()
     );
-    assert_eq!(body_json(resp).await["is_admin"], false);
 }
 
 /// 建号/禁用端点的校验与错误形态：用户名字符集 422、缺 disabled 字段

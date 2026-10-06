@@ -56,11 +56,9 @@ async fn harness() -> Harness {
             sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
         ),
         dir.path().to_path_buf(),
-        false,
         master_key,
         sisyphus_server::config::DEFAULT_POLL_INTERVAL_MINUTES,
         sisyphus_server::config::DEFAULT_RETENTION_DAYS,
-        sisyphus_server::config::DEFAULT_METRICS_AUTH,
     )
     .await
     .expect("装配 Server");

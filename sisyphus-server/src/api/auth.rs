@@ -655,8 +655,8 @@ pub struct SetupCompleteResponse {
     pub restart_required: bool,
 }
 
-/// 自注册（票 B2b-T4，ADR-0014）：注册开关（config `[auth]
-/// registration_enabled`，默认关）打开时自建**非管理员**账号；关闭时一律
+/// 自注册（ADR-0014）：数据库实例设置的注册开关（默认关）在当前启动快照
+/// 中打开时自建**非管理员**账号；管理页面保存后须重启生效。关闭时一律
 /// 403（内网由全局 admin 建号）。空库时同样 403——首个账号必须经 Token 验证
 /// 后的 Setup 完成操作成为全局 admin，否则自注册出普通用户后 Setup 永久关闭、实例
 /// 再无管理员入口。成功响应不带会话（与 setup 同形：登录是独立一步）。

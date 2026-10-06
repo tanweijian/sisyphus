@@ -11,6 +11,8 @@
 
 import type {
   AgentResponse,
+  InstanceSettings,
+  InstanceSettingsResponse,
   ArchiveStatus,
   ArtifactResponse,
   ArtifactSetsResponse,
@@ -2021,4 +2023,22 @@ export function queryAudit(filter: {
       (filter.event == null || e.event === filter.event),
   )
   return matched.slice(filter.offset, filter.offset + limit)
+}
+
+const effectiveInstanceSettings: InstanceSettings = { registration_enabled: false, metrics_auth: true }
+let savedInstanceSettings: InstanceSettings = { ...effectiveInstanceSettings }
+
+/** The demo keeps saved values while its process snapshot stays unchanged. */
+export function getInstanceSettings(): InstanceSettingsResponse {
+  const pending_restart = (['registration_enabled', 'metrics_auth'] as const)
+    .filter(field => savedInstanceSettings[field] !== effectiveInstanceSettings[field])
+  return { saved: { ...savedInstanceSettings }, effective: { ...effectiveInstanceSettings }, pending_restart, restart_required: pending_restart.length > 0 }
+}
+
+export function saveInstanceSettings(settings: InstanceSettings, actor: string): InstanceSettingsResponse {
+  if (settings.registration_enabled !== savedInstanceSettings.registration_enabled || settings.metrics_auth !== savedInstanceSettings.metrics_auth) {
+    insertAudit(actor, 'instance_settings_changed', null, { before: { ...savedInstanceSettings }, after: { ...settings } })
+    savedInstanceSettings = { ...settings }
+  }
+  return getInstanceSettings()
 }

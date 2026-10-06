@@ -12,9 +12,8 @@
 //!   下，天然不拦）。未匹配路由不走中间件，维持 JSON 404 兜底。
 //! - handler 依赖经 [`AppState`] 注入；进程级能力由 [`crate::Server`] 组合根
 //!   装配，测试与二进制共用同一装配；登录限流器为进程内状态，随 [`AppState`]
-//!   存活（重启即清，票 B2b-T2）；注册开关（config `[auth]
-//!   registration_enabled`，默认关）随 [`AppState`] 注入 register 端点
-//!   （票 B2b-T4）。
+//!   存活（重启即清，票 B2b-T2）；注册开关从数据库加载启动快照并注入身份
+//!   应用能力。管理页面保存后重启生效（#210）。
 //! - `GET /healthz` 不鉴权、不查库，仅表进程存活（Docker HEALTHCHECK 探活，
 //!   ADR-0010/0019）。
 //! - Swagger UI 与 OpenAPI JSON 仅启用 dev-docs 的 debug 构建挂载。
@@ -34,6 +33,7 @@ pub mod docs;
 pub mod error;
 pub mod favorites;
 pub mod health;
+pub mod instance_settings;
 pub mod log_archives;
 pub mod logs;
 pub mod members;
@@ -175,6 +175,10 @@ where
         .route("/users/{name}", patch(users::patch))
         .route("/users/{name}/password", put(users::reset_password))
         .route("/audit", get(audit::list))
+        .route(
+            "/config/instance",
+            get(instance_settings::get).put(instance_settings::put),
+        )
         .route("/config/smtp", get(smtp_config::get).put(smtp_config::put))
         .route("/config/s3", get(s3_config::get))
         .route(
@@ -446,9 +450,9 @@ pub fn router(state: AppState, web_override_dir: PathBuf) -> Router {
         .fallback(api_not_found);
 
     // /metrics（票 B5-T7，ADR-0019）：Prometheus 文本端点，挂根路由（非
-    // /api/v1 下——Prometheus 抓取惯例路径）。鉴权按 config `[metrics]
-    // auth`：默认开（Bearer PAT 任意登录角色，复用业务认证中间件）；关闭
-    // 则公开（仅限可信内网，config 文档注明）。不单开端口——与业务同端口
+    // /api/v1 下——Prometheus 抓取惯例路径）。鉴权按数据库启动快照：默认开
+    // （Bearer PAT 任意登录角色，复用业务认证中间件）；关闭则公开，仅限
+    // 可信内网。管理员保存后重启生效。不单开端口——与业务同端口
     // 8080，路由层合并进同一 app。
     let metrics_router = if metrics_auth {
         Router::new()

@@ -5,6 +5,7 @@ pub mod artifacts;
 mod sqlite_store;
 pub use sqlite_store::SqliteStore;
 pub mod database;
+pub mod instance_settings;
 /// Log event format, chunk repositories and archive state.
 pub mod logs;
 /// Business retention and consistency operations.
@@ -74,6 +75,10 @@ pub struct PostgresStore {
 }
 
 impl PostgresStore {
+    /// Typed instance settings for this database.
+    pub fn instance_settings(&self) -> instance_settings::InstanceSettingsRepo {
+        instance_settings::InstanceSettingsRepo::postgres(self.database.pool().clone())
+    }
     /// Confirm an archive loss and write its audit event atomically.
     pub async fn mark_log_archive_lost(
         &self,

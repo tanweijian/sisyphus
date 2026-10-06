@@ -80,11 +80,9 @@ async fn harness() -> Harness {
             sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
         ),
         dir.path().to_path_buf(),
-        false,
         master_key,
         sisyphus_server::config::DEFAULT_POLL_INTERVAL_MINUTES,
         sisyphus_server::config::DEFAULT_RETENTION_DAYS,
-        sisyphus_server::config::DEFAULT_METRICS_AUTH,
     )
     .await
     .expect("装配 Server");
@@ -527,7 +525,7 @@ async fn overview_and_metrics_report_true_state() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn metrics_public_when_auth_disabled() {
-    // `[metrics] auth = false`：/metrics 公开（无凭证 200）。
+    // 数据库保存 metrics_auth=false：新启动的 /metrics 公开。
     let dir = common::test_tempdir::tempdir().expect("临时数据目录");
     let pool = common::sqlite::migrated_pool(dir.path())
         .await
@@ -537,16 +535,29 @@ async fn metrics_public_when_auth_disabled() {
             .join(sisyphus_server::config::MASTER_KEY_FILE_NAME),
     )
     .expect("测试主密钥");
+    let store = sisyphus_store::SqliteStore::from_database(
+        sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
+    );
+    store
+        .instance_settings()
+        .set(
+            sisyphus_store::instance_settings::InstanceSettings {
+                registration_enabled: false,
+                metrics_auth: false,
+            },
+            "fixture",
+            0,
+        )
+        .await
+        .unwrap();
     let state = sisyphus_server::Server::from_persistence(
         sisyphus_store::SqliteStore::from_database(
             sisyphus_storage::database::SqliteDatabase::from_pool(pool.clone()),
         ),
         dir.path().to_path_buf(),
-        false,
         master_key,
         sisyphus_server::config::DEFAULT_POLL_INTERVAL_MINUTES,
         sisyphus_server::config::DEFAULT_RETENTION_DAYS,
-        false,
     )
     .await
     .expect("装配 Server");

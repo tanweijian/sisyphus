@@ -928,6 +928,7 @@ export interface PutSecretRequest {
  *  同序）。`AuditEventDto` 由本数组派生（`as const` + `typeof`），新增事件
  *  只改这一处——避免「union 与数组并列、改一处漏另一处」的 Shotgun Surgery。 */
 export const AUDIT_EVENTS = [
+  'instance_settings_changed',
   'log_archive_lost',
   'login_success',
   'login_failure',
@@ -953,6 +954,20 @@ export const AUDIT_EVENTS = [
   'upgrade_package_deleted',
   'upgrade_command_issued',
 ] as const
+
+/** Saved product settings; both boolean combinations are independent. */
+export interface InstanceSettings {
+  registration_enabled: boolean
+  metrics_auth: boolean
+}
+
+/** Saved settings compared with the process's effective startup snapshot. */
+export interface InstanceSettingsResponse {
+  saved: InstanceSettings
+  effective: InstanceSettings
+  restart_required: boolean
+  pending_restart: (keyof InstanceSettings)[]
+}
 
 /** 审计事件类型（由 `AUDIT_EVENTS` 派生；后端 `AuditEvent::as_str()` 契约值，
  *  与 store 层同源）。 */

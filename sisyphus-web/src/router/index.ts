@@ -144,6 +144,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: 'routes.adminUsers', admin: true },
   },
   {
+    path: '/admin/settings',
+    name: 'admin-settings',
+    component: () => import('@/views/InstanceSettingsView.vue'),
+    meta: { title: 'routes.adminSettings', admin: true },
+  },
+  {
     path: '/:pathMatch(.*)*',
     name: 'not-found',
     component: () => import('@/views/NotFoundView.vue'),

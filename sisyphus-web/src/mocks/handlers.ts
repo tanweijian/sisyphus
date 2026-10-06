@@ -203,6 +203,20 @@ function mergedProjectSummaries(project: string): BuildSummaryResponse[] {
 
 export function createHandlers(options: MockHandlerOptions) {
   const h = {
+    instanceSettingsGet: http.get('/api/v1/config/instance', ({ request }) => {
+      const denied = guard(options, request) ?? globalAdminGuard(request)
+      return denied ?? HttpResponse.json(db.getInstanceSettings())
+    }),
+    instanceSettingsPut: http.put('/api/v1/config/instance', async ({ request }) => {
+      const denied = guard(options, request) ?? globalAdminGuard(request)
+      if (denied) return denied
+      let body: unknown
+      try { body = await request.json() } catch { return jsonError(422, 'VALIDATION_FAILED', '设置必须是 JSON 对象') }
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) return jsonError(422, 'VALIDATION_FAILED', '设置必须是 JSON 对象')
+      const values = body as Record<string, unknown>
+      if (Object.keys(values).length !== 2 || typeof values.registration_enabled !== 'boolean' || typeof values.metrics_auth !== 'boolean') return jsonError(422, 'VALIDATION_FAILED', '必须提供两个布尔字段，禁止未知字段')
+      return HttpResponse.json(db.saveInstanceSettings({ registration_enabled: values.registration_enabled, metrics_auth: values.metrics_auth }, sessionUser(request) ?? 'admin'))
+    }),
     // ----- 认证（后端 api/auth.rs，ADR-0014）-----
     login: http.post('/api/v1/auth/login', async ({ request }) => {
       await delay(300)

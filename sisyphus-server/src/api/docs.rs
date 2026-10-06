@@ -118,6 +118,8 @@ use super::users;
         users::reset_password,
         users::directory,
         audit::list,
+        super::instance_settings::get,
+        super::instance_settings::put,
         smtp_config::get,
         smtp_config::put,
         s3_config::get,
@@ -141,6 +143,8 @@ use super::users;
     components(schemas(
         health::Healthz,
         ErrorBody,
+        sisyphus_store::instance_settings::InstanceSettings,
+        super::instance_settings::InstanceSettingsResponse,
         ValidationIssue,
         overview::OverviewResponse,
         overview::QueueReason,

@@ -27,6 +27,8 @@ dependency boundaries.
 
 ## Running the suite
 
+实例设置切片（#210）由 `rest_contract/instance_settings.rs` 在两种后端执行同一契约：全局管理员读取和保存两个布尔开关、cookie CSRF/PAT/Setup/Agent token 隔离、非法更新不改变保存值与审计、刷新后的差异、重新装配后注册和 `/metrics` 的实际行为。`GET/PUT /api/v1/config/instance` 同时加入 OpenAPI 与 Web/MSW 共享清单；管理入口为 `/admin/settings`。
+
 The PostgreSQL case is ignored by default and requires a fresh disposable
 database owned by a non-superuser. Configure `SISYPHUS_TEST_POSTGRES_HOST`,
 `SISYPHUS_TEST_POSTGRES_PORT`, `SISYPHUS_TEST_POSTGRES_DATABASE`,

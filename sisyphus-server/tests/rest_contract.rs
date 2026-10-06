@@ -35,6 +35,8 @@ use tower::ServiceExt;
 mod common;
 #[path = "rest_contract/execution.rs"]
 mod execution;
+#[path = "rest_contract/instance_settings.rs"]
+mod instance_settings;
 #[path = "rest_contract/platform.rs"]
 mod platform;
 #[path = "rest_contract/transfer.rs"]
@@ -112,6 +114,54 @@ struct ContractApp {
 }
 
 impl ContractApp {
+    // Force a real persistence failure after the settings update, at the
+    // audit write. The observable contract must prove the update rolled back.
+    async fn reject_settings_audit(&self, reject: bool) {
+        match self.backend {
+            Backend::Sqlite => {
+                self.seed_execution_history(if reject {
+                    "CREATE TRIGGER reject_settings_audit BEFORE INSERT ON audit_log WHEN NEW.event_type = 'instance_settings_changed' BEGIN SELECT RAISE(ABORT, 'audit fixture failure'); END"
+                } else { "DROP TRIGGER reject_settings_audit" }).await;
+            }
+            Backend::Postgres => {
+                if reject {
+                    self.seed_execution_history("CREATE FUNCTION reject_settings_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event_type = 'instance_settings_changed' THEN RAISE EXCEPTION 'audit fixture failure'; END IF; RETURN NEW; END $$").await;
+                    self.seed_execution_history("CREATE TRIGGER reject_settings_audit BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION reject_settings_audit()").await;
+                } else {
+                    self.seed_execution_history("DROP TRIGGER reject_settings_audit ON audit_log")
+                        .await;
+                    self.seed_execution_history("DROP FUNCTION reject_settings_audit()")
+                        .await;
+                }
+            }
+        }
+    }
+    // Reassemble the production composition root over the same persisted data.
+    // Keep directory guards alive, but give the new Router a fresh snapshot.
+    async fn restarted_router(&self) -> Router {
+        match self.backend {
+            Backend::Sqlite => {
+                common::test_app_at(&self._sqlite.as_ref().unwrap().state.data_dir)
+                    .await
+                    .router
+            }
+            Backend::Postgres => {
+                let dir = self._postgres_dir.as_ref().unwrap().path();
+                let config = Config::load(
+                    sisyphus_server::directories::Directories {
+                        config: dir.to_path_buf(),
+                        data: dir.to_path_buf(),
+                        config_source: sisyphus_server::config::ConfigSource::Default,
+                        data_source: sisyphus_server::config::ConfigSource::Default,
+                    },
+                    Overrides::default(),
+                    Overrides::default(),
+                )
+                .unwrap();
+                postgres::test_router(config).await.unwrap().0
+            }
+        }
+    }
     /// Arrange historical scheduler data that has no HTTP write API. Assertions
     /// still observe only the composed Router, never private storage state.
     async fn seed_execution_history(&self, sql: &'static str) {
@@ -496,7 +546,23 @@ async fn setup_and_login(app: &ContractApp) -> (String, String) {
     .await;
     assert_eq!(verified.status(), StatusCode::NO_CONTENT);
     let setup_cookie = response_cookie(&verified);
-
+    for method in ["GET", "PUT"] {
+        let body =
+            (method == "PUT").then_some(r#"{"registration_enabled":true,"metrics_auth":false}"#);
+        assert_eq!(
+            request(
+                app,
+                method,
+                "/api/v1/config/instance",
+                body,
+                Some(&setup_cookie)
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED,
+            "Setup authorization cannot authenticate management routes"
+        );
+    }
     let config = request(
         app,
         "GET",
@@ -1269,6 +1335,7 @@ async fn run_contract_suite(app: ContractApp) {
     let agent_token = exchanged["token"].as_str().expect("Agent token");
     assert!(agent_token.starts_with("sisa_"));
     transfer::run(&app, &cookie, &viewer_cookie, agent_token).await;
+    instance_settings::run(&app, &cookie, &viewer_cookie, agent_token).await;
 
     let backup_admin = request(
         &app,

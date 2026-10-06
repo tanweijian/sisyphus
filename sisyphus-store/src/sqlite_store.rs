@@ -68,6 +68,10 @@ pub struct SqliteStore {
 }
 
 impl SqliteStore {
+    /// Typed instance settings for this database.
+    pub fn instance_settings(&self) -> crate::instance_settings::InstanceSettingsRepo {
+        crate::instance_settings::InstanceSettingsRepo::sqlite(self.pool().clone())
+    }
     /// 打开并迁移 SQLite，然后用同一连接池装配全部能力。
     pub async fn open(data_dir: &Path) -> Result<Self, StoreError> {
         Ok(Self::from_database(

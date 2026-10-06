@@ -14,6 +14,210 @@ use std::time::{Duration, Instant};
 
 const TOKEN_LINE: &str = "Sisyphus Setup Token (本次启动有效): ";
 
+struct RunningServer {
+    child: std::process::Child,
+    base: String,
+}
+
+impl Drop for RunningServer {
+    fn drop(&mut self) {
+        self.child.kill().ok();
+        self.child.wait().expect("reap server");
+    }
+}
+
+async fn start_runtime(
+    data_dir: &Path,
+    registration_env: &str,
+    metrics_env: &str,
+) -> RunningServer {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let log = data_dir.join("process-test.log");
+    let output = std::fs::File::create(&log).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_sisyphus-server"))
+        .args([
+            "--rest-addr",
+            &address.to_string(),
+            "--grpc-addr",
+            "127.0.0.1:0",
+            "--data-dir",
+        ])
+        .arg(data_dir)
+        .arg("--config-dir")
+        .arg(data_dir)
+        .env("SISYPHUS_REGISTRATION_ENABLED", registration_env)
+        .env("SISYPHUS_METRICS_AUTH", metrics_env)
+        .stdout(output.try_clone().unwrap())
+        .stderr(output)
+        .spawn()
+        .unwrap();
+    let server = RunningServer {
+        child,
+        base: format!("http://{address}"),
+    };
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_ok() {
+            return server;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!(
+        "Server did not start: {}",
+        std::fs::read_to_string(log).unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saved_settings_change_real_process_behavior_after_restart_and_ignore_old_env() {
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .ok();
+    let dir = test_tempdir::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[database]\nbackend = 'sqlite'\n",
+    )
+    .unwrap();
+    let store = sqlite_fixture::migrated_bundle(dir.path()).await.unwrap();
+    store
+        .users()
+        .create_first_admin(
+            "owner",
+            &sisyphus_server::auth::hash_password("owner-password").await,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    store.pool().close().await;
+    drop(store);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let server = start_runtime(dir.path(), "true", "false").await;
+    assert_eq!(
+        client
+            .get(format!("{}/metrics", server.base))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    let register = serde_json::json!({"username":"process-user","password":"process-password"});
+    assert_eq!(
+        client
+            .post(format!("{}/api/v1/auth/register", server.base))
+            .header("content-type", "application/json")
+            .body(register.to_string())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    let login = client
+        .post(format!("{}/api/v1/auth/login", server.base))
+        .header("content-type", "application/json")
+        .body(serde_json::json!({"username":"owner","password":"owner-password"}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login.status(), 200);
+    let cookie = login.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let update = client
+        .put(format!("{}/api/v1/config/instance", server.base))
+        .header("cookie", &cookie)
+        .header("sec-fetch-site", "same-origin")
+        .header("content-type", "application/json")
+        .body(serde_json::json!({"registration_enabled":true,"metrics_auth":false}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(update.status(), 200);
+    assert_eq!(
+        client
+            .get(format!("{}/metrics", server.base))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        client
+            .post(format!("{}/api/v1/auth/register", server.base))
+            .header("content-type", "application/json")
+            .body(register.to_string())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    drop(server);
+
+    let restarted = start_runtime(dir.path(), "false", "true").await;
+    assert_eq!(
+        client
+            .get(format!("{}/metrics", restarted.base))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        client
+            .post(format!("{}/api/v1/auth/register", restarted.base))
+            .header("content-type", "application/json")
+            .body(register.to_string())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        201
+    );
+    let settings = client
+        .get(format!("{}/api/v1/config/instance", restarted.base))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(settings.status(), 200);
+    let settings: serde_json::Value =
+        serde_json::from_str(&settings.text().await.unwrap()).unwrap();
+    assert_eq!(settings["saved"], settings["effective"]);
+    assert_eq!(
+        settings["effective"],
+        serde_json::json!({"registration_enabled":true,"metrics_auth":false})
+    );
+    assert_eq!(settings["restart_required"], false);
+    drop(restarted);
+
+    // The old flags are absent from the actual CLI, not merely ignored by a
+    // test-side configuration loader.
+    for flag in ["--registration-enabled", "--metrics-auth"] {
+        assert!(
+            !Command::new(env!("CARGO_BIN_EXE_sisyphus-server"))
+                .args([flag, "true"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+}
+
 fn launch_once(data_dir: &Path) -> (String, String) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("reserve REST port");
     let address = listener.local_addr().unwrap();
