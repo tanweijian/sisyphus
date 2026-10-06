@@ -1,6 +1,6 @@
 //! 真 lettre ring 后端的 implicit/STARTTLS 握手与生产发送器的拒绝路径。
 
-#[path = "../../tests/support/tls_material.rs"]
+#[path = "common/tls_material.rs"]
 mod tls;
 
 use std::time::Duration;

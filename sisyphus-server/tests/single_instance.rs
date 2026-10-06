@@ -1,6 +1,6 @@
 //! End-to-end single-instance tests using independent Server processes.
 
-#[path = "../../tests/support/tempdir.rs"]
+#[path = "common/tempdir.rs"]
 mod test_tempdir;
 
 use std::{

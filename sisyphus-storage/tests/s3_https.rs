@@ -1,9 +1,9 @@
 //! Storage 独立进程验证 S3 自定义 CA 与证书/主机名拒绝路径。
 
-#[path = "../../tests/support/tls.rs"]
+#[path = "common/tls.rs"]
 mod tls;
 
-#[path = "../../tests/support/tempdir.rs"]
+#[path = "common/tempdir.rs"]
 mod test_tempdir;
 
 use axum::Router;
@@ -36,7 +36,7 @@ async fn s3_https_preserves_custom_ca_and_rejects_untrusted_or_wrong_names() {
     assert!(S3Client::new(&cfg).unwrap().head_bucket().await.is_err());
     cfg.ca_path = Some(std::path::PathBuf::from(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../tests/fixtures/tls/wrong-ca.pem"
+        "/tests/fixtures/tls/wrong-ca.pem"
     )));
     assert!(S3Client::new(&cfg).unwrap().head_bucket().await.is_err());
     cfg.ca_path = Some(ca_path);

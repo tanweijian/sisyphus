@@ -45,5 +45,5 @@ pub mod trigger;
 pub use server::Server;
 
 #[cfg(test)]
-#[path = "../../tests/support/tempdir.rs"]
+#[path = "../tests/common/tempdir.rs"]
 pub(crate) mod test_tempdir;

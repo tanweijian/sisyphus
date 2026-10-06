@@ -1,6 +1,6 @@
 //! Historical identity rows remain readable and revocable after repository migration.
 
-#[path = "../../tests/support/tempdir.rs"]
+#[path = "common/tempdir.rs"]
 mod test_tempdir;
 
 use sisyphus_storage::postgres::Connection;

@@ -3,7 +3,7 @@
 //! Preserve project, pipeline and build contract coverage while their repositories
 //! move through the staged persistence migration.
 
-#[path = "../../tests/support/tempdir.rs"]
+#[path = "common/tempdir.rs"]
 mod test_tempdir;
 
 use std::{fmt::Debug, path::Path};

@@ -1,6 +1,6 @@
 //! Upgrade packages are observed through the persistence object workflow.
 
-#[path = "../../tests/support/tempdir.rs"]
+#[path = "common/tempdir.rs"]
 mod test_tempdir;
 
 use futures::{StreamExt, stream};

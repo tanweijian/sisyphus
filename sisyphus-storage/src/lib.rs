@@ -8,5 +8,5 @@ pub mod sqlite;
 pub use object_store::S3Config;
 
 #[cfg(test)]
-#[path = "../../tests/support/tempdir.rs"]
+#[path = "../tests/common/tempdir.rs"]
 pub(crate) mod test_tempdir;

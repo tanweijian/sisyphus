@@ -1,6 +1,6 @@
 //! Public Agent persistence behavior shared with Server callers.
 
-#[path = "../../tests/support/tempdir.rs"]
+#[path = "common/tempdir.rs"]
 mod test_tempdir;
 
 use sisyphus_storage::postgres::Connection;

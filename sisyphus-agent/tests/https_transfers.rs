@@ -1,6 +1,6 @@
 //! 真实 ring HTTPS 握手与注册、升级、产物传输，以及证书/主机名拒绝路径。
 
-#[path = "../../tests/support/tls.rs"]
+#[path = "common/tls.rs"]
 mod tls;
 
 use axum::Router;

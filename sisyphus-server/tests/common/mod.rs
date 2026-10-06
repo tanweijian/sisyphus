@@ -17,7 +17,7 @@
 
 pub mod sqlite;
 
-#[path = "../../../tests/support/tempdir.rs"]
+#[path = "tempdir.rs"]
 pub mod test_tempdir;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};

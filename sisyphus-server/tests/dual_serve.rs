@@ -7,7 +7,7 @@
 #[path = "common/sqlite.rs"]
 mod sqlite_fixture;
 
-#[path = "../../tests/support/tempdir.rs"]
+#[path = "common/tempdir.rs"]
 mod test_tempdir;
 
 use sisyphus_proto::agent::{

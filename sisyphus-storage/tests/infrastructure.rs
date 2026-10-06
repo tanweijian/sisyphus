@@ -1,5 +1,5 @@
 //! Generic SQLite migration/backup contract, independent of business schema.
-#[path = "../../tests/support/tempdir.rs"]
+#[path = "common/tempdir.rs"]
 mod test_tempdir;
 
 use std::{borrow::Cow, path::Path};

@@ -406,5 +406,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "../../tests/support/tempdir.rs"]
+#[path = "../tests/common/tempdir.rs"]
 mod test_tempdir;

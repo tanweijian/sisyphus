@@ -301,7 +301,7 @@ mod test_support {
 }
 
 #[cfg(test)]
-#[path = "../../tests/support/tempdir.rs"]
+#[path = "../tests/common/tempdir.rs"]
 pub(crate) mod test_tempdir;
 
 #[cfg(test)]

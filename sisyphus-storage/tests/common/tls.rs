@@ -1,4 +1,4 @@
-//! 各 crate 的真实 TLS 回环服务，共用固定测试证书，不修改系统信任库。
+//! Storage 的真实 TLS 回环服务，使用本 package 的固定测试证书，不修改系统信任库。
 
 use std::net::SocketAddr;
 use std::time::Duration;

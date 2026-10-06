@@ -1,6 +1,6 @@
 //! The same artifact publication contract on real SQLite and PostgreSQL schemas.
 
-#[path = "../../tests/support/tempdir.rs"]
+#[path = "common/tempdir.rs"]
 mod test_tempdir;
 
 use futures::{StreamExt, stream};
