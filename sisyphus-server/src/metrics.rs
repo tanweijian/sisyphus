@@ -169,7 +169,8 @@ mod tests {
             has_offline_agent: false,
             has_draining_incompatible: false,
         });
-        record_build_terminal("succeeded", 0);
+        // A positive duration registers the histogram without relying on another test.
+        record_build_terminal("succeeded", 1);
         record_grpc_disconnect("handshake_fail");
         touch_scheduler(1);
 
