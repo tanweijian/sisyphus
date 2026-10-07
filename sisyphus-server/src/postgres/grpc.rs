@@ -526,7 +526,11 @@ pub(super) async fn scheduler_loop(runtime: Runtime, sessions: PgSessions) {
             runtime.config.build_data_backend,
         )
         .with_events(runtime.bus.clone());
-        let orphan_grace_ms = runtime.config.orphan_grace_minutes.saturating_mul(60_000);
+        let orphan_grace_ms = runtime
+            .effective_settings
+            .runtime
+            .orphan_grace_minutes
+            .saturating_mul(60_000);
         if let Err(error) =
             scheduler_pass(&execution, &agents, &engine, &sessions, orphan_grace_ms).await
         {

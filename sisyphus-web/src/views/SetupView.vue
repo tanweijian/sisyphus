@@ -1,5 +1,6 @@
 <script setup lang="ts">
 // First-run Setup: deployment token -> short-lived Setup cookie -> first admin.
+import { validRetentionDays } from '@/api/runtimePolicy'
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -146,8 +147,8 @@ async function initializeDatabase(): Promise<void> {
 
 function continueFromStorage(): void {
   const config = setupConfig.value
-  if ((config?.retention_days.editable && (!Number.isInteger(Number(retentionDays.value)) || Number(retentionDays.value) < 1)) ||
-      (config?.log_retention_days.editable && (!Number.isInteger(Number(logRetentionDays.value)) || Number(logRetentionDays.value) < 1))) {
+  if ((config?.retention_days.editable && !validRetentionDays(Number(retentionDays.value))) ||
+      (config?.log_retention_days.editable && !validRetentionDays(Number(logRetentionDays.value)))) {
     errorMessage.value = t('setup.retentionInvalid')
     return
   }
@@ -159,8 +160,8 @@ async function completeSetup(): Promise<void> {
   const retentionValue = setupConfig.value?.retention_days.editable ? Number(retentionDays.value) : undefined
   const logRetentionValue = setupConfig.value?.log_retention_days.editable ? Number(logRetentionDays.value) : undefined
   const invalidRetention =
-    (retentionValue != null && (!Number.isInteger(retentionValue) || retentionValue < 1)) ||
-    (logRetentionValue != null && (!Number.isInteger(logRetentionValue) || logRetentionValue < 1))
+    (retentionValue != null && !validRetentionDays(retentionValue)) ||
+    (logRetentionValue != null && !validRetentionDays(logRetentionValue))
   if (invalidRetention) {
     errorMessage.value = t('setup.retentionInvalid')
     return
@@ -333,7 +334,7 @@ async function completeSetup(): Promise<void> {
                   :input-props="{ name: 'setup-retention-days', min: 1, inputmode: 'numeric' }"
                 />
                 <span class="setup-field-hint">
-                  {{ setupConfig.retention_days.value }} {{ t('setup.activeValue') }} ·
+                  {{ setupConfig.retention_days.value }} {{ t('setup.initialValue') }} ·
                   {{ sourceLabel(setupConfig.retention_days) }} ·
                   {{ setupConfig.retention_days.editable ? t('setup.editable') : t('setup.readOnly') }}
                 </span>
@@ -346,7 +347,7 @@ async function completeSetup(): Promise<void> {
                   :input-props="{ name: 'setup-log-retention-days', min: 1, inputmode: 'numeric' }"
                 />
                 <span class="setup-field-hint">
-                  {{ setupConfig.log_retention_days.value }} {{ t('setup.activeValue') }} ·
+                  {{ setupConfig.log_retention_days.value }} {{ t('setup.initialValue') }} ·
                   {{ sourceLabel(setupConfig.log_retention_days) }} ·
                   {{ setupConfig.log_retention_days.editable ? t('setup.editable') : t('setup.readOnly') }}
                 </span>

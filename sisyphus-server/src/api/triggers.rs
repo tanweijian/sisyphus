@@ -8,7 +8,7 @@
 //!   存在性，ADR-0014）。
 //! - **建**（`POST`）：`kind` 选 cron / poll（同 pipeline 各一）；cron 给
 //!   `{"expr":"..."}`（5 字段），poll 给 `{"interval_minutes":N}`（缺省取
-//!   config `[triggers] poll_interval_minutes`）。同 (pipeline, kind) 已存在
+//!   数据库实例设置的当前 poll_interval_minutes 快照）。同 (pipeline, kind) 已存在
 //!   → 409。pipeline 不存在 → 404。
 //! - **改**（`PATCH`）：改 spec 与启停；spec 必须匹配路径 `{kind}`（不匹配
 //!   的 spec → 422）。poll 启用（false→true）重置基线——下次探测记当前 head
@@ -69,7 +69,7 @@ pub struct CronSpecDto {
     pub expr: String,
 }
 
-/// poll spec 输入：`interval_minutes` 缺省取 config `[triggers] poll_interval_minutes`。
+/// poll spec 输入：`interval_minutes` 缺省取 数据库实例设置的当前 poll_interval_minutes 快照。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PollSpecInputDto {
     /// 轮询节奏（分钟，>= 1；缺省取 config 默认 5 分钟）。

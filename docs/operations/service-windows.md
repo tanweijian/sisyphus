@@ -10,9 +10,7 @@
 - 普通账号默认分别使用 `%LOCALAPPDATA%\sisyphus\config` 与 `%LOCALAPPDATA%\sisyphus\data`，不依赖工作目录；系统服务应显式使用独立配置目录和数据目录。配置目录保存 `config.toml` 和数据库连接参数，数据目录保存 SQLite、主密钥、身份、对象正文、备份和锁。
 - 两个目录分别支持 `--config-dir` / `SISYPHUS_CONFIG_DIR` 与 `--data-dir` / `SISYPHUS_DATA_DIR`，显式 CLI 优先；空 CLI 值报错，空白环境变量忽略。相对覆盖项以启动工作目录为基准，`LOCALAPPDATA` 须为绝对路径。路径定位或权限失败即退出，不使用工作目录兜底，不探测或迁移旧默认目录。
 - 配置目录也须可写，以支持首次 Setup 原子保存数据库连接参数。新配置文件和主密钥采用受限 ACL，仅文件属主、SYSTEM 与 Administrators 可以访问。更改目录后重启服务，Setup 显示真实配置目录、数据目录和来源，不移动已有数据。
-- Setup 还会显示 `[retention] retention_days`（本地产物）和
-  `log_retention_days`（日志归档）的有效值与来源。CLI/环境变量来源需在服务启动参数
-  中调整；默认值或 config.toml 值可在首装时保存，保存后重启服务才会启用新值。
+- Agent 离线宽限、SCM 默认轮询周期、本地产物和日志归档保留期统一在管理页面保存到数据库，运行期间修改需重启服务。Setup 高级设置可跳过或保存两类保留期，完成引导时直接用于首次业务启用，无需重启；这些字段不再接受 CLI、环境变量或 config.toml 覆盖。
 - gRPC 默认 bind `127.0.0.1:50051`（loopback）——远端 Agent 需经环境变量
   `SISYPHUS_GRPC_ADDR=0.0.0.0:50051` 覆盖（见下）。
 

@@ -135,7 +135,7 @@ async fn database_first_setup_recovers_and_enables_login_without_restart(
         .header("cookie", &cookie)
         .header("sec-fetch-site", "same-origin")
         .header("content-type", "application/json")
-        .body(r#"{"username":"owner","password":"owner-password","retention_days":14}"#)
+        .body(r#"{"username":"owner","password":"owner-password","retention_days":14,"log_retention_days":21}"#)
         .send()
         .await
         .unwrap();
@@ -170,6 +170,182 @@ async fn database_first_setup_recovers_and_enables_login_without_restart(
     if choice["database_backend"] == "postgresql" {
         assert!(!dir.path().join("sisyphus.db").exists())
     }
+    let cookie = cookie.to_owned();
+    let initial = process_json(
+        &client,
+        &server,
+        &cookie,
+        "GET",
+        "/api/v1/config/instance",
+        None,
+    )
+    .await;
+    assert_eq!(initial["saved"]["runtime"]["retention_days"], 14);
+    assert_eq!(initial["effective"]["runtime"]["log_retention_days"], 21);
+    assert_eq!(
+        initial["restart_required"], false,
+        "Setup values apply on first activation"
+    );
+    assert!(
+        !std::fs::read_to_string(dir.path().join("config.toml"))
+            .unwrap()
+            .contains("[retention]")
+    );
+
+    process_json(
+        &client,
+        &server,
+        &cookie,
+        "POST",
+        "/api/v1/projects",
+        Some(serde_json::json!({"name":"retention-history", "scm_type":"none", "scm_url":""})),
+    )
+    .await;
+    let (artifact, archive) = seed_retention_history(dir.path(), &choice).await;
+    // The data is ten days old. First activation uses 14/21 days, so both survive.
+    drop(server);
+    let server = start_runtime(dir.path(), "", "").await;
+    let artifacts_path = "/api/v1/projects/retention-history/pipelines/fixture/builds/1/artifacts";
+    let retained = process_json(&client, &server, &cookie, "GET", artifacts_path, None).await;
+    assert_eq!(retained["items"].as_array().unwrap().len(), 2);
+    assert!(artifact.is_file());
+    assert!(archive.is_file());
+
+    let saved = process_json(&client, &server, &cookie, "PUT", "/api/v1/config/instance", Some(serde_json::json!({"runtime":{
+        "orphan_grace_minutes":10,"poll_interval_minutes":5,"retention_days":7,"log_retention_days":14
+    }}))).await;
+    assert_eq!(saved["effective"]["runtime"]["retention_days"], 14);
+    assert_eq!(saved["restart_required"], true);
+    assert_eq!(
+        process_json(&client, &server, &cookie, "GET", artifacts_path, None).await,
+        retained
+    );
+    assert!(artifact.is_file());
+    drop(server);
+    let server = start_runtime(dir.path(), "", "").await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while artifact.exists() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let remaining = process_json(&client, &server, &cookie, "GET", artifacts_path, None).await;
+    assert_eq!(remaining["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        remaining["items"][0]["backend"], "s3",
+        "S3 artifacts remain permanent"
+    );
+    assert!(
+        !artifact.exists(),
+        "restart applies local artifact retention"
+    );
+    assert!(archive.is_file(), "log archive retention is independent");
+    assert_eq!(
+        process_json(
+            &client,
+            &server,
+            &cookie,
+            "GET",
+            "/api/v1/config/instance",
+            None
+        )
+        .await["restart_required"],
+        false
+    );
+
+    process_json(&client, &server, &cookie, "PUT", "/api/v1/config/instance", Some(serde_json::json!({"runtime":{
+        "orphan_grace_minutes":10,"poll_interval_minutes":5,"retention_days":7,"log_retention_days":5
+    }}))).await;
+    assert!(archive.is_file());
+    drop(server);
+    let server = start_runtime(dir.path(), "", "").await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while archive.exists() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        !archive.exists(),
+        "restart applies the independent archive retention"
+    );
+    assert_eq!(
+        process_json(&client, &server, &cookie, "GET", artifacts_path, None).await["items"][0]["backend"],
+        "s3"
+    );
+}
+
+async fn process_json(
+    client: &reqwest::Client,
+    server: &RunningServer,
+    cookie: &str,
+    method: &str,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> serde_json::Value {
+    let mut request = client
+        .request(method.parse().unwrap(), format!("{}{path}", server.base))
+        .header("cookie", cookie)
+        .header("sec-fetch-site", "same-origin");
+    if let Some(body) = body {
+        request = request
+            .header("content-type", "application/json")
+            .body(body.to_string());
+    }
+    let response = request.send().await.unwrap();
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert!(status.is_success(), "{method} {path}: {status} {text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+/// Arrange historical data that cannot be backdated through HTTP. All assertions
+/// use the real Server's HTTP surface or the actual retained object bytes.
+async fn seed_retention_history(
+    data: &Path,
+    choice: &serde_json::Value,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    use sha2::{Digest, Sha256};
+    let artifact = data.join("artifacts/214000/old.bin");
+    let archive = data.join("log-archives/214000/events.gz");
+    std::fs::create_dir_all(artifact.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    std::fs::write(&artifact, b"history").unwrap();
+    std::fs::write(&archive, b"history").unwrap();
+    let index = archive.with_extension("index.json");
+    std::fs::write(&index, b"{}").unwrap();
+    let old = sisyphus_store::database::now_ms() - 10 * 86_400_000;
+    let sha = format!("{:x}", Sha256::digest(b"history"));
+    macro_rules! seed {
+        ($pool:expr) => {{
+            sqlx::query("INSERT INTO builds (id, project_id, pipeline_name, number, status, trigger, trigger_detail, snapshot, updated_at, finished_at) SELECT 214000, id, 'fixture', 1, 'succeeded', 'manual', '{}', '{}', $1, $1 FROM projects WHERE name='retention-history'")
+                .bind(old).execute(&$pool).await.unwrap();
+            sqlx::query("INSERT INTO jobs (id, build_id, stage_index, name, status, attempt, labels, finished_at) VALUES (214000, 214000, 0, 'compile', 'succeeded', 1, '[]', $1)")
+                .bind(old).execute(&$pool).await.unwrap();
+            sqlx::query("INSERT INTO artifacts (build_id, name, path, size, sha256, created_at, retention_until, backend) VALUES (214000, 'old.bin', '214000/old.bin', 7, $2, $1, 0, 'local'), (214000, 'remote.bin', 'remote.bin', 7, $2, $1, 9223372036854775807, 's3')")
+                .bind(old).bind(&sha).execute(&$pool).await.unwrap();
+            sqlx::query("INSERT INTO log_archives (job_id, attempt, state, path, index_path, size, sha256, created_at, execution_finished_at) VALUES (214000, 1, 'ready', $1, $2, 7, $3, $4, $4)")
+                .bind(archive.display().to_string()).bind(index.display().to_string()).bind(&sha).bind(old)
+                .execute(&$pool).await.unwrap();
+        }}
+    }
+    if choice["database_backend"] == "postgresql" {
+        let pg = &choice["postgres"];
+        let options = sqlx::postgres::PgConnectOptions::new()
+            .host(pg["host"].as_str().unwrap())
+            .port(pg["port"].as_u64().unwrap() as u16)
+            .database(pg["database"].as_str().unwrap())
+            .username(pg["username"].as_str().unwrap())
+            .password(pg["password"].as_str().unwrap())
+            .ssl_mode(sqlx::postgres::PgSslMode::Disable);
+        let pool = sqlx::PgPool::connect_with(options).await.unwrap();
+        seed!(pool);
+        pool.close().await;
+    } else {
+        let pool =
+            sqlx::SqlitePool::connect(&format!("sqlite://{}", data.join("sisyphus.db").display()))
+                .await
+                .unwrap();
+        seed!(pool);
+        pool.close().await;
+    }
+    (artifact, archive)
 }
 
 struct RunningServer {
@@ -207,6 +383,10 @@ async fn start_runtime(
         .arg(data_dir)
         .env("SISYPHUS_REGISTRATION_ENABLED", registration_env)
         .env("SISYPHUS_METRICS_AUTH", metrics_env)
+        .env("SISYPHUS_RETENTION_DAYS", "1")
+        .env("SISYPHUS_LOG_RETENTION_DAYS", "1")
+        .env("SISYPHUS_ORPHAN_GRACE_MINUTES", "999")
+        .env("SISYPHUS_POLL_INTERVAL_MINUTES", "999")
         .stdout(output.try_clone().unwrap())
         .stderr(output)
         .spawn()
@@ -357,7 +537,11 @@ async fn saved_settings_change_real_process_behavior_after_restart_and_ignore_ol
     assert_eq!(settings["saved"], settings["effective"]);
     assert_eq!(
         settings["effective"],
-        serde_json::json!({"registration_enabled":true,"metrics_auth":false})
+        serde_json::json!({
+            "registration_enabled":true,"metrics_auth":false,
+            "runtime": {"orphan_grace_minutes":10,"poll_interval_minutes":5,
+                "retention_days":30,"log_retention_days":30}
+        })
     );
     assert_eq!(settings["restart_required"], false);
     drop(restarted);

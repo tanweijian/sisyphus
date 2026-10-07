@@ -1,3 +1,4 @@
+import { runtimeDefaults, runtimeFields } from '@/api/runtimePolicy'
 // MSW 契约 mock 数据源（ADR-0024，票 #101）：fixture 即开发数据也是测试数据。
 //
 // - 规模接近真实：11 个项目、20+ 条流水线、200+ 条覆盖全状态矩阵的构建
@@ -12,6 +13,8 @@
 import type {
   AgentResponse,
   InstanceSettings,
+  InstanceSettingsUpdate,
+  RuntimePolicy,
   InstanceSettingsResponse,
   ArchiveStatus,
   ArtifactResponse,
@@ -2025,22 +2028,32 @@ export function queryAudit(filter: {
   return matched.slice(filter.offset, filter.offset + limit)
 }
 
-const effectiveInstanceSettings: InstanceSettings = { registration_enabled: false, metrics_auth: true }
-let savedInstanceSettings: InstanceSettings = { ...effectiveInstanceSettings }
+let effectiveInstanceSettings: InstanceSettings = { registration_enabled: false, metrics_auth: true, runtime: { ...runtimeDefaults } }
+let savedInstanceSettings: InstanceSettings = structuredClone(effectiveInstanceSettings)
 
-/** The demo keeps saved values while its process snapshot stays unchanged. */
+/** Compare each typed field against the immutable process snapshot. */
 export function getInstanceSettings(): InstanceSettingsResponse {
-  const pending_restart = (['registration_enabled', 'metrics_auth'] as const)
+  const pending_restart: InstanceSettingsResponse['pending_restart'] = (['registration_enabled', 'metrics_auth'] as const)
     .filter(field => savedInstanceSettings[field] !== effectiveInstanceSettings[field])
-  return { saved: { ...savedInstanceSettings }, effective: { ...effectiveInstanceSettings }, pending_restart, restart_required: pending_restart.length > 0 }
+  for (const field of runtimeFields) {
+    if (savedInstanceSettings.runtime[field] !== effectiveInstanceSettings.runtime[field]) pending_restart.push(`runtime.${field}`)
+  }
+  return { saved: structuredClone(savedInstanceSettings), effective: structuredClone(effectiveInstanceSettings), pending_restart, restart_required: pending_restart.length > 0 }
 }
 
-export function saveInstanceSettings(settings: InstanceSettings, actor: string): InstanceSettingsResponse {
-  if (settings.registration_enabled !== savedInstanceSettings.registration_enabled || settings.metrics_auth !== savedInstanceSettings.metrics_auth) {
-    insertAudit(actor, 'instance_settings_changed', null, { before: { ...savedInstanceSettings }, after: { ...settings } })
-    savedInstanceSettings = { ...settings }
+export function saveInstanceSettings(update: InstanceSettingsUpdate, actor: string): InstanceSettingsResponse {
+  const settings = { ...savedInstanceSettings, ...update }
+  if (JSON.stringify(settings) !== JSON.stringify(savedInstanceSettings)) {
+    insertAudit(actor, 'instance_settings_changed', null, { before: structuredClone(savedInstanceSettings), after: structuredClone(settings) })
+    savedInstanceSettings = structuredClone(settings)
   }
   return getInstanceSettings()
+}
+
+/** Setup values are effective when business services first activate. */
+export function activateInitialRuntimePolicy(runtime: RuntimePolicy) {
+  savedInstanceSettings.runtime = { ...runtime }
+  effectiveInstanceSettings = structuredClone(savedInstanceSettings)
 }
 
 let smtpSettings: import('@/api/types').SmtpConfigResponse | undefined

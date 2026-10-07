@@ -426,8 +426,6 @@ async fn harness_with_setup_mode(
             ),
             dir.path().to_path_buf(),
             master_key,
-            initial_config.poll_interval_minutes,
-            initial_config.retention_days,
         )
         .await
         .unwrap()
@@ -487,8 +485,6 @@ async fn harness_with_setup_mode(
         ),
         dir.path().to_path_buf(),
         master_key,
-        sisyphus_server::config::DEFAULT_POLL_INTERVAL_MINUTES,
-        sisyphus_server::config::DEFAULT_RETENTION_DAYS,
     )
     .await
     .expect("装配 Server")

@@ -6,11 +6,7 @@
 
 管理员可在 Agent 详情对待归档日志填写原因并确认“标记永久丢失并清理”。列表优先显示待归档记录，每页 500 条，可加载更多历史记录。该决定与 `log_archive_lost` 审计事件同事务提交，保留最后序号、归档大小、执行结束时间和 Agent 最后心跳。不要把短暂离线当作永久丢失。Server 撤销发布资格并清理已收到的临时对象；Agent 重连补传时收到丢失确认，随后清理本地副本。构建结果不变。
 
-新日志归档的 `[retention] log_retention_days`、`--log-retention-days` 或 `SISYPHUS_LOG_RETENTION_DAYS` 默认 30 天，独立于既有 `retention_days`。从 Agent 执行结束时刻起算，归档上传、重试、查看和同构建的新 attempt 不延长旧日志寿命。旧 SQLite 日志仍按原 per-build 规则清理，不在启动时迁移。
-
-首次 Setup 会显示两个保留期的有效值、来源和可编辑性。CLI 或环境变量来源必须在
-Server 启动前调整；默认值和 config.toml 值可随首位管理员创建一起写入 config.toml。
-写入成功后页面会明确提示重启，重启前运行中的 Server 仍使用原值。
+新日志归档的 `log_retention_days` 默认 30 天，独立于本地产物的 `retention_days`。两者由实例设置管理页面保存到数据库，运行期间修改在重启后生效；首次 Setup 可跳过或保存保留期，完成引导时直接生效。CLI、环境变量及 config.toml 不再提供这些实例设置，也不导入旧值。从 Agent 执行结束时刻起算，归档上传、重试、查看和同构建的新 attempt 不延长旧日志寿命。旧 SQLite 日志仍按原 per-build 规则清理，不在启动时迁移。
 
 首次 Setup 会显示构建产物与终态日志归档共用的后端选择及来源。未配置 S3 时只能选
 `local`；配置 S3 后默认 `s3`，也可显式选 `local`。Web 仅保存可编辑的选择到

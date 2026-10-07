@@ -42,6 +42,17 @@ impl UserRepo {
         username: &str,
         password_hash: &str,
     ) -> Result<Option<User>, StoreError> {
+        self.create_first_admin_with_policy(username, password_hash, None)
+            .await
+    }
+
+    /// Include initial runtime settings in the same one-way Setup transaction.
+    pub async fn create_first_admin_with_policy(
+        &self,
+        username: &str,
+        password_hash: &str,
+        runtime: Option<crate::instance_settings::RuntimePolicy>,
+    ) -> Result<Option<User>, StoreError> {
         let now = now_ms();
         let mut tx = self.pool.begin().await?;
         let claimed = sqlx::query(
@@ -54,6 +65,12 @@ impl UserRepo {
             return Ok(None);
         }
 
+        if let Some(runtime) = runtime {
+            sqlx::query("UPDATE instance_settings SET orphan_grace_minutes=?, poll_interval_minutes=?, retention_days=?, log_retention_days=? WHERE id=1")
+                .bind(runtime.orphan_grace_minutes).bind(runtime.poll_interval_minutes)
+                .bind(runtime.retention_days).bind(runtime.log_retention_days)
+                .execute(&mut *tx).await?;
+        }
         let result = sqlx::query(
             "INSERT INTO users (username, password_hash, is_admin, disabled, created_at, updated_at)
              VALUES (?, ?, 1, 0, ?, ?)",

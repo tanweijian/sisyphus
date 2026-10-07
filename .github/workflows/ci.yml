@@ -154,7 +154,7 @@ jobs:
             -c "CREATE ROLE sisyphus_app LOGIN PASSWORD 'test-app' NOSUPERUSER;"
           psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
             -c "CREATE ROLE sisyphus_readonly LOGIN PASSWORD 'test-readonly' NOSUPERUSER;"
-          for suffix in infra contract store management smtp agents setup exec retry upgrade lock artifact packages rest_contract setup_lifecycle setup_process; do
+          for suffix in infra contract store management smtp agents setup exec retry upgrade lock artifact packages rest_contract runtime_policy setup_lifecycle setup_process; do
             psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
               -c "CREATE DATABASE sisyphus_${suffix}_${PG_VERSION} OWNER sisyphus_app;"
           done
@@ -254,6 +254,16 @@ jobs:
           SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
           SISYPHUS_TEST_POSTGRES_TLS: disable
         run: cargo test -p sisyphus-server --test rest_contract postgres_rest_contract_baseline -- --ignored
+
+      - name: Runtime policy management and restart defaults (PostgreSQL)
+        env:
+          SISYPHUS_TEST_POSTGRES_HOST: 127.0.0.1
+          SISYPHUS_TEST_POSTGRES_PORT: 5432
+          SISYPHUS_TEST_POSTGRES_DATABASE: sisyphus_runtime_policy_${{ matrix.postgres }}
+          SISYPHUS_TEST_POSTGRES_USERNAME: sisyphus_app
+          SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
+          SISYPHUS_TEST_POSTGRES_TLS: disable
+        run: cargo test -p sisyphus-server --test rest_contract postgres_runtime_policy_is_saved_independently_and_applied_on_restart -- --ignored
 
       - name: Setup connection, TLS, privilege, migration failure and retry (PostgreSQL)
         env:

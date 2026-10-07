@@ -111,7 +111,7 @@ impl Runtime {
                 self.persistence.clone(),
                 self.config.master_key_path.clone(),
                 self.config.build_data_backend,
-                self.config.poll_interval_minutes,
+                self.effective_settings.runtime.poll_interval_minutes,
                 self.management_app.clone(),
                 self.bus.clone(),
             ),
@@ -121,7 +121,7 @@ impl Runtime {
                 self.bus.clone(),
                 crate::transfer::Settings {
                     data_dir: self.config.data_dir.clone(),
-                    retention_days: self.config.retention_days,
+                    retention_days: self.effective_settings.runtime.retention_days,
                     s3: self.s3.clone(),
                     backend: self.config.build_data_backend,
                     limits: self.config.artifact_transfer_limits,
@@ -300,7 +300,10 @@ impl Runtime {
             sessions,
             bus,
             s3,
-            object_app: ObjectApplication::postgres(persistence.clone(), config.retention_days),
+            object_app: ObjectApplication::postgres(
+                persistence.clone(),
+                effective_settings.runtime.retention_days,
+            ),
         })
     }
 
@@ -529,8 +532,11 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
                             .sweep_cleanup(
                                 &retention_runtime.config.data_dir.join("artifacts"),
                                 now_ms(),
-                                retention_runtime.config.retention_days,
-                                retention_runtime.config.log_retention_days,
+                                retention_runtime.effective_settings.runtime.retention_days,
+                                retention_runtime
+                                    .effective_settings
+                                    .runtime
+                                    .log_retention_days,
                                 retention_runtime.s3.as_deref(),
                             )
                             .await

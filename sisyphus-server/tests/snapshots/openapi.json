@@ -2438,13 +2438,13 @@
         "tags": [
           "config"
         ],
-        "summary": "Save both settings atomically with their audit; restart to apply changes.",
+        "summary": "Save submitted settings groups atomically with their audit; restart to apply changes.",
         "operationId": "put",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/InstanceSettings"
+                "$ref": "#/components/schemas/InstanceSettingsUpdate"
               }
             }
           },
@@ -2482,7 +2482,7 @@
             }
           },
           "422": {
-            "description": "必须提供两个布尔字段，禁止未知字段",
+            "description": "提供完整的设置组，禁止未知字段；时长必须在有效范围内",
             "content": {
               "application/json": {
                 "schema": {
@@ -8864,7 +8864,8 @@
         "description": "Product settings saved in the database; changes take effect on restart.",
         "required": [
           "registration_enabled",
-          "metrics_auth"
+          "metrics_auth",
+          "runtime"
         ],
         "properties": {
           "metrics_auth": {
@@ -8874,6 +8875,10 @@
           "registration_enabled": {
             "type": "boolean",
             "description": "Allow users to register their own non-administrator account."
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/RuntimePolicy",
+            "description": "Scheduling defaults and independent build-data retention policies."
           }
         },
         "additionalProperties": false
@@ -8890,7 +8895,7 @@
         "properties": {
           "effective": {
             "$ref": "#/components/schemas/InstanceSettings",
-            "description": "Immutable settings used by registration and metrics in this process."
+            "description": "Immutable product settings used in this process."
           },
           "pending_restart": {
             "type": "array",
@@ -8908,6 +8913,38 @@
             "description": "Persisted settings that will be used on next startup."
           }
         }
+      },
+      "InstanceSettingsUpdate": {
+        "type": "object",
+        "description": "Update complete settings groups while retaining all other groups under the row lock.",
+        "properties": {
+          "metrics_auth": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Require authentication on metrics."
+          },
+          "registration_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Both security switches must be supplied together, or both omitted."
+          },
+          "runtime": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RuntimePolicy",
+                "description": "Complete runtime group; omission keeps its latest saved values."
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "JobStatusDto": {
         "type": "string",
@@ -9506,7 +9543,7 @@
       },
       "PollSpecInputDto": {
         "type": "object",
-        "description": "poll spec 输入：`interval_minutes` 缺省取 config `[triggers] poll_interval_minutes`。",
+        "description": "poll spec 输入：`interval_minutes` 缺省取 数据库实例设置的当前 poll_interval_minutes 快照。",
         "properties": {
           "interval_minutes": {
             "type": [
@@ -9809,6 +9846,39 @@
           "runner",
           "admin"
         ]
+      },
+      "RuntimePolicy": {
+        "type": "object",
+        "description": "Restart-bound runtime policy; units are explicit at every boundary.",
+        "required": [
+          "orphan_grace_minutes",
+          "poll_interval_minutes",
+          "retention_days",
+          "log_retention_days"
+        ],
+        "properties": {
+          "log_retention_days": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Independent days from an attempt's execution end to log-archive expiry."
+          },
+          "orphan_grace_minutes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Minutes before an offline Agent's unknown tasks fail; zero is immediate."
+          },
+          "poll_interval_minutes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Default minutes for newly created SCM poll triggers."
+          },
+          "retention_days": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Days to retain local artifacts and legacy build logs; S3 artifacts stay permanent."
+          }
+        },
+        "additionalProperties": false
       },
       "S3BackendDto": {
         "type": "object",
@@ -10477,7 +10547,7 @@
       },
       "SetupRetentionResponse": {
         "type": "object",
-        "description": "A retention setting with provenance and editability. The value is the\nsetting active for this Server run; a submitted change takes effect after\nrestart and is never presented as active before then.",
+        "description": "Initial database retention defaults; valid submitted values apply on first activation.",
         "required": [
           "value",
           "source",
@@ -10487,7 +10557,7 @@
         "properties": {
           "editable": {
             "type": "boolean",
-            "description": "Whether Setup may persist an override."
+            "description": "Whether Setup may save an initial database value."
           },
           "restart_required": {
             "type": "boolean",
@@ -10500,7 +10570,7 @@
           "value": {
             "type": "integer",
             "format": "int64",
-            "description": "Value active for this Server run."
+            "description": "Initial retention default."
           }
         }
       },

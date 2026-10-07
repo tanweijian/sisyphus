@@ -68,13 +68,6 @@ struct Args {
     /// 可改到独立卷；相对路径按相对数据目录解析）
     #[arg(long)]
     master_key_path: Option<String>,
-    /// 日志/产物 per-build 保留期天数（CLI 覆盖层，默认 30，ADR-0013：每日
-    /// 扫描清理过期构建数据，构建记录永久保留）
-    #[arg(long)]
-    retention_days: Option<i64>,
-    /// 独立日志归档保留期（天，默认 30）
-    #[arg(long)]
-    log_retention_days: Option<i64>,
     /// 构建产物与终态日志归档共同使用的后端 local/s3。
     #[arg(long)]
     build_data_backend: Option<String>,
@@ -101,8 +94,6 @@ impl From<&Args> for Overrides {
             log_level: args.log_level.clone(),
             log_format: args.log_format.clone(),
             master_key_path: args.master_key_path.clone(),
-            retention_days: args.retention_days.map(|n| n.to_string()),
-            log_retention_days: args.log_retention_days.map(|n| n.to_string()),
             s3_endpoint: None,
             s3_region: None,
             s3_bucket: None,

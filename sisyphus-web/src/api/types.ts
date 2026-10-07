@@ -960,7 +960,20 @@ export const AUDIT_EVENTS = [
 export interface InstanceSettings {
   registration_enabled: boolean
   metrics_auth: boolean
+  runtime: RuntimePolicy
 }
+
+export interface RuntimePolicy {
+  orphan_grace_minutes: number
+  poll_interval_minutes: number
+  retention_days: number
+  log_retention_days: number
+}
+
+/** Submit complete groups independently; omitted groups retain their saved values. */
+export type InstanceSettingsUpdate =
+  | { registration_enabled: boolean; metrics_auth: boolean; runtime?: RuntimePolicy }
+  | { runtime: RuntimePolicy; registration_enabled?: never; metrics_auth?: never }
 
 /** SMTP is saved with the instance settings and takes effect immediately. */
 export type SmtpTls = 'none' | 'starttls' | 'implicit'
@@ -991,7 +1004,7 @@ export interface InstanceSettingsResponse {
   saved: InstanceSettings
   effective: InstanceSettings
   restart_required: boolean
-  pending_restart: (keyof InstanceSettings)[]
+  pending_restart: ('registration_enabled' | 'metrics_auth' | `runtime.${keyof RuntimePolicy}`)[]
 }
 
 /** 审计事件类型（由 `AUDIT_EVENTS` 派生；后端 `AuditEvent::as_str()` 契约值，

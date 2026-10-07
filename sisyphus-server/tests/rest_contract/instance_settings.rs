@@ -5,6 +5,166 @@ use super::*;
 const SETTINGS: &str = "/api/v1/config/instance";
 const ENABLED: &str = r#"{"registration_enabled":true,"metrics_auth":false}"#;
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sqlite_runtime_policy_is_saved_independently_and_applied_on_restart() {
+    runtime_policy_contract(ContractApp::sqlite().await).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires an empty SISYPHUS_TEST_POSTGRES_* database"]
+async fn postgres_runtime_policy_is_saved_independently_and_applied_on_restart() {
+    runtime_policy_contract(ContractApp::postgres().await.expect("PostgreSQL fixture")).await;
+}
+
+async fn runtime_policy_contract(mut app: ContractApp) {
+    let (admin, _) = setup_and_login(&app).await;
+    let project = r#"{"name":"policy-project","scm_type":"git","scm_url":"https://example.com/policy.git","default_branch":"main"}"#;
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            "/api/v1/projects",
+            Some(project),
+            Some(&admin)
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let before = create_poll(&app, &admin, "before").await;
+    assert_eq!(before["spec"]["interval_minutes"], 5);
+    let initial = json(request(&app, "GET", SETTINGS, None, Some(&admin)).await).await;
+    assert_eq!(
+        initial["saved"]["runtime"],
+        serde_json::json!({
+            "orphan_grace_minutes":10, "poll_interval_minutes":5,
+            "retention_days":30, "log_retention_days":30
+        })
+    );
+    let policy = serde_json::json!({"runtime": {
+        "orphan_grace_minutes":0, "poll_interval_minutes":13,
+        "retention_days":7, "log_retention_days":14
+    }});
+    let response = request(
+        &app,
+        "PUT",
+        SETTINGS,
+        Some(&policy.to_string()),
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let saved = json(response).await;
+    assert_eq!(saved["saved"]["runtime"], policy["runtime"]);
+    assert_eq!(saved["effective"], initial["effective"]);
+    assert_eq!(
+        saved["pending_restart"],
+        serde_json::json!([
+            "runtime.orphan_grace_minutes",
+            "runtime.poll_interval_minutes",
+            "runtime.retention_days",
+            "runtime.log_retention_days"
+        ])
+    );
+    let running = create_poll(&app, &admin, "running").await;
+    assert_eq!(
+        running["spec"]["interval_minutes"], 5,
+        "saving does not change the active default"
+    );
+    app.reject_settings_audit(true).await;
+    let defaults = serde_json::json!({"runtime": initial["saved"]["runtime"]});
+    assert_eq!(
+        request(
+            &app,
+            "PUT",
+            SETTINGS,
+            Some(&defaults.to_string()),
+            Some(&admin)
+        )
+        .await
+        .status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    app.reject_settings_audit(false).await;
+    assert_eq!(
+        json(request(&app, "GET", SETTINGS, None, Some(&admin)).await).await,
+        saved,
+        "failed audit rolls back the runtime group"
+    );
+    let switches = json(request(&app, "PUT", SETTINGS, Some(ENABLED), Some(&admin)).await).await;
+    assert_eq!(switches["saved"]["runtime"], policy["runtime"]);
+    for (field, value) in [
+        ("orphan_grace_minutes", -1),
+        ("poll_interval_minutes", 0),
+        ("retention_days", 0),
+        ("log_retention_days", i64::MAX),
+    ] {
+        let mut invalid = policy.clone();
+        invalid["runtime"][field] = value.into();
+        assert_eq!(
+            request(
+                &app,
+                "PUT",
+                SETTINGS,
+                Some(&invalid.to_string()),
+                Some(&admin)
+            )
+            .await
+            .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    assert_eq!(
+        json(request(&app, "GET", SETTINGS, None, Some(&admin)).await).await,
+        switches
+    );
+    app.router = app.restarted_router().await;
+    let reloaded = json(request(&app, "GET", SETTINGS, None, Some(&admin)).await).await;
+    assert_eq!(reloaded["effective"], switches["saved"]);
+    assert_eq!(reloaded["restart_required"], false);
+    let after = create_poll(&app, &admin, "after").await;
+    assert_eq!(
+        after["spec"]["interval_minutes"], 13,
+        "restart applies the saved default"
+    );
+    let existing = json(
+        request(
+            &app,
+            "GET",
+            "/api/v1/projects/policy-project/pipelines/before/triggers",
+            None,
+            Some(&admin),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        existing[0]["spec"]["interval_minutes"], 5,
+        "existing triggers keep their explicit stored interval"
+    );
+}
+
+async fn create_poll(app: &ContractApp, admin: &str, name: &str) -> serde_json::Value {
+    let pipeline = serde_json::json!({"name":name, "stages":[{"name":"build", "jobs":[{"name":"compile", "steps":[{"type":"shell", "config":{"command":"echo ok"}}]}]}]});
+    let path = format!("/api/v1/projects/policy-project/pipelines/{name}");
+    assert_eq!(
+        request(app, "PUT", &path, Some(&pipeline.to_string()), Some(admin))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let response = request(
+        app,
+        "POST",
+        &format!("{path}/triggers"),
+        Some(r#"{"kind":"poll","enabled":false}"#),
+        Some(admin),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    json(response).await
+}
+
 pub(super) async fn run(app: &mut ContractApp, admin: &str, viewer: &str, agent_token: &str) {
     for method in ["GET", "PUT"] {
         let body = (method == "PUT").then_some(ENABLED);
@@ -53,7 +213,8 @@ pub(super) async fn run(app: &mut ContractApp, admin: &str, viewer: &str, agent_
     let initial = json(initial).await;
     assert_eq!(
         initial["saved"],
-        serde_json::json!({"registration_enabled":false,"metrics_auth":true})
+        serde_json::to_value(sisyphus_store::instance_settings::InstanceSettings::default())
+            .unwrap()
     );
     assert_eq!(initial["saved"], initial["effective"]);
     assert_eq!(initial["restart_required"], false);
@@ -69,7 +230,12 @@ pub(super) async fn run(app: &mut ContractApp, admin: &str, viewer: &str, agent_
     let saved = json(saved).await;
     assert_eq!(
         saved["saved"],
-        serde_json::json!({"registration_enabled":true,"metrics_auth":false})
+        serde_json::to_value(sisyphus_store::instance_settings::InstanceSettings {
+            registration_enabled: true,
+            metrics_auth: false,
+            ..Default::default()
+        })
+        .unwrap()
     );
     assert_eq!(saved["effective"], initial["effective"]);
     assert_eq!(

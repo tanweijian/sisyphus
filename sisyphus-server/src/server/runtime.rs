@@ -24,7 +24,7 @@ pub(super) async fn run(
     let sessions = server.agent_sessions();
     let scheduler = server.scheduler(
         Arc::new(grpc::GrpcDispatcher::new(sessions.clone())),
-        config.orphan_grace_minutes,
+        server.runtime_policy().orphan_grace_minutes,
     );
     let handle = scheduler.handle();
     let bus = server.event_bus();

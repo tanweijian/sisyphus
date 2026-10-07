@@ -83,8 +83,6 @@ async fn harness() -> Harness {
         ),
         dir.path().to_path_buf(),
         master_key,
-        sisyphus_server::config::DEFAULT_POLL_INTERVAL_MINUTES,
-        sisyphus_server::config::DEFAULT_RETENTION_DAYS,
     )
     .await
     .expect("装配 Server");

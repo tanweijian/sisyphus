@@ -26,7 +26,7 @@
 //!
 //! **Agent 离线**（45s 判离线由 grpc sweep 发布 `Event::AgentOffline`）：
 //! 运行中任务转 unknown（重连回归 running，unknown_at 清空）、orphan 宽限
-//! （config `[scheduler]`，默认 10 分钟）超时判 failed（[`Self::orphan_pass`]）；
+//! （数据库实例设置快照，默认 10 分钟）超时判 failed（[`Self::orphan_pass`]）；
 //! Agent 重启丢任务上报 aborted 判失败（重连 JobReported 对账）。
 //!
 //! **下发经 [`JobDispatcher`] trait 插拔**：生产面是 grpc 的通道会话（真实

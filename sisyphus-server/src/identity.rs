@@ -7,7 +7,8 @@ use std::{path::PathBuf, sync::Arc, sync::OnceLock};
 
 use sisyphus_storage::object_store::s3::S3Client;
 use sisyphus_store::instance_settings::{
-    InstanceSettings, InstanceSettingsRepo, SmtpPasswordUpdate, SmtpSettingsUpdate,
+    InstanceSettings, InstanceSettingsRepo, InstanceSettingsUpdate, SmtpPasswordUpdate,
+    SmtpSettingsUpdate,
 };
 use sisyphus_store::{
     PostgresStore, SqliteStore,
@@ -50,6 +51,7 @@ pub(crate) enum ValidationKind {
     Credentials,
     Password,
     Smtp,
+    InstanceSettings,
 }
 
 /// 应用错误，不暴露 HTTP 或数据库驱动类型。
@@ -271,6 +273,31 @@ impl Application {
         if saved.metrics_auth != self.effective_settings.metrics_auth {
             pending_restart.push("metrics_auth");
         }
+        for (field, changed) in [
+            (
+                "runtime.orphan_grace_minutes",
+                saved.runtime.orphan_grace_minutes
+                    != self.effective_settings.runtime.orphan_grace_minutes,
+            ),
+            (
+                "runtime.poll_interval_minutes",
+                saved.runtime.poll_interval_minutes
+                    != self.effective_settings.runtime.poll_interval_minutes,
+            ),
+            (
+                "runtime.retention_days",
+                saved.runtime.retention_days != self.effective_settings.runtime.retention_days,
+            ),
+            (
+                "runtime.log_retention_days",
+                saved.runtime.log_retention_days
+                    != self.effective_settings.runtime.log_retention_days,
+            ),
+        ] {
+            if changed {
+                pending_restart.push(field);
+            }
+        }
         InstanceSettingsView {
             saved,
             effective: self.effective_settings,
@@ -291,17 +318,29 @@ impl Application {
     pub(crate) async fn put_instance_settings(
         &self,
         actor: &str,
-        settings: InstanceSettings,
+        settings: InstanceSettingsUpdate,
         now: i64,
     ) -> Result<InstanceSettingsView, Error> {
-        // Both switches are independent booleans, so all four combinations are
-        // valid. Typed input requires both fields and excludes arbitrary keys.
-        self.settings_repo()
+        let errors = settings.validation_errors();
+        if !errors.is_empty() {
+            return Err(Error::Validation(
+                ValidationKind::InstanceSettings,
+                errors
+                    .into_iter()
+                    .map(|(path, message)| ValidationIssue {
+                        path: path.into(),
+                        message: message.into(),
+                    })
+                    .collect(),
+            ));
+        }
+        let saved = self
+            .settings_repo()
             .await?
-            .set(settings, actor, now)
+            .update(settings, actor, now)
             .await
             .map_err(store_error)?;
-        Ok(self.settings_view(settings))
+        Ok(self.settings_view(saved))
     }
 
     async fn postgres_store(&self) -> Result<PostgresStore, Error> {

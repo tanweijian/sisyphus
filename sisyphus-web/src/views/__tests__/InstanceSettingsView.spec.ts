@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { http, HttpResponse } from 'msw'
+import { runtimeDefaults } from '@/api/runtimePolicy'
 import InstanceSettingsView from '@/views/InstanceSettingsView.vue'
 import { instanceSettingsApi } from '@/api/client'
 import { i18n, setLocale } from '@/i18n'
@@ -16,7 +17,7 @@ describe('实例设置：保存、当前生效和刷新后的重启状态', () =
   beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
   beforeEach(async () => {
     setLocale('zh-CN')
-    await instanceSettingsApi.put(defaults)
+    await instanceSettingsApi.put({ ...defaults, runtime: { ...runtimeDefaults } })
     putRequest = undefined
     server.events.on('request:start', ({ request }) => {
       if (request.method === 'PUT' && new URL(request.url).pathname === path) putRequest = request.clone()
@@ -65,7 +66,7 @@ describe('实例设置：保存、当前生效和刷新后的重启状态', () =
   })
 
   it('加载失败后可重试，重启生效后无差异提示', async () => {
-    server.use(http.get(path, () => HttpResponse.json({ saved: enabled, effective: enabled, pending_restart: [], restart_required: false })))
+    server.use(http.get(path, () => HttpResponse.json({ saved: { ...enabled, runtime: { ...runtimeDefaults } }, effective: { ...enabled, runtime: { ...runtimeDefaults } }, pending_restart: [], restart_required: false })))
     server.use(http.get(path, () => HttpResponse.json({ code: 'INTERNAL', message: '读取失败' }, { status: 500 }), { once: true }))
     const w = open()
     await vi.waitFor(() => expect(w.text()).toContain('读取失败'))
@@ -81,6 +82,28 @@ describe('实例设置：保存、当前生效和刷新后的重启状态', () =
     const w = open()
     await vi.waitFor(() => expect(w.text()).toContain('仅全局管理员'))
     expect(w.find('form').exists()).toBe(false)
+  })
+
+  it('独立保存运行策略，展示当前和待重启值；无效时长不发请求', async () => {
+    const w = open()
+    await ready(w)
+    await w.get('input[name="orphan_grace_minutes"]').setValue('0')
+    await w.get('input[name="poll_interval_minutes"]').setValue('13')
+    await w.get('input[name="retention_days"]').setValue('7')
+    await w.get('input[name="log_retention_days"]').setValue('14')
+    await w.get('[data-testid="runtime-settings"]').trigger('submit')
+    await vi.waitFor(() => expect(w.find('[data-testid="restart-required"]').exists()).toBe(true))
+    expect(await putRequest!.json()).toEqual({ runtime: {
+      orphan_grace_minutes: 0, poll_interval_minutes: 13, retention_days: 7, log_retention_days: 14,
+    } })
+    expect(w.get('[data-testid="effective-retention_days"]').text()).toBe('30')
+    expect(w.get('[data-testid="effective-log_retention_days"]').text()).toBe('30')
+    expect(w.findAll('[data-testid="setting-pending"]')).toHaveLength(4)
+    putRequest = undefined
+    await w.get('input[name="retention_days"]').setValue('0')
+    await w.get('[data-testid="runtime-settings"]').trigger('submit')
+    expect(w.text()).toContain('有效范围')
+    expect(putRequest).toBeUndefined()
   })
 
   it('管理员可查看未配置的 SMTP，并在实例设置页保存立即生效的邮件设置', async () => {

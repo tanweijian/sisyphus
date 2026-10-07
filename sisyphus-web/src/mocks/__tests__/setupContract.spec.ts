@@ -37,9 +37,18 @@ describe('database-first setup mock contract', () => {
     }
     expect((await request('database', { database_backend: 'sqlite' })).status).toBe(422)
     expect((await (await request('config')).json()).state).toBe('database_ready')
-    const responses = await Promise.all([request('complete', admin), request('complete', admin)])
+    for (const days of [0, -1, 1.5, 106751991168]) {
+      expect((await request('complete', { ...admin, retention_days: days })).status).toBe(422)
+      expect((await (await request('config')).json()).state).toBe('database_ready')
+    }
+    const initial = { ...admin, retention_days: 14, log_retention_days: 21 }
+    const responses = await Promise.all([request('complete', initial), request('complete', initial)])
     expect(responses.map(response => response.status).sort()).toEqual([201, 404])
     expect(await responses.find(response => response.status === 201)?.json()).toMatchObject({ state: 'completed', restart_required: false })
     expect((await request('config')).status).toBe(404)
+    const settings = await (await fetch('/api/v1/config/instance', { headers: { 'x-sisyphus-mock-user': 'admin' } })).json()
+    expect(settings.effective.runtime).toMatchObject({ retention_days: 14, log_retention_days: 21 })
+    expect(settings.saved).toEqual(settings.effective)
+    expect(settings.restart_required).toBe(false)
   })
 })

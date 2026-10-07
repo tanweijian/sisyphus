@@ -284,8 +284,12 @@ function mockApi(authed, setupNeeded = !authed) {
       if (p === '/api/v1/users/directory') return json(200, [])
       if (p === '/api/v1/auth/tokens') return json(200, [])
       if (p === '/api/v1/config/instance') return json(200, {
-        saved: { registration_enabled: false, metrics_auth: true },
-        effective: { registration_enabled: false, metrics_auth: true },
+        saved: { registration_enabled: false, metrics_auth: true, runtime: {
+          orphan_grace_minutes: 10, poll_interval_minutes: 5, retention_days: 30, log_retention_days: 30,
+        } },
+        effective: { registration_enabled: false, metrics_auth: true, runtime: {
+          orphan_grace_minutes: 10, poll_interval_minutes: 5, retention_days: 30, log_retention_days: 30,
+        } },
         restart_required: false,
         pending_restart: [],
       })

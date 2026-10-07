@@ -1,3 +1,4 @@
+import { runtimeDefaults, runtimeFields, validRuntimePolicy, validRetentionDays } from '@/api/runtimePolicy'
 // MSW 契约 handlers（ADR-0024，票 #101）：严格按前端 api 层类型/ADR-0005 REST
 // 契约实现「登录 → 概览 → 项目/流水线 → 构建列表/详情/产物 → Agent 清单」
 // 核心链路 + 触发/取消/重跑。同一套 handlers 供 dev worker（authEnforced=true，
@@ -260,8 +261,15 @@ export function createHandlers(options: MockHandlerOptions) {
       try { body = await request.json() } catch { return jsonError(422, 'VALIDATION_FAILED', '设置必须是 JSON 对象') }
       if (typeof body !== 'object' || body === null || Array.isArray(body)) return jsonError(422, 'VALIDATION_FAILED', '设置必须是 JSON 对象')
       const values = body as Record<string, unknown>
-      if (Object.keys(values).length !== 2 || typeof values.registration_enabled !== 'boolean' || typeof values.metrics_auth !== 'boolean') return jsonError(422, 'VALIDATION_FAILED', '必须提供两个布尔字段，禁止未知字段')
-      return HttpResponse.json(db.saveInstanceSettings({ registration_enabled: values.registration_enabled, metrics_auth: values.metrics_auth }, sessionUser(request) ?? 'admin'))
+      const security = values.registration_enabled != null || values.metrics_auth != null
+      const runtime = values.runtime != null
+      if (Object.keys(values).some(key => !['registration_enabled', 'metrics_auth', 'runtime'].includes(key)) || (!security && !runtime) ||
+          (security && (typeof values.registration_enabled !== 'boolean' || typeof values.metrics_auth !== 'boolean'))) return jsonError(422, 'VALIDATION_FAILED', '必须提供完整的设置组，禁止未知字段')
+      if (runtime && (typeof values.runtime !== 'object' || Array.isArray(values.runtime) ||
+          Object.keys(values.runtime as object).length !== 4 || Object.keys(values.runtime as object).some(key => !(runtimeFields as readonly string[]).includes(key)) ||
+          !validRuntimePolicy(values.runtime as import('@/api/types').RuntimePolicy))) return jsonError(422, 'VALIDATION_FAILED', '运行策略超出有效范围')
+      const update = { ...(security ? { registration_enabled: values.registration_enabled, metrics_auth: values.metrics_auth } : {}), ...(runtime ? { runtime: values.runtime } : {}) }
+      return HttpResponse.json(db.saveInstanceSettings(update as import('@/api/types').InstanceSettingsUpdate, sessionUser(request) ?? 'admin'))
     }),
     // ----- 认证（后端 api/auth.rs，ADR-0014）-----
     login: http.post('/api/v1/auth/login', async ({ request }) => {
@@ -362,10 +370,13 @@ export function createHandlers(options: MockHandlerOptions) {
       if (!setupAuthorized) return jsonError(401, 'UNAUTHORIZED', '需要 Setup 授权')
       if (!setupReady) return jsonError(422, 'VALIDATION_FAILED', '请先初始化数据库')
       await delay(250)
-      const body = (await request.json()) as { username?: string; password?: string; database_backend?: string; postgres?: Partial<typeof setupPostgres> }
+      const body = (await request.json()) as { username?: string; password?: string; database_backend?: string; postgres?: Partial<typeof setupPostgres>; retention_days?: number; log_retention_days?: number }
       if (body.database_backend && body.database_backend !== setupBackend) return jsonError(422, 'VALIDATION_FAILED', '数据库已就绪，不能切换后端')
       if (body.postgres && Object.keys(body.postgres).some(key => body.postgres![key as keyof typeof setupPostgres] !== setupPostgres[key as keyof typeof setupPostgres])) {
         return jsonError(422, 'VALIDATION_FAILED', '数据库已就绪，不能切换初始化目标')
+      }
+      for (const field of ['retention_days', 'log_retention_days'] as const) {
+        if (body[field] != null && !validRetentionDays(body[field])) return jsonError(422, 'VALIDATION_FAILED', '保留期超出有效范围')
       }
       const username = body.username?.trim() ?? ''
       if (username === '' || !body.password || body.password.length < 8) {
@@ -375,6 +386,7 @@ export function createHandlers(options: MockHandlerOptions) {
       // still have one winner, like the real initialization transaction.
       if (setupCompleted) return jsonError(404, 'NOT_FOUND', '初始化已完成')
       setupAuthorized = false
+      db.activateInitialRuntimePolicy({ ...runtimeDefaults, retention_days: body.retention_days ?? 30, log_retention_days: body.log_retention_days ?? 30 })
       setupCompleted = true
       return HttpResponse.json(
         { state: 'completed', username, is_admin: true, restart_required: false },

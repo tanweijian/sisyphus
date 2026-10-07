@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { runtimeDefaults } from '@/api/runtimePolicy'
 import { server } from '@/mocks/node'
 import { createHandlers } from '@/mocks/handlers'
 
@@ -22,7 +23,7 @@ describe('instance settings mock contract', () => {
     }
     await request('PUT', defaults, 'admin')
     const updated = await (await request('PUT', enabled, 'admin')).json()
-    expect(updated).toEqual({ saved: enabled, effective: defaults, pending_restart: ['registration_enabled', 'metrics_auth'], restart_required: true })
+    expect(updated).toEqual({ saved: { ...enabled, runtime: runtimeDefaults }, effective: { ...defaults, runtime: runtimeDefaults }, pending_restart: ['registration_enabled', 'metrics_auth'], restart_required: true })
     for (const invalid of [{ registration_enabled: true }, { registration_enabled: 1, metrics_auth: false }, { ...enabled, extra: true }, null]) {
       expect((await request('PUT', invalid, 'admin')).status).toBe(422)
     }

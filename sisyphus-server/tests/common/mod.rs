@@ -104,6 +104,7 @@ pub async fn test_app_at_with(data_dir: &Path, registration_enabled: bool) -> Te
                 sisyphus_store::instance_settings::InstanceSettings {
                     registration_enabled: true,
                     metrics_auth: true,
+                    ..Default::default()
                 },
                 "fixture",
                 0,
@@ -116,16 +117,10 @@ pub async fn test_app_at_with(data_dir: &Path, registration_enabled: bool) -> Te
     // 主密钥按生产首启语义生成/读回（与二进制 main 同装配，票 B2b-T6）。
     let master_key =
         sisyphus_server::security::ensure_master_key(&config.master_key_path).expect("测试主密钥");
-    let state = Server::from_persistence(
-        stores,
-        data_dir.to_path_buf(),
-        master_key,
-        sisyphus_server::config::DEFAULT_POLL_INTERVAL_MINUTES,
-        config.retention_days,
-    )
-    .await
-    .expect("装配 Server")
-    .with_setup_paths(&config);
+    let state = Server::from_persistence(stores, data_dir.to_path_buf(), master_key)
+        .await
+        .expect("装配 Server")
+        .with_setup_paths(&config);
     TestApp {
         setup_token: state.take_setup_startup_token(),
         router: router(state.http_state(), web.clone()),

@@ -66,6 +66,101 @@ pub struct InstanceSettings {
     pub registration_enabled: bool,
     /// Require user authentication when scraping `/metrics`.
     pub metrics_auth: bool,
+    /// Scheduling defaults and independent build-data retention policies.
+    pub runtime: RuntimePolicy,
+}
+
+/// Restart-bound runtime policy; units are explicit at every boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimePolicy {
+    /// Minutes before an offline Agent's unknown tasks fail; zero is immediate.
+    pub orphan_grace_minutes: i64,
+    /// Default minutes for newly created SCM poll triggers.
+    pub poll_interval_minutes: i64,
+    /// Days to retain local artifacts and legacy build logs; S3 artifacts stay permanent.
+    pub retention_days: i64,
+    /// Independent days from an attempt's execution end to log-archive expiry.
+    pub log_retention_days: i64,
+}
+
+impl Default for RuntimePolicy {
+    fn default() -> Self {
+        Self {
+            orphan_grace_minutes: 10,
+            poll_interval_minutes: 5,
+            retention_days: 30,
+            log_retention_days: 30,
+        }
+    }
+}
+
+impl RuntimePolicy {
+    /// Validate intervals and bound duration arithmetic to representable milliseconds.
+    pub fn validation_errors(self) -> Vec<(&'static str, &'static str)> {
+        let mut errors = Vec::new();
+        for (field, value, minimum, multiplier) in [
+            ("orphan_grace_minutes", self.orphan_grace_minutes, 0, 60_000),
+            (
+                "poll_interval_minutes",
+                self.poll_interval_minutes,
+                1,
+                60_000,
+            ),
+            ("retention_days", self.retention_days, 1, 86_400_000),
+            ("log_retention_days", self.log_retention_days, 1, 86_400_000),
+        ] {
+            if value < minimum || value > i64::MAX / multiplier {
+                errors.push((field, "value is outside the supported duration range"));
+            }
+        }
+        errors
+    }
+}
+
+/// Update complete settings groups while retaining all other groups under the row lock.
+#[derive(Debug, Default, Clone, Copy, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InstanceSettingsUpdate {
+    /// Both security switches must be supplied together, or both omitted.
+    pub registration_enabled: Option<bool>,
+    /// Require authentication on metrics.
+    pub metrics_auth: Option<bool>,
+    /// Complete runtime group; omission keeps its latest saved values.
+    pub runtime: Option<RuntimePolicy>,
+}
+
+impl InstanceSettingsUpdate {
+    /// Reject incomplete groups and empty writes before persistence.
+    pub fn validation_errors(self) -> Vec<(&'static str, &'static str)> {
+        let mut errors = Vec::new();
+        if self.registration_enabled.is_some() != self.metrics_auth.is_some() {
+            errors.push((
+                "registration_enabled",
+                "both security switches must be supplied together",
+            ));
+        }
+        if self.registration_enabled.is_none()
+            && self.metrics_auth.is_none()
+            && self.runtime.is_none()
+        {
+            errors.push(("settings", "at least one settings group is required"));
+        }
+        if let Some(runtime) = self.runtime {
+            errors.extend(runtime.validation_errors());
+        }
+        errors
+    }
+
+    fn apply(self, previous: InstanceSettings) -> InstanceSettings {
+        InstanceSettings {
+            registration_enabled: self
+                .registration_enabled
+                .unwrap_or(previous.registration_enabled),
+            metrics_auth: self.metrics_auth.unwrap_or(previous.metrics_auth),
+            runtime: self.runtime.unwrap_or(previous.runtime),
+        }
+    }
 }
 
 impl Default for InstanceSettings {
@@ -73,15 +168,31 @@ impl Default for InstanceSettings {
         Self {
             registration_enabled: false,
             metrics_auth: true,
+            runtime: RuntimePolicy::default(),
         }
     }
 }
 
-impl From<(bool, bool)> for InstanceSettings {
-    fn from((registration_enabled, metrics_auth): (bool, bool)) -> Self {
+impl From<(bool, bool, i64, i64, i64, i64)> for InstanceSettings {
+    fn from(
+        (
+            registration_enabled,
+            metrics_auth,
+            orphan_grace_minutes,
+            poll_interval_minutes,
+            retention_days,
+            log_retention_days,
+        ): (bool, bool, i64, i64, i64, i64),
+    ) -> Self {
         Self {
             registration_enabled,
             metrics_auth,
+            runtime: RuntimePolicy {
+                orphan_grace_minutes,
+                poll_interval_minutes,
+                retention_days,
+                log_retention_days,
+            },
         }
     }
 }
@@ -198,13 +309,13 @@ impl InstanceSettingsRepo {
     pub async fn get(&self) -> Result<InstanceSettings, StoreError> {
         let values =
             match &self.0 {
-                Backend::Sqlite(pool) => sqlx::query_as::<_, (bool, bool)>(
-                    "SELECT registration_enabled, metrics_auth FROM instance_settings WHERE id = 1",
+                Backend::Sqlite(pool) => sqlx::query_as::<_, (bool, bool, i64, i64, i64, i64)>(
+                    "SELECT registration_enabled, metrics_auth, orphan_grace_minutes, poll_interval_minutes, retention_days, log_retention_days FROM instance_settings WHERE id = 1",
                 )
                 .fetch_one(pool)
                 .await?,
-                Backend::Postgres(pool) => sqlx::query_as::<_, (bool, bool)>(
-                    "SELECT registration_enabled, metrics_auth FROM instance_settings WHERE id = 1",
+                Backend::Postgres(pool) => sqlx::query_as::<_, (bool, bool, i64, i64, i64, i64)>(
+                    "SELECT registration_enabled, metrics_auth, orphan_grace_minutes, poll_interval_minutes, retention_days, log_retention_days FROM instance_settings WHERE id = 1",
                 )
                 .fetch_one(pool)
                 .await?,
@@ -221,18 +332,46 @@ impl InstanceSettingsRepo {
         actor: &str,
         now: i64,
     ) -> Result<(), StoreError> {
-        match &self.0 {
+        self.update(
+            InstanceSettingsUpdate {
+                registration_enabled: Some(settings.registration_enabled),
+                metrics_auth: Some(settings.metrics_auth),
+                runtime: Some(settings.runtime),
+            },
+            actor,
+            now,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Apply only the submitted groups, with atomic audit and concurrent-writer protection.
+    pub async fn update(
+        &self,
+        update: InstanceSettingsUpdate,
+        actor: &str,
+        now: i64,
+    ) -> Result<InstanceSettings, StoreError> {
+        if !update.validation_errors().is_empty() {
+            return Err(StoreError::InvalidStoredValue(
+                "invalid instance settings".into(),
+            ));
+        }
+        let settings = match &self.0 {
             Backend::Sqlite(pool) => {
                 let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                let previous: (bool, bool) = sqlx::query_as(
-                    "SELECT registration_enabled, metrics_auth FROM instance_settings WHERE id = 1",
+                let previous: (bool, bool, i64, i64, i64, i64) = sqlx::query_as(
+                    "SELECT registration_enabled, metrics_auth, orphan_grace_minutes, poll_interval_minutes, retention_days, log_retention_days FROM instance_settings WHERE id = 1",
                 )
                 .fetch_one(&mut *tx)
                 .await?;
                 let previous = InstanceSettings::from(previous);
+                let settings = update.apply(previous);
                 if previous != settings {
-                    sqlx::query("UPDATE instance_settings SET registration_enabled = ?, metrics_auth = ?, updated_by = ?, updated_at = ? WHERE id = 1")
-                        .bind(settings.registration_enabled).bind(settings.metrics_auth).bind(actor).bind(now)
+                    sqlx::query("UPDATE instance_settings SET registration_enabled = ?, metrics_auth = ?, orphan_grace_minutes = ?, poll_interval_minutes = ?, retention_days = ?, log_retention_days = ?, updated_by = ?, updated_at = ? WHERE id = 1")
+                        .bind(settings.registration_enabled).bind(settings.metrics_auth)
+                        .bind(settings.runtime.orphan_grace_minutes).bind(settings.runtime.poll_interval_minutes)
+                        .bind(settings.runtime.retention_days).bind(settings.runtime.log_retention_days).bind(actor).bind(now)
                         .execute(&mut *tx).await?;
                     crate::security::audit::AuditRepo::insert_on(
                         &mut tx,
@@ -245,25 +384,30 @@ impl InstanceSettingsRepo {
                     .await?;
                 }
                 tx.commit().await?;
+                settings
             }
             Backend::Postgres(pool) => {
                 let mut tx = pool.begin().await?;
-                let previous: (bool, bool) = sqlx::query_as(
-                    "SELECT registration_enabled, metrics_auth FROM instance_settings WHERE id = 1 FOR UPDATE"
+                let previous: (bool, bool, i64, i64, i64, i64) = sqlx::query_as(
+                    "SELECT registration_enabled, metrics_auth, orphan_grace_minutes, poll_interval_minutes, retention_days, log_retention_days FROM instance_settings WHERE id = 1 FOR UPDATE"
                 ).fetch_one(&mut *tx).await?;
                 let previous = InstanceSettings::from(previous);
+                let settings = update.apply(previous);
                 if previous != settings {
-                    sqlx::query("UPDATE instance_settings SET registration_enabled = $1, metrics_auth = $2, updated_by = $3, updated_at = $4 WHERE id = 1")
-                        .bind(settings.registration_enabled).bind(settings.metrics_auth).bind(actor).bind(now)
+                    sqlx::query("UPDATE instance_settings SET registration_enabled = $1, metrics_auth = $2, orphan_grace_minutes = $3, poll_interval_minutes = $4, retention_days = $5, log_retention_days = $6, updated_by = $7, updated_at = $8 WHERE id = 1")
+                        .bind(settings.registration_enabled).bind(settings.metrics_auth)
+                        .bind(settings.runtime.orphan_grace_minutes).bind(settings.runtime.poll_interval_minutes)
+                        .bind(settings.runtime.retention_days).bind(settings.runtime.log_retention_days).bind(actor).bind(now)
                         .execute(&mut *tx).await?;
                     sqlx::query("INSERT INTO audit_log (ts, actor, event_type, detail) VALUES ($1, $2, $3, $4)")
                         .bind(now).bind(actor).bind(AuditEvent::InstanceSettingsChanged.as_str())
                         .bind(change_detail(previous, settings)).execute(&mut *tx).await?;
                 }
                 tx.commit().await?;
+                settings
             }
-        }
-        Ok(())
+        };
+        Ok(settings)
     }
 }
 

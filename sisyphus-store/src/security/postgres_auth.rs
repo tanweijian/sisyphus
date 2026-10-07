@@ -47,6 +47,18 @@ impl PostgresAuth {
         hash: &str,
         installation_id: &str,
     ) -> Result<bool, PgError> {
+        self.create_first_admin_with_policy(username, hash, installation_id, None)
+            .await
+    }
+
+    /// Include initial runtime settings in the same one-way Setup transaction.
+    pub async fn create_first_admin_with_policy(
+        &self,
+        username: &str,
+        hash: &str,
+        installation_id: &str,
+        runtime: Option<crate::instance_settings::RuntimePolicy>,
+    ) -> Result<bool, PgError> {
         let now = now_ms();
         let mut tx = self
             .pool
@@ -64,6 +76,12 @@ impl PostgresAuth {
                 .await
                 .map_err(|e| PgError::Query(e.to_string()))?;
             return Ok(false);
+        }
+        if let Some(runtime) = runtime {
+            sqlx::query("UPDATE instance_settings SET orphan_grace_minutes=$1, poll_interval_minutes=$2, retention_days=$3, log_retention_days=$4 WHERE id=1")
+                .bind(runtime.orphan_grace_minutes).bind(runtime.poll_interval_minutes)
+                .bind(runtime.retention_days).bind(runtime.log_retention_days)
+                .execute(&mut *tx).await.map_err(|e| PgError::Query(e.to_string()))?;
         }
         let bound = sqlx::query("INSERT INTO instance_identity (id, installation_id) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET installation_id = EXCLUDED.installation_id WHERE instance_identity.installation_id = EXCLUDED.installation_id")
             .bind(installation_id).execute(&mut *tx).await.map_err(|e| PgError::Identity(e.to_string()))?;

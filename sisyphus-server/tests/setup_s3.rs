@@ -100,9 +100,11 @@ async fn build_data_backend_requires_s3_and_can_be_corrected_before_setup_comple
         restarted.build_data_backend,
         sisyphus_server::config::LogArchiveBackend::Local
     );
-    assert_eq!(restarted.log_retention_days, 7);
+    let reopened = sisyphus_store::SqliteStore::open(dir.path()).await.unwrap();
+    let runtime = reopened.instance_settings().get().await.unwrap().runtime;
+    assert_eq!(runtime.log_retention_days, 7);
     assert_eq!(
-        restarted.retention_days, 30,
+        runtime.retention_days, 30,
         "log retention is independent of artifact retention"
     );
 }
@@ -112,11 +114,9 @@ async fn cli_and_environment_backend_settings_are_read_only_and_never_persisted_
     let dir = repo_dir();
     let env = Overrides {
         build_data_backend: Some("local".into()),
-        log_retention_days: Some("11".into()),
         ..Overrides::default()
     };
     let cli = Overrides {
-        log_retention_days: Some("13".into()),
         ..Overrides::default()
     };
     let config = Config::load(
@@ -138,8 +138,6 @@ async fn cli_and_environment_backend_settings_are_read_only_and_never_persisted_
         ),
         dir.path().to_path_buf(),
         key,
-        config.poll_interval_minutes,
-        config.retention_days,
     )
     .await
     .unwrap()
@@ -160,23 +158,22 @@ async fn cli_and_environment_backend_settings_are_read_only_and_never_persisted_
     assert_eq!(described["build_data_backend"]["value"], "local");
     assert_eq!(described["build_data_backend"]["source"], "environment");
     assert_eq!(described["build_data_backend"]["editable"], false);
-    assert_eq!(described["log_retention_days"]["value"], 13);
-    assert_eq!(described["log_retention_days"]["source"], "cli");
-    assert_eq!(described["log_retention_days"]["editable"], false);
+    assert_eq!(described["log_retention_days"]["value"], 30);
+    assert_eq!(described["log_retention_days"]["source"], "default");
+    assert_eq!(described["log_retention_days"]["editable"], true);
     let before = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
 
-    for field in [r#""build_data_backend":"s3""#, r#""log_retention_days":5"#] {
-        let body = format!(r#"{{"username":"owner","password":"owner-password",{field}}}"#);
-        let rejected = req_with_cookie(
-            &app,
-            "POST",
-            "/api/v1/auth/setup/complete",
-            Some(body),
-            Some(&cookie),
-        )
-        .await;
-        assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    }
+    let rejected = req_with_cookie(
+        &app,
+        "POST",
+        "/api/v1/auth/setup/complete",
+        Some(
+            r#"{"username":"owner","password":"owner-password","build_data_backend":"s3"}"#.into(),
+        ),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(app.state.users.setup_needed().await.unwrap());
     let persisted = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
     assert_eq!(
@@ -332,8 +329,6 @@ async fn partial_environment_override_is_redacted_and_read_only() {
         ),
         dir.path().to_path_buf(),
         key,
-        config.poll_interval_minutes,
-        config.retention_days,
     )
     .await
     .unwrap()

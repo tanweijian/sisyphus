@@ -548,16 +548,14 @@ impl SetupPathResponse {
     }
 }
 
-/// A retention setting with provenance and editability. The value is the
-/// setting active for this Server run; a submitted change takes effect after
-/// restart and is never presented as active before then.
+/// Initial database retention defaults; valid submitted values apply on first activation.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SetupRetentionResponse {
-    /// Value active for this Server run.
+    /// Initial retention default.
     pub value: i64,
     /// Startup provenance.
     pub source: String,
-    /// Whether Setup may persist an override.
+    /// Whether Setup may save an initial database value.
     pub editable: bool,
     /// Whether the persisted value waits for restart.
     pub restart_required: bool,
@@ -972,6 +970,7 @@ pub(crate) fn map_identity_error(error: IdentityError) -> ApiError {
                 ValidationKind::Credentials => "凭据输入校验失败",
                 ValidationKind::Password => "密码输入校验失败",
                 ValidationKind::Smtp => "SMTP 配置校验失败",
+                ValidationKind::InstanceSettings => "实例设置校验失败",
             };
             ApiError::validation(
                 message,

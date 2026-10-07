@@ -10,7 +10,7 @@ use sqlx::{PgPool, Postgres, QueryBuilder};
 #[derive(Debug, Clone)]
 pub struct ArtifactMetadataRepo {
     pool: PgPool,
-    /// 保留期天数（config `[retention]` 合并后的全局值，默认 30，ADR-0013；
+    /// 保留期天数（数据库实例设置的当前快照，默认 30，ADR-0013；
     /// 上传完成记行的 `retention_until = 落库时刻 + 保留期`，每日清理扫描消费）。
     retention_days: i64,
 }
@@ -346,7 +346,7 @@ impl ArtifactMetadataRepo {
         Ok(())
     }
     /// 从既有池装配（表已由迁移建好）。`retention_days` 为全局保留期天数
-    /// （config `[retention]` 合并值；与日志共享 per-build 保留期，ADR-0013）。
+    /// （数据库实例设置的当前快照；旧日志共享 per-build 保留期，ADR-0013）。
     pub fn new(pool: PgPool, retention_days: i64) -> Self {
         Self {
             pool,
@@ -701,7 +701,9 @@ impl ArtifactMetadataRepo {
         // S3 新产物默认永久保留（ADR-0026）；本地仍按全局天数。
         let retention_until = match meta.backend {
             ArtifactBackend::S3 => i64::MAX,
-            ArtifactBackend::Local => now + self.retention_days * 24 * 60 * 60 * 1000,
+            ArtifactBackend::Local => {
+                now.saturating_add(self.retention_days.saturating_mul(86_400_000))
+            }
         };
         // 旧调用面没有任务归属，沿用历史 (build, name) 覆盖语义；新任务行
         // 使用完整四元组约束，允许同构建不同任务声明同名产物。

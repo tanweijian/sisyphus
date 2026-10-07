@@ -100,3 +100,5 @@ REST 端点经 `tower::ServiceExt::oneshot` 进程内驱动 `api::router`，不�
 
 - [ADR-0004](../docs/adr/0004-sqlite-sqlx-local-artifacts.md)、[ADR-0005](../docs/adr/0005-axum-rest-sse-rust-embed.md)、[ADR-0006](../docs/adr/0006-pipeline-data-model-and-execution-semantics.md)、[ADR-0008](../docs/adr/0008-scheduling-and-agent-routing.md)、[ADR-0010](../docs/adr/0010-v1-release-form-and-installation-experience.md)、[ADR-0014](../docs/adr/0014-auth-and-user-model.md)、[ADR-0015](../docs/adr/0015-secrets-and-audit-log.md)、[ADR-0019](../docs/adr/0019-server-observability.md)
 - [顶层 README](../README.md)、[CONTEXT.md](../CONTEXT.md)
+
+运行策略与保留期通过 `/api/v1/config/instance` 的 `runtime` 设置组管理：Agent 离线宽限默认 10 分钟（允许 0），新 SCM 轮询触发器默认 5 分钟，两类保留期各默认 30 天。提交完整的 `runtime` 组不会覆盖注册、metrics 或 SMTP；响应提供已保存值、当前生效快照和逐字段待重启差异。运行期间保存后重启生效，首次 Setup 保留期与首位管理员原子提交，并在同进程启用业务时直接使用。本地产物和日志归档保留期独立，S3 产物永久保留；既有触发器的周期不回写。运行策略不读取 CLI、环境变量或 config.toml，旧文件设置直接报未知字段。

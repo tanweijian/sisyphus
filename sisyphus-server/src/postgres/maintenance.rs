@@ -134,7 +134,7 @@ async fn cleanup_multipart(runtime: &Runtime) -> Result<(), sisyphus_store::data
     let persistence = runtime.persistence.read().await.clone().ok_or_else(|| {
         sisyphus_store::database::StoreError::Conflict("PostgreSQL 持久化尚未就绪".into())
     })?;
-    let repo = persistence.artifacts(runtime.config.retention_days);
+    let repo = persistence.artifacts(runtime.effective_settings.runtime.retention_days);
     sisyphus_store::artifacts::publication::ArtifactPublication::new(&repo)
         .cleanup_expired_postgres(s3.as_ref())
         .await

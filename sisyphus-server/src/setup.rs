@@ -14,6 +14,7 @@ use std::{
 
 use sisyphus_store::{
     PostgresStore, SqliteStore,
+    instance_settings::RuntimePolicy,
     object_store::{S3BackendIdentity, S3Client},
     postgres::{Connection, InstanceLock, PgError},
 };
@@ -351,8 +352,14 @@ impl Application {
                 source: config.master_key_source,
                 editable: false,
             },
-            retention_days: value(config.retention_days, config.retention_days_source),
-            log_retention_days: value(config.log_retention_days, config.log_retention_days_source),
+            retention_days: value(
+                RuntimePolicy::default().retention_days,
+                ConfigSource::Default,
+            ),
+            log_retention_days: value(
+                RuntimePolicy::default().log_retention_days,
+                ConfigSource::Default,
+            ),
             build_data_backend: value(
                 config.build_data_backend.as_str().to_owned(),
                 source(
@@ -566,6 +573,28 @@ impl Application {
         if ready && *self.prepared_choice.read().await != choice {
             return Err(validation("数据库已就绪，不能切换初始化目标", vec![]));
         }
+        let runtime = RuntimePolicy {
+            retention_days: input
+                .retention_days
+                .unwrap_or(RuntimePolicy::default().retention_days),
+            log_retention_days: input
+                .log_retention_days
+                .unwrap_or(RuntimePolicy::default().log_retention_days),
+            ..RuntimePolicy::default()
+        };
+        let issues = runtime.validation_errors();
+        if !issues.is_empty() {
+            return Err(validation(
+                "保留期超出有效范围",
+                issues
+                    .into_iter()
+                    .map(|(path, message)| ValidationIssue {
+                        path: path.into(),
+                        message: message.into(),
+                    })
+                    .collect(),
+            ));
+        }
         let (s3_patch, storage_changed) = self.validate_storage(&input).await?;
         let username = input.username.trim().to_owned();
         let hash = crate::auth::hash_password(&input.password).await;
@@ -575,7 +604,7 @@ impl Application {
         let restart_required = match (&self.backend, &choice) {
             (Backend::Sqlite(persistence), DatabaseConfig::Sqlite) => {
                 if !persistence
-                    .create_first_admin(&username, &hash)
+                    .create_first_admin_with_policy(&username, &hash, runtime)
                     .await
                     .map_err(storage_error)?
                 {
@@ -590,7 +619,7 @@ impl Application {
                     .clone()
                     .ok_or_else(|| validation("请先初始化数据库", vec![]))?;
                 if !persistence
-                    .create_first_admin(&username, &hash)
+                    .create_first_admin_with_policy(&username, &hash, runtime)
                     .await
                     .map_err(storage_error)?
                 {
@@ -609,7 +638,12 @@ impl Application {
                 let installation_id = std::fs::read_to_string(&identity_path)
                     .map_err(|error| internal("read installation id", &error))?;
                 if !store
-                    .create_first_admin(&username, &hash, installation_id.trim())
+                    .create_first_admin_with_policy(
+                        &username,
+                        &hash,
+                        installation_id.trim(),
+                        runtime,
+                    )
                     .await
                     .map_err(pg_error)?
                 {
@@ -814,33 +848,6 @@ async fn validate_storage(
     input: &CompleteInput,
 ) -> Result<(Option<crate::config::S3File>, bool), Error> {
     let mut issues = Vec::new();
-    for (path, submitted, source) in [
-        (
-            "retention_days",
-            input.retention_days,
-            config.retention_days_source,
-        ),
-        (
-            "log_retention_days",
-            input.log_retention_days,
-            config.log_retention_days_source,
-        ),
-    ] {
-        if let Some(days) = submitted {
-            if days < 1 {
-                issues.push(ValidationIssue {
-                    path: path.into(),
-                    message: "保留期天数须为大于等于 1 的整数".into(),
-                });
-            }
-            if !editable(source) {
-                issues.push(ValidationIssue {
-                    path: path.into(),
-                    message: "该值由命令行或环境变量控制，只读且不能由 Setup 覆盖".into(),
-                });
-            }
-        }
-    }
     if input.build_data_backend.is_some()
         && (config.setup_cli.build_data_backend.is_some()
             || config.setup_env.build_data_backend.is_some()
@@ -947,10 +954,7 @@ async fn validate_storage(
             }
         }
     }
-    let changed = input.retention_days.is_some()
-        || input.log_retention_days.is_some()
-        || input.build_data_backend.is_some()
-        || patch.is_some();
+    let changed = input.build_data_backend.is_some() || patch.is_some();
     Ok((patch, changed))
 }
 
@@ -974,8 +978,6 @@ fn persist_storage(
         };
         crate::config::persist_setup_settings(
             &config.config_dir.join(crate::config::CONFIG_FILE_NAME),
-            input.retention_days,
-            input.log_retention_days,
             input.build_data_backend.as_deref(),
             s3,
         )
@@ -985,7 +987,7 @@ fn persist_storage(
     Ok(None)
 }
 
-// Advanced settings still use the local config until #214/#215 move them
+// Advanced settings still use the local config until #215 moves them
 // into instance_settings. Keep failed completion and interrupted transactions
 // from leaving those settings behind in the meantime.
 struct StorageChange {

@@ -21,11 +21,11 @@ pub const DEFAULT_LOG_LEVEL: &str = "info";
 /// 日志格式默认值：stdout JSON（ADR-0019）。
 pub const DEFAULT_LOG_FORMAT: &str = "json";
 /// orphan 宽限默认值（分钟，ADR-0008：Agent 离线后运行中任务 unknown 宽限
-/// 超时判失败；默认 10 分钟，config `[scheduler]` 可覆盖）。
+/// 超时判失败；默认 10 分钟，数据库实例设置可修改）。
 pub const DEFAULT_ORPHAN_GRACE_MINUTES: i64 = 10;
 /// poll 触发器轮询节奏默认值（分钟，ADR-0016 票 #14 已定：项目级默认 5
-/// 分钟）。新建 poll 触发器未显式给节奏时取此默认值，进触发器 spec；config
-/// `[triggers]` 可覆盖。
+/// 分钟）。新建 poll 触发器未显式给节奏时取此默认值，进触发器 spec；
+/// 数据库实例设置可修改。
 pub const DEFAULT_POLL_INTERVAL_MINUTES: i64 = 5;
 /// 单文件产物默认上限（GiB，票 #124）。
 pub const DEFAULT_ARTIFACT_SINGLE_FILE_LIMIT_GIB: u64 = 10;
@@ -159,21 +159,6 @@ pub struct Config {
     pub master_key_path: PathBuf,
     /// Source of the configured master-key path (the default is data-dir relative).
     pub master_key_source: ConfigSource,
-    /// orphan 宽限分钟（ADR-0008：Agent 离线后运行中任务 unknown 的宽限；
-    /// 默认 10 分钟）。
-    pub orphan_grace_minutes: i64,
-    /// poll 触发器轮询节奏默认分钟（ADR-0016：项目级默认 5 分钟；新建 poll
-    /// 触发器未显式给节奏时取此值，进触发器 spec）。
-    pub poll_interval_minutes: i64,
-    /// 日志与产物共享的 per-build 保留期天数（ADR-0013/0004：默认 30 天，
-    /// 每日低频扫描清理过期构建的日志 chunk 与产物，构建记录永久保留）。
-    pub retention_days: i64,
-    /// Source of the effective local-artifact retention setting.
-    pub retention_days_source: ConfigSource,
-    /// 独立日志归档保留期，默认从 attempt 执行结束起 30 天。
-    pub log_retention_days: i64,
-    /// Source of the effective log-archive retention setting.
-    pub log_retention_days_source: ConfigSource,
     /// 可选自托管 S3 兼容后端（ADR-0026：未配置时制品库入口不可用）。
     pub s3: Option<S3Config>,
     /// New builds pin this destination for both artifacts and log archives.
@@ -201,10 +186,6 @@ pub struct Overrides {
     pub log_format: Option<String>,
     /// 主密钥文件路径覆盖（文本形态；相对路径按相对数据目录解析）。
     pub master_key_path: Option<String>,
-    /// 保留期天数覆盖（文本形态；整数语义在 merge 缝收口，ADR-0013）。
-    pub retention_days: Option<String>,
-    /// 日志归档保留期覆盖。
-    pub log_retention_days: Option<String>,
     /// S3 endpoint 覆盖。
     pub s3_endpoint: Option<String>,
     /// S3 region 覆盖。
@@ -242,86 +223,15 @@ impl std::fmt::Debug for Overrides {
     }
 }
 
-/// 覆盖层与文件层的保留期天数统一合并：CLI > env > 文件 > 默认（票 #78，
-/// ADR-0013 全链可配——与 orphan/poll 不同，保留期按 Spec 明确进优先级链）。
-/// CLI/env 层是文本（整数语义在此收口）、文件层是原生 toml 整数，两层
-/// 皆须 >= 1——非法取值启动失败（不静默取默认：运维旋钮拼错必须暴露）。
-fn merge_retention_days(
-    cli: &Option<String>,
-    env: &Option<String>,
-    file: Option<i64>,
-) -> Result<i64, ConfigError> {
-    if let Some(days) = file
-        && days < 1
-    {
-        return Err(ConfigError::InvalidLogValue(format!(
-            "保留期天数须 >= 1，得到：{days}"
-        )));
-    }
-    match cli
-        .clone()
-        .or_else(|| env.clone())
-        .map(|s| parse_days(&s))
-        .transpose()?
-    {
-        Some(days) => Ok(days),
-        None => Ok(file.unwrap_or(DEFAULT_RETENTION_DAYS)),
-    }
-}
-
-fn retention_source(cli: &Option<String>, env: &Option<String>, file: Option<i64>) -> ConfigSource {
-    if cli.is_some() {
-        ConfigSource::Cli
-    } else if env.is_some() {
-        ConfigSource::Environment
-    } else if file.is_some() {
-        ConfigSource::File
-    } else {
-        ConfigSource::Default
-    }
-}
-
-/// Persist Setup-owned retention settings without copying CLI/environment values.
-///
-/// The document is parsed as a generic TOML value so unrelated sections and keys
-/// survive the update. A same-directory temporary file is flushed before the
-/// rename, which gives readers either the old or the new complete document.
-pub fn persist_retention_settings(
-    path: &Path,
-    retention_days: Option<i64>,
-    log_retention_days: Option<i64>,
-) -> Result<(), ConfigError> {
-    persist_setup_settings(path, retention_days, log_retention_days, None, None)
-}
-
 /// Atomically persist only the storage fields submitted by Setup.
 pub fn persist_setup_settings(
     path: &Path,
-    retention_days: Option<i64>,
-    log_retention_days: Option<i64>,
     build_data_backend: Option<&str>,
     s3: Option<&S3File>,
 ) -> Result<(), ConfigError> {
-    if retention_days.is_none()
-        && log_retention_days.is_none()
-        && build_data_backend.is_none()
-        && s3.is_none()
-    {
+    if build_data_backend.is_none() && s3.is_none() {
         return Ok(());
     }
-    for (name, value) in [
-        ("retention_days", retention_days),
-        ("log_retention_days", log_retention_days),
-    ] {
-        if let Some(days) = value
-            && days < 1
-        {
-            return Err(ConfigError::InvalidLogValue(format!(
-                "{name} 保留期天数须 >= 1，得到：{days}"
-            )));
-        }
-    }
-
     let mut document = if path.is_file() {
         let text = std::fs::read_to_string(path)?;
         toml::from_str::<toml::Value>(&text).map_err(|e| ConfigError::InvalidToml(e.to_string()))?
@@ -331,19 +241,6 @@ pub fn persist_setup_settings(
     let root = document
         .as_table_mut()
         .ok_or_else(|| ConfigError::InvalidToml("config.toml 根必须是表".into()))?;
-    if retention_days.is_some() || log_retention_days.is_some() {
-        let retention = root
-            .entry("retention".to_string())
-            .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
-            .as_table_mut()
-            .ok_or_else(|| ConfigError::InvalidToml("[retention] 必须是表".into()))?;
-        if let Some(days) = retention_days {
-            retention.insert("retention_days".into(), toml::Value::Integer(days));
-        }
-        if let Some(days) = log_retention_days {
-            retention.insert("log_retention_days".into(), toml::Value::Integer(days));
-        }
-    }
     if build_data_backend.is_some() || s3.is_some() {
         let storage = root
             .entry("storage".to_string())
@@ -486,19 +383,6 @@ pub(crate) fn atomic_replace_config(temp: &Path, destination: &Path) -> std::io:
     }
 }
 
-/// 覆盖层文本的天数解析：正整数（>= 1）；非法取值报错（防手误静默失效）。
-fn parse_days(value: &str) -> Result<i64, ConfigError> {
-    match value.trim().parse::<i64>() {
-        Ok(days) if days >= 1 => Ok(days),
-        Ok(_) => Err(ConfigError::InvalidLogValue(format!(
-            "保留期天数须 >= 1，得到：{value}"
-        ))),
-        Err(_) => Err(ConfigError::InvalidLogValue(format!(
-            "保留期天数非法：{value}（期望正整数）"
-        ))),
-    }
-}
-
 /// config.toml 文件层。
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -515,15 +399,6 @@ pub struct FileConfig {
     /// `[auth]` 段。
     #[serde(default)]
     pub auth: AuthFile,
-    /// `[scheduler]` 段（ADR-0008：调度时间语义）。
-    #[serde(default)]
-    pub scheduler: SchedulerFile,
-    /// `[triggers]` 段（ADR-0016：触发器节奏默认）。
-    #[serde(default)]
-    pub triggers: TriggersFile,
-    /// `[retention]` 段（ADR-0013：日志与产物共享 per-build 保留期）。
-    #[serde(default)]
-    pub retention: RetentionFile,
     /// `[storage]` 段（ADR-0026：可选 S3 兼容后端）。
     #[serde(default)]
     pub storage: StorageFile,
@@ -556,38 +431,6 @@ pub struct AuthFile {
     /// 主密钥文件路径（相对路径按相对数据目录解析；默认数据目录内
     /// `master.key`，ADR-0015：可改到独立卷做运维纵深）。
     pub master_key_path: Option<PathBuf>,
-}
-
-/// `[scheduler]` 段（ADR-0008：调度时间语义；B2c-T4 起）。
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SchedulerFile {
-    /// orphan 宽限分钟（Agent 离线后运行中任务 unknown 的宽限，超时判失败；
-    /// 默认 10 分钟）。
-    pub orphan_grace_minutes: Option<i64>,
-}
-
-/// `[triggers]` 段（ADR-0016，票 B2c-T6：触发器节奏默认；新建触发器未显式
-/// 给值时取此）。无 CLI/env 覆盖层——节奏是触发器级配置的默认底，非
-/// 运行时调度旋钮。
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TriggersFile {
-    /// poll 触发器轮询节奏默认分钟（项目级默认 5 分钟，ADR-0016 票 #14）。
-    pub poll_interval_minutes: Option<i64>,
-}
-
-/// `[retention]` 段（ADR-0013，票 #78：日志与产物共享 per-build 保留期）。
-/// 优先级链 CLI > env > 文件 > 默认（Spec 明确进链；merge 在
-/// [`merge_retention_days`] 收口）。
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RetentionFile {
-    /// per-build 保留期天数（默认 30 天；每日低频扫描清理过期构建的日志
-    /// chunk 与产物文件 + 元数据，构建记录永久保留）。
-    pub retention_days: Option<i64>,
-    /// 日志归档独立保留期（默认 30）。
-    pub log_retention_days: Option<i64>,
 }
 
 /// `[storage]` 段（ADR-0026：可选对象存储后端）。
@@ -719,22 +562,7 @@ format = "json"
 # （含密钥文件）无解。相对路径按相对数据目录解析，修改后重启生效）
 # master_key_path = "/secure/volume/master.key"
 
-[scheduler]
-# orphan 宽限分钟（Agent 离线后运行中任务 unknown 的宽限，超时未恢复判失败，ADR-0008；
-# 默认 10 分钟）
-orphan_grace_minutes = 10
-
-[triggers]
-# poll 触发器轮询节奏默认分钟（项目级默认 5 分钟，ADR-0016）：新建 poll 触发器
-# 未显式给节奏时取此值，进触发器 spec；cron 触发器按各自表达式节奏，不取此值。
-poll_interval_minutes = 5
-
-[retention]
-# 日志与产物共享的 per-build 保留期天数（默认 30 天，ADR-0013）：每日低频扫描
-# 清理过期构建的日志 chunk 与产物文件 + 元数据（含空目录回收）；构建记录
-# （状态/号/时长）永久保留。删产物不碰 backups/ 迁移备份目录。
-retention_days = 30
-log_retention_days = 30
+# Agent 离线宽限、SCM 默认轮询周期和两类保留期由管理页面保存到数据库。
 
 # metrics 鉴权由管理页面保存到数据库，默认启用，重启生效。
 
@@ -821,8 +649,6 @@ impl Overrides {
             log_format: get("SISYPHUS_LOG_FORMAT"),
 
             master_key_path: get("SISYPHUS_MASTER_KEY_PATH"),
-            retention_days: get("SISYPHUS_RETENTION_DAYS"),
-            log_retention_days: get("SISYPHUS_LOG_RETENTION_DAYS"),
 
             s3_endpoint: get("SISYPHUS_S3_ENDPOINT"),
             s3_region: get("SISYPHUS_S3_REGION"),
@@ -909,47 +735,6 @@ pub fn merge(
         return Err(ConfigError::InvalidLogValue(log_level));
     }
 
-    // orphan 宽限分钟：文件层可配，无 CLI/env 覆盖层（默认 10，ADR-0008）。
-    // 负值/0 按 0 处理（宽限即时判败——调用侧 max(0) 收口）。
-    let orphan_grace_minutes = file
-        .scheduler
-        .orphan_grace_minutes
-        .unwrap_or(DEFAULT_ORPHAN_GRACE_MINUTES)
-        .max(0);
-
-    // poll 节奏默认分钟：文件层可配，无 CLI/env 覆盖层（默认 5，ADR-0016
-    // 票 #14）。负值/0 按 1 处理（最少 1 分钟——调用侧 max(1) 收口，
-    // 0 分钟轮询会忙轮，无意义）。
-    let poll_interval_minutes = file
-        .triggers
-        .poll_interval_minutes
-        .unwrap_or(DEFAULT_POLL_INTERVAL_MINUTES)
-        .max(1);
-
-    // 保留期天数：CLI > env > 文件 > 默认（票 #78，Spec 明确进优先级链，
-    // ADR-0013 默认 30 天）。CLI/env 层是文本、文件层是原生 toml 整数，
-    // 整数语义在 [`merge_retention_days`] 统一收口；非法取值启动失败。
-    let retention_days = merge_retention_days(
-        &cli.retention_days,
-        &env.retention_days,
-        file.retention.retention_days,
-    )?;
-    let log_retention_days = merge_retention_days(
-        &cli.log_retention_days,
-        &env.log_retention_days,
-        file.retention.log_retention_days,
-    )?;
-    let retention_days_source = retention_source(
-        &cli.retention_days,
-        &env.retention_days,
-        file.retention.retention_days,
-    );
-    let log_retention_days_source = retention_source(
-        &cli.log_retention_days,
-        &env.log_retention_days,
-        file.retention.log_retention_days,
-    );
-
     let s3 = merge_s3(&data_dir, cli, env, file)?;
     let selected = pick(
         &cli.build_data_backend,
@@ -1007,12 +792,6 @@ pub fn merge(
         log_format,
         master_key_path,
         master_key_source,
-        orphan_grace_minutes,
-        poll_interval_minutes,
-        retention_days,
-        retention_days_source,
-        log_retention_days,
-        log_retention_days_source,
         s3,
         build_data_backend,
         artifact_transfer_limits,
@@ -1380,61 +1159,11 @@ mod tests {
             PathBuf::from("/tmp/data").join(MASTER_KEY_FILE_NAME),
             "主密钥默认落数据目录内"
         );
-        assert_eq!(
-            cfg.orphan_grace_minutes, DEFAULT_ORPHAN_GRACE_MINUTES,
-            "orphan 宽限默认 10 分钟（ADR-0008）"
-        );
-        assert_eq!(
-            cfg.poll_interval_minutes, DEFAULT_POLL_INTERVAL_MINUTES,
-            "poll 节奏默认 5 分钟（ADR-0016）"
-        );
-        assert_eq!(
-            cfg.retention_days, DEFAULT_RETENTION_DAYS,
-            "日志/产物保留期默认 30 天（ADR-0013）"
-        );
         assert!(cfg.s3.is_none(), "未配置 S3 时后端为空");
         assert_eq!(
             cfg.artifact_transfer_limits,
             ArtifactTransferLimits::default(),
             "#124 默认单文件 10 GiB、单任务 20 GiB，并使用默认分段参数"
-        );
-    }
-
-    #[test]
-    fn log_retention_is_independent_of_artifact_retention() {
-        let file = parse_toml("[retention]\nretention_days = 7\n").unwrap();
-        let cfg = merge(
-            crate::directories::Directories {
-                config: PathBuf::from("data"),
-                data: PathBuf::from("data"),
-                config_source: crate::config::ConfigSource::Default,
-                data_source: crate::config::ConfigSource::Default,
-            },
-            &Overrides::default(),
-            &Overrides::default(),
-            &file,
-        )
-        .unwrap();
-        assert_eq!(cfg.log_retention_days, 30);
-        let cli = Overrides {
-            log_retention_days: Some("14".into()),
-            ..Default::default()
-        };
-        assert_eq!(
-            merge(
-                crate::directories::Directories {
-                    config: PathBuf::from("data"),
-                    data: PathBuf::from("data"),
-                    config_source: crate::config::ConfigSource::Default,
-                    data_source: crate::config::ConfigSource::Default,
-                },
-                &cli,
-                &Overrides::default(),
-                &file
-            )
-            .unwrap()
-            .log_retention_days,
-            14
         );
     }
 
@@ -1519,157 +1248,6 @@ mod tests {
         ));
     }
 
-    /// 票 #78：`[retention] retention_days` 文件层可配（与日志/产物共享
-    /// per-build 保留期，默认 30 天）；CLI > env > 文件 > 默认全链可配
-    /// （Spec 明确进优先级链）；非法取值启动失败；未知字段拒绝。
-    #[test]
-    fn retention_days_merges_priority_chain_and_validates() {
-        let file = FileConfig {
-            retention: RetentionFile {
-                retention_days: Some(14),
-                ..Default::default()
-            },
-            ..FileConfig::default()
-        };
-        let cfg = merge(
-            crate::directories::Directories {
-                config: PathBuf::from("/tmp/data"),
-                data: PathBuf::from("/tmp/data"),
-                config_source: crate::config::ConfigSource::Default,
-                data_source: crate::config::ConfigSource::Default,
-            },
-            &Overrides::default(),
-            &Overrides::default(),
-            &file,
-        )
-        .expect("文件层保留期");
-        assert_eq!(cfg.retention_days, 14);
-
-        // CLI > env > 文件。
-        let cli = Overrides {
-            retention_days: Some("60".into()),
-            ..Overrides::default()
-        };
-        let env = Overrides {
-            retention_days: Some("45".into()),
-            ..Overrides::default()
-        };
-        let cfg = merge(
-            crate::directories::Directories {
-                config: PathBuf::from("/tmp/data"),
-                data: PathBuf::from("/tmp/data"),
-                config_source: crate::config::ConfigSource::Default,
-                data_source: crate::config::ConfigSource::Default,
-            },
-            &cli,
-            &env,
-            &file,
-        )
-        .expect("CLI 层");
-        assert_eq!(cfg.retention_days, 60, "CLI 压过 env 与文件");
-        let cfg = merge(
-            crate::directories::Directories {
-                config: PathBuf::from("/tmp/data"),
-                data: PathBuf::from("/tmp/data"),
-                config_source: crate::config::ConfigSource::Default,
-                data_source: crate::config::ConfigSource::Default,
-            },
-            &Overrides::default(),
-            &env,
-            &file,
-        )
-        .expect("env 层");
-        assert_eq!(cfg.retention_days, 45, "env 压过文件");
-
-        // 文件层非法取值（<=0）→ 报错不静默（运维旋钮拼错必须暴露）。
-        let file_zero = FileConfig {
-            retention: RetentionFile {
-                retention_days: Some(0),
-                ..Default::default()
-            },
-            ..FileConfig::default()
-        };
-        assert!(matches!(
-            merge(
-                crate::directories::Directories {
-                    config: PathBuf::from("/tmp/data"),
-                    data: PathBuf::from("/tmp/data"),
-                    config_source: crate::config::ConfigSource::Default,
-                    data_source: crate::config::ConfigSource::Default,
-                },
-                &Overrides::default(),
-                &Overrides::default(),
-                &file_zero
-            ),
-            Err(ConfigError::InvalidLogValue(_))
-        ));
-
-        // CLI/env 层非法文本 → 报错。
-        let bad = Overrides {
-            retention_days: Some("abc".into()),
-            ..Overrides::default()
-        };
-        assert!(matches!(
-            merge(
-                crate::directories::Directories {
-                    config: PathBuf::from("/tmp/data"),
-                    data: PathBuf::from("/tmp/data"),
-                    config_source: crate::config::ConfigSource::Default,
-                    data_source: crate::config::ConfigSource::Default,
-                },
-                &bad,
-                &Overrides::default(),
-                &FileConfig::default()
-            ),
-            Err(ConfigError::InvalidLogValue(_))
-        ));
-
-        // 未知字段拒绝（deny_unknown_fields）。
-        assert!(matches!(
-            parse_toml("[retention]\nretention_days_x = 5\n"),
-            Err(ConfigError::InvalidToml(_))
-        ));
-    }
-
-    #[test]
-    fn setup_retention_persistence_is_atomic_in_scope_and_keeps_unrelated_config() {
-        let dir = crate::test_tempdir::tempdir().expect("data dir");
-        let path = dir.path().join(CONFIG_FILE_NAME);
-        std::fs::write(
-            &path,
-            "[server]\nrest_addr = '127.0.0.1:9000'\n\n[retention]\nretention_days = 7\n",
-        )
-        .expect("config");
-
-        persist_retention_settings(&path, Some(14), Some(21)).expect("persist");
-        let file = parse_toml(&std::fs::read_to_string(&path).expect("read")).expect("parse");
-        assert_eq!(file.server.rest_addr.as_deref(), Some("127.0.0.1:9000"));
-        assert_eq!(file.retention.retention_days, Some(14));
-        assert_eq!(file.retention.log_retention_days, Some(21));
-        assert!(
-            !std::fs::read_dir(dir.path())
-                .unwrap()
-                .filter_map(Result::ok)
-                .any(|entry| entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(".config.toml.tmp-"))
-        );
-    }
-
-    #[test]
-    fn setup_retention_persistence_rejects_non_positive_values_without_writing() {
-        let dir = crate::test_tempdir::tempdir().expect("data dir");
-        let path = dir.path().join(CONFIG_FILE_NAME);
-        std::fs::write(&path, "[retention]\nretention_days = 7\n").expect("config");
-        let before = std::fs::read_to_string(&path).expect("read");
-        assert!(matches!(
-            persist_retention_settings(&path, Some(0), None),
-            Err(ConfigError::InvalidLogValue(_))
-        ));
-        assert_eq!(std::fs::read_to_string(path).expect("read"), before);
-    }
-
     #[test]
     fn cli_beats_env_beats_file_beats_default() {
         let cli = Overrides {
@@ -1698,9 +1276,6 @@ mod tests {
             auth: AuthFile {
                 master_key_path: Some("/vol/file.key".into()),
             },
-            scheduler: SchedulerFile::default(),
-            triggers: TriggersFile::default(),
-            retention: RetentionFile::default(),
 
             storage: StorageFile::default(),
         };
@@ -1838,18 +1413,6 @@ mod tests {
         assert_eq!(cfg.grpc_addr, DEFAULT_GRPC_ADDR);
         assert_eq!(cfg.log_level, DEFAULT_LOG_LEVEL);
         assert_eq!(cfg.log_format, LogFormat::Json);
-        assert_eq!(
-            cfg.orphan_grace_minutes, DEFAULT_ORPHAN_GRACE_MINUTES,
-            "样例值与内置默认一致（orphan 宽限）"
-        );
-        assert_eq!(
-            cfg.poll_interval_minutes, DEFAULT_POLL_INTERVAL_MINUTES,
-            "样例值与内置默认一致（poll 节奏）"
-        );
-        assert_eq!(
-            cfg.retention_days, DEFAULT_RETENTION_DAYS,
-            "样例值与内置默认一致（保留期）"
-        );
         assert!(cfg.s3.is_none(), "样例注释掉 S3，保持未配置");
 
         // 带注释：样例要能当作文档读。
@@ -1860,134 +1423,20 @@ mod tests {
         );
     }
 
-    /// 票 B2c-T4：`[scheduler] orphan_grace_minutes` 文件层可配；负值按 0
-    /// 处理（宽限即时判败）；未知字段拒绝（防手误静默失效）。
-    #[test]
-    fn scheduler_orphan_grace_merges_from_file_and_clamps_negative() {
-        let file = FileConfig {
-            scheduler: SchedulerFile {
-                orphan_grace_minutes: Some(30),
-            },
-            ..FileConfig::default()
-        };
-        let cfg = merge(
-            crate::directories::Directories {
-                config: PathBuf::from("/tmp/data"),
-                data: PathBuf::from("/tmp/data"),
-                config_source: crate::config::ConfigSource::Default,
-                data_source: crate::config::ConfigSource::Default,
-            },
-            &Overrides::default(),
-            &Overrides::default(),
-            &file,
-        )
-        .expect("文件层 orphan 宽限");
-        assert_eq!(cfg.orphan_grace_minutes, 30);
-
-        // 负值/0 按 0（宽限即时判败——调用侧 max(0) 收口）。
-        let file_zero = FileConfig {
-            scheduler: SchedulerFile {
-                orphan_grace_minutes: Some(-5),
-            },
-            ..FileConfig::default()
-        };
-        let cfg = merge(
-            crate::directories::Directories {
-                config: PathBuf::from("/tmp/data"),
-                data: PathBuf::from("/tmp/data"),
-                config_source: crate::config::ConfigSource::Default,
-                data_source: crate::config::ConfigSource::Default,
-            },
-            &Overrides::default(),
-            &Overrides::default(),
-            &file_zero,
-        )
-        .expect("负值按 0");
-        assert_eq!(cfg.orphan_grace_minutes, 0);
-
-        // 未知字段拒绝（deny_unknown_fields）。
-        assert!(matches!(
-            parse_toml("[scheduler]\norphan_grace = 5\n"),
-            Err(ConfigError::InvalidToml(_))
-        ));
-    }
-
-    /// 票 B2c-T6：`[triggers] poll_interval_minutes` 文件层可配；负值/0 按 1
-    /// 处理（最少 1 分钟——0 分钟会忙轮，无意义）；未知字段拒绝。
-    #[test]
-    fn triggers_poll_interval_merges_from_file_and_clamps_non_positive() {
-        let file = FileConfig {
-            triggers: TriggersFile {
-                poll_interval_minutes: Some(15),
-            },
-            ..FileConfig::default()
-        };
-        let cfg = merge(
-            crate::directories::Directories {
-                config: PathBuf::from("/tmp/data"),
-                data: PathBuf::from("/tmp/data"),
-                config_source: crate::config::ConfigSource::Default,
-                data_source: crate::config::ConfigSource::Default,
-            },
-            &Overrides::default(),
-            &Overrides::default(),
-            &file,
-        )
-        .expect("文件层 poll 节奏");
-        assert_eq!(cfg.poll_interval_minutes, 15);
-
-        // 负值/0 按 1（调用侧 max(1) 收口——0 分钟轮询会忙轮）。
-        let file_zero = FileConfig {
-            triggers: TriggersFile {
-                poll_interval_minutes: Some(0),
-            },
-            ..FileConfig::default()
-        };
-        let cfg = merge(
-            crate::directories::Directories {
-                config: PathBuf::from("/tmp/data"),
-                data: PathBuf::from("/tmp/data"),
-                config_source: crate::config::ConfigSource::Default,
-                data_source: crate::config::ConfigSource::Default,
-            },
-            &Overrides::default(),
-            &Overrides::default(),
-            &file_zero,
-        )
-        .expect("0 按 1");
-        assert_eq!(cfg.poll_interval_minutes, 1);
-
-        let file_neg = FileConfig {
-            triggers: TriggersFile {
-                poll_interval_minutes: Some(-3),
-            },
-            ..FileConfig::default()
-        };
-        let cfg = merge(
-            crate::directories::Directories {
-                config: PathBuf::from("/tmp/data"),
-                data: PathBuf::from("/tmp/data"),
-                config_source: crate::config::ConfigSource::Default,
-                data_source: crate::config::ConfigSource::Default,
-            },
-            &Overrides::default(),
-            &Overrides::default(),
-            &file_neg,
-        )
-        .expect("负值按 1");
-        assert_eq!(cfg.poll_interval_minutes, 1);
-
-        // 未知字段拒绝（deny_unknown_fields）。
-        assert!(matches!(
-            parse_toml("[triggers]\npoll_cadence = 5\n"),
-            Err(ConfigError::InvalidToml(_))
-        ));
-    }
-
     #[test]
     fn invalid_toml_and_unknown_field_are_rejected() {
         assert!(parse_toml("[auth]\nregistration_enabled = true\n").is_err());
         assert!(parse_toml("[metrics]\nauth = false\n").is_err());
+        for old in [
+            "[retention]\nretention_days=7",
+            "[scheduler]\norphan_grace_minutes=0",
+            "[triggers]\npoll_interval_minutes=13",
+        ] {
+            assert!(
+                parse_toml(old).is_err(),
+                "removed instance settings are not imported: {old}"
+            );
+        }
         assert!(matches!(
             parse_toml("==== not toml"),
             Err(ConfigError::InvalidToml(_))

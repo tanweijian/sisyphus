@@ -255,6 +255,19 @@ impl PostgresStore {
         self.auth.bind_installation(installation_id).await
     }
 
+    /// Include initial runtime policy in the first-administrator transaction.
+    pub async fn create_first_admin_with_policy(
+        &self,
+        username: &str,
+        hash: &str,
+        installation_id: &str,
+        runtime: crate::instance_settings::RuntimePolicy,
+    ) -> Result<bool, PgError> {
+        self.auth
+            .create_first_admin_with_policy(username, hash, installation_id, Some(runtime))
+            .await
+    }
+
     /// Atomically create the first administrator and bind this installation ID.
     pub async fn create_first_admin(
         &self,

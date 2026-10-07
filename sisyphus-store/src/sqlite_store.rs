@@ -264,6 +264,19 @@ impl SqliteStore {
             .await?
             .is_some())
     }
+    /// Atomically persist initial runtime policy with the first administrator.
+    pub async fn create_first_admin_with_policy(
+        &self,
+        username: &str,
+        password_hash: &str,
+        runtime: crate::instance_settings::RuntimePolicy,
+    ) -> Result<bool, StoreError> {
+        Ok(self
+            .users
+            .create_first_admin_with_policy(username, password_hash, Some(runtime))
+            .await?
+            .is_some())
+    }
     /// Agent registration and dispatch eligibility.
     pub fn agents(&self) -> agents::AgentRepo {
         agents::AgentRepo::new(self.pool().clone())

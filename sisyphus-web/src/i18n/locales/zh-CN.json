@@ -78,16 +78,17 @@
     },
     "buildDataBackend": "构建产物与日志归档存储位置",
     "retentionTitle": "保留期",
-    "retentionDesc": "本地产物和日志归档的保留期可以写入 config.toml；S3 产物仍按永久保留规则处理。",
+    "retentionDesc": "本地产物和日志归档的保留期保存到数据库；S3 产物仍按永久保留规则处理。",
     "retentionDays": "本地产物保留期（天）",
     "logRetentionDays": "日志归档保留期（天）",
-    "retentionRestart": "提交后会写入持久配置，但当前 Server 仍使用上面标注的生效值；重启 Server 后新设置才会启用。",
-    "retentionInvalid": "保留期必须是大于等于 1 的整数。",
+    "retentionRestart": "有效保留期在完成引导后立即用于首次业务启用，无需重启。",
+    "retentionInvalid": "保留期必须为 1 到 106751991167 的整数天数。",
     "changePaths": "如需调整配置目录或数据目录，请在启动前设置 --config-dir / SISYPHUS_CONFIG_DIR 或 --data-dir / SISYPHUS_DATA_DIR；config.toml 保存在上方显示的配置目录；主密钥路径可通过 --master-key-path、SISYPHUS_MASTER_KEY_PATH 或 config.toml 调整。修改启动路径后重启 Server 才会生效。",
     "step1Title": "管理员",
     "step1Desc": "创建首位超级管理员。完成后请使用所选用户名和密码登录。",
     "submitting": "提交中…",
-    "createAdmin": "创建管理员"
+    "createAdmin": "创建管理员",
+    "initialValue": "初始默认值"
   },
   "projects": {
     "name": "项目名",
@@ -1030,7 +1031,7 @@
   },
   "instanceSettings": {
     "title": "实例设置",
-    "description": "设置保存在数据库中；注册和 Metrics 修改需重启，SMTP 修改立即生效。",
+    "description": "设置保存在数据库中；注册、Metrics、运行策略与保留期修改需重启，SMTP 修改立即生效。",
     "adminOnly": "仅全局管理员可管理实例设置。",
     "retry": "重试",
     "restartRequired": "已保存设置与当前生效值不同，需要重启 Server。",
@@ -1049,6 +1050,18 @@
     "pending": "待重启",
     "applied": "已生效",
     "save": "保存设置",
-    "refresh": "刷新"
+    "refresh": "刷新",
+    "runtimeTitle": "运行策略与保留期",
+    "runtimeDescription": "保存后重启生效。两类保留期独立；S3 产物保持永久保留。",
+    "saveRuntime": "保存运行策略",
+    "orphan_grace_minutes": "Agent 离线宽限（分钟）",
+    "orphan_grace_minutesHelp": "运行中任务离线后转为未知态，超过宽限仍未恢复则失败；0 表示立即失败。",
+    "poll_interval_minutes": "SCM 默认轮询周期（分钟）",
+    "poll_interval_minutesHelp": "只用于新建且未指定周期的 SCM 轮询触发器，既有触发器的明确周期不变。",
+    "retention_days": "本地产物保留期（天）",
+    "retention_daysHelp": "保留本地产物及旧构建日志；构建记录不删除，S3 产物永久保留。",
+    "log_retention_days": "日志归档保留期（天）",
+    "log_retention_daysHelp": "从任务 attempt 执行结束起算，独立于产物保留期，适用于本地和 S3 日志归档。",
+    "runtimeInvalid": "时长须为有效范围内的整数：离线宽限至少 0，其他值至少 1；分钟不超过 153722867280912，天数不超过 106751991167。"
   }
 }

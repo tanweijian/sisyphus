@@ -8,7 +8,10 @@ use super::{
 use crate::identity::{Application, InstanceSettingsView};
 use axum::{Json, body::Bytes, extract::State};
 use serde::Serialize;
-use sisyphus_store::{database::now_ms, instance_settings::InstanceSettings};
+use sisyphus_store::{
+    database::now_ms,
+    instance_settings::{InstanceSettings, InstanceSettingsUpdate},
+};
 use utoipa::ToSchema;
 
 /// Saved values and the current process snapshot, compared on every read.
@@ -16,7 +19,7 @@ use utoipa::ToSchema;
 pub struct InstanceSettingsResponse {
     /// Persisted settings that will be used on next startup.
     pub saved: InstanceSettings,
-    /// Immutable settings used by registration and metrics in this process.
+    /// Immutable product settings used in this process.
     pub effective: InstanceSettings,
     /// Whether any saved setting differs from the effective snapshot.
     pub restart_required: bool,
@@ -56,18 +59,18 @@ pub(crate) async fn get(
     ))
 }
 
-/// Save both settings atomically with their audit; restart to apply changes.
-#[utoipa::path(put, path = "/api/v1/config/instance", tag = "config", request_body = InstanceSettings,
+/// Save submitted settings groups atomically with their audit; restart to apply changes.
+#[utoipa::path(put, path = "/api/v1/config/instance", tag = "config", request_body = InstanceSettingsUpdate,
     responses((status = 200, body = InstanceSettingsResponse, description = "已保存；当前进程继续使用有效快照，重启生效"),
         (status = 401, body = ErrorBody, description = "未认证"),
         (status = 403, body = ErrorBody, description = "权限不足或 CSRF 拒绝"),
-        (status = 422, body = ErrorBody, description = "必须提供两个布尔字段，禁止未知字段"))) ]
+        (status = 422, body = ErrorBody, description = "提供完整的设置组，禁止未知字段；时长必须在有效范围内"))) ]
 pub(crate) async fn put(
     State(app): State<Application>,
     RequireGlobalAdmin(auth): RequireGlobalAdmin,
     body: Bytes,
 ) -> Result<Json<InstanceSettingsResponse>, ApiError> {
-    let settings: InstanceSettings = parse_body(&body)?;
+    let settings: InstanceSettingsUpdate = parse_body(&body)?;
     Ok(Json(
         app.put_instance_settings(&auth.username, settings, now_ms())
             .await

@@ -6,7 +6,7 @@ import { http } from './http-singleton'
 import type { CredentialsRequest, MeResponse } from './http'
 import type {
   AgentResponse,
-  InstanceSettings,
+  InstanceSettingsUpdate,
   InstanceSettingsResponse,
   AuditEntryResponse,
   AuditQuery,
@@ -64,7 +64,7 @@ import type {
 /** 全局管理员的实例设置读写；保存后重启生效。 */
 export const instanceSettingsApi = {
   get: () => http.get<InstanceSettingsResponse>('config/instance'),
-  put: (settings: InstanceSettings) => http.put<InstanceSettingsResponse>('config/instance', { json: settings }),
+  put: (settings: InstanceSettingsUpdate) => http.put<InstanceSettingsResponse>('config/instance', { json: settings }),
 }
 
 export const smtpConfigApi = {

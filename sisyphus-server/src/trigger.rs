@@ -6,7 +6,7 @@
 //!   （内部前缀 `"0 "` 凑 6 字段秒位），[`Schedule::after`] 求 `(last, now]`
 //!   区间命中点，取最晚一个触发一次（多 missed 不补跑多份），`last_probe_at`
 //!   记命中点去重（同命中点不重触发）。
-//! - **poll**：按项目节奏轮询（默认 5 分钟，config `[triggers]`），探测经
+//! - **poll**：按项目节奏轮询（默认 5 分钟，取数据库实例设置快照），探测经
 //!   [`crate::scm::ScmProbe`] trait 缝隔离。创建/启用时记基线不触发、之后只
 //!   对新提交触发、commit-id 去重；探测失败记 `last_probe_error`、按节奏
 //!   重试、不自动禁用（ADR-0016）。
@@ -77,7 +77,7 @@ pub struct CronSpec {
 /// poll 触发器 spec（解析自 `triggers.spec` JSON `{"interval_minutes":N}`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PollSpec {
-    /// 轮询节奏（分钟，>= 1；默认值取 config `[triggers] poll_interval_minutes`）。
+    /// 轮询节奏（分钟，>= 1；默认值取 数据库实例设置的当前 poll_interval_minutes 快照）。
     pub interval_minutes: i64,
 }
 

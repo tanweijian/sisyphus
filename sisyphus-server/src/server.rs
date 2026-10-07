@@ -93,6 +93,7 @@ impl MultipartCleanup {
 #[derive(Debug, Clone)]
 pub struct Server {
     retention_days: i64,
+    runtime_policy: sisyphus_store::instance_settings::RuntimePolicy,
     /// Business persistence composition root.  Execution and trigger repos are
     /// obtained from here so API/Engine/Scheduler share one contract.
     pub persistence: SqliteStore,
@@ -176,7 +177,7 @@ pub struct Server {
     /// 用户自注册开关（数据库启动快照，默认关；
     /// register 端点的门，票 B2b-T4）。
     pub registration_enabled: bool,
-    /// poll 触发器轮询节奏默认分钟（config `[triggers] poll_interval_minutes`，
+    /// poll 触发器轮询节奏默认分钟（数据库实例设置的当前 poll_interval_minutes 快照，
     /// 默认 5，ADR-0016）：新建 poll 触发器未显式给节奏时取此值，进触发器
     /// spec（票 B2c-T6）。
     pub poll_interval_minutes: i64,
@@ -191,6 +192,11 @@ pub struct Server {
 }
 
 impl Server {
+    /// Immutable policy captured when business services are assembled.
+    pub fn runtime_policy(&self) -> sisyphus_store::instance_settings::RuntimePolicy {
+        self.runtime_policy
+    }
+
     /// Read and consume this run's one-shot Setup token.
     pub fn take_setup_startup_token(&self) -> Option<String> {
         self.setup_app.take_startup_token()
@@ -201,10 +207,11 @@ impl Server {
         persistence: SqliteStore,
         data_dir: PathBuf,
         master_key: MasterKey,
-        poll_interval_minutes: i64,
-        retention_days: i64,
     ) -> Result<Self, sisyphus_store::database::StoreError> {
         let effective_settings = persistence.instance_settings().get().await?;
+        let runtime_policy = effective_settings.runtime;
+        let poll_interval_minutes = runtime_policy.poll_interval_minutes;
+        let retention_days = runtime_policy.retention_days;
         let registration_enabled = effective_settings.registration_enabled;
         let metrics_auth = effective_settings.metrics_auth;
         let bus = EventBus::new();
@@ -248,6 +255,7 @@ impl Server {
             agent_sessions.clone(),
         );
         Ok(Self {
+            runtime_policy,
             retention_days,
             persistence: persistence.clone(),
             builds: persistence.builds(),
@@ -347,16 +355,12 @@ impl Server {
         config: &Config,
         master_key: MasterKey,
     ) -> Result<Self, StoreError> {
-        Ok(Self::from_persistence(
-            persistence,
-            config.data_dir.clone(),
-            master_key,
-            config.poll_interval_minutes,
-            config.retention_days,
+        Ok(
+            Self::from_persistence(persistence, config.data_dir.clone(), master_key)
+                .await?
+                .with_artifact_transfer_limits(config.artifact_transfer_limits)
+                .with_setup_paths(config),
         )
-        .await?
-        .with_artifact_transfer_limits(config.artifact_transfer_limits)
-        .with_setup_paths(config))
     }
 
     /// 启用 SQLite 后台任务和 Agent 通道。完成引导与正常启动共用同一装配，
@@ -471,8 +475,8 @@ impl Server {
     pub fn spawn_daily_cleanup(&self, config: &Config) -> tokio::task::JoinHandle<()> {
         let persistence = self.persistence.clone();
         let artifacts_root = config.data_dir.join(crate::config::ARTIFACTS_DIR);
-        let retention_days = config.retention_days;
-        let log_retention_days = config.log_retention_days;
+        let retention_days = self.runtime_policy.retention_days;
+        let log_retention_days = self.runtime_policy.log_retention_days;
         let s3 = self.s3.clone();
         tokio::spawn(async move {
             persistence

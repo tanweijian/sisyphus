@@ -149,8 +149,6 @@ async fn setup_describes_effective_environment_paths_without_persisting_them() {
         Overrides::default(),
         Overrides {
             master_key_path: Some("keys/from-env.key".into()),
-            retention_days: Some("45".into()),
-            log_retention_days: Some("55".into()),
             ..Overrides::default()
         },
     )
@@ -163,8 +161,6 @@ async fn setup_describes_effective_environment_paths_without_persisting_them() {
         ),
         data_dir.clone(),
         master_key,
-        config.poll_interval_minutes,
-        config.retention_days,
     )
     .await
     .expect("state")
@@ -189,18 +185,18 @@ async fn setup_describes_effective_environment_paths_without_persisting_them() {
     );
     assert_eq!(paths["master_key_path"]["source"], "environment");
     assert_eq!(paths["master_key_path"]["editable"], false);
-    assert_eq!(paths["retention_days"]["value"], 45);
-    assert_eq!(paths["retention_days"]["source"], "environment");
-    assert_eq!(paths["retention_days"]["editable"], false);
-    assert_eq!(paths["log_retention_days"]["value"], 55);
-    assert_eq!(paths["log_retention_days"]["editable"], false);
+    assert_eq!(paths["retention_days"]["value"], 30);
+    assert_eq!(paths["retention_days"]["source"], "default");
+    assert_eq!(paths["retention_days"]["editable"], true);
+    assert_eq!(paths["log_retention_days"]["value"], 30);
+    assert_eq!(paths["log_retention_days"]["editable"], true);
     let readonly = setup_complete(
         &app,
         r#"{ "username": "admin", "password": "admin-password-1", "retention_days": 14 }"#,
     )
     .await;
-    assert_eq!(readonly.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(app.state.users.setup_needed().await.unwrap());
+    assert_eq!(readonly.status(), StatusCode::CREATED);
+    assert!(!app.state.users.setup_needed().await.unwrap());
     let persisted = std::fs::read_to_string(data_dir.join("config.toml")).expect("config file");
     assert!(!persisted.contains("from-env.key"));
     assert!(!persisted.contains("retention_days = 45"));
@@ -250,12 +246,14 @@ async fn setup_retention_is_validated_persisted_and_loaded_after_restart() {
     .await;
     assert_eq!(complete.status(), StatusCode::CREATED);
     assert_eq!(body_json(complete).await["restart_required"], false);
-    let persisted = sisyphus_server::config::parse_toml(
-        &std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(persisted.retention.retention_days, Some(14));
-    assert_eq!(persisted.retention.log_retention_days, Some(21));
+    let persisted = app.state.instance_settings.get().await.unwrap();
+    assert_eq!(persisted.runtime.retention_days, 14);
+    assert_eq!(persisted.runtime.log_retention_days, 21);
+    assert!(
+        !std::fs::read_to_string(dir.path().join("config.toml"))
+            .unwrap()
+            .contains("[retention]")
+    );
 
     drop(app);
     let restarted = test_app_at(dir.path()).await;
@@ -532,10 +530,16 @@ async fn concurrent_setup_persists_only_the_winning_request_settings() {
     );
 
     let persisted = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
-    let document: toml::Value = toml::from_str(&persisted).unwrap();
+    assert!(!persisted.contains("[retention]"));
     assert_eq!(
-        document["retention"]["retention_days"].as_integer(),
-        Some(if first_won { 11 } else { 22 })
+        app.state
+            .instance_settings
+            .get()
+            .await
+            .unwrap()
+            .runtime
+            .retention_days,
+        if first_won { 11 } else { 22 }
     );
 }
 

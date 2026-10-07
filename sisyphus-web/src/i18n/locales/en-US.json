@@ -78,16 +78,17 @@
     },
     "buildDataBackend": "Storage for build artifacts and log archives",
     "retentionTitle": "Retention",
-    "retentionDesc": "Local artifacts and log archives can be written to config.toml. S3 artifacts keep their permanent-retention rule.",
+    "retentionDesc": "Local artifact and log archive retention is saved in the database. S3 artifacts remain permanent.",
     "retentionDays": "Local artifact retention (days)",
     "logRetentionDays": "Log archive retention (days)",
-    "retentionRestart": "The submitted values are persisted, but this Server keeps using the active values shown above until it restarts.",
-    "retentionInvalid": "Retention must be an integer greater than or equal to 1.",
+    "retentionRestart": "Valid retention values apply when business services first activate after Setup, without a restart.",
+    "retentionInvalid": "Retention must be an integer from 1 to 106751991167 days.",
     "changePaths": "To change either directory, set --config-dir / SISYPHUS_CONFIG_DIR or --data-dir / SISYPHUS_DATA_DIR before startup. config.toml is stored in the configuration directory shown above. Set the master key path with --master-key-path, SISYPHUS_MASTER_KEY_PATH, or config.toml. Restart Server after changing a startup path.",
     "step1Title": "Admin",
     "step1Desc": "Create the first Super Administrator. Sign in with your chosen username and password afterward.",
     "submitting": "Submitting…",
-    "createAdmin": "Create admin"
+    "createAdmin": "Create admin",
+    "initialValue": "initial default"
   },
   "projects": {
     "name": "Project name",
@@ -1030,7 +1031,7 @@
   },
   "instanceSettings": {
     "title": "Instance settings",
-    "description": "Settings are stored in the database. Registration and metrics changes require a restart; SMTP changes apply immediately.",
+    "description": "Settings are saved in the database. Registration, Metrics, runtime policy and retention changes apply after restart; SMTP changes apply immediately.",
     "adminOnly": "Only global administrators can manage instance settings.",
     "retry": "Retry",
     "restartRequired": "Saved settings differ from the running values. Restart Server to apply them.",
@@ -1049,6 +1050,18 @@
     "pending": "Pending restart",
     "applied": "Active",
     "save": "Save settings",
-    "refresh": "Refresh"
+    "refresh": "Refresh",
+    "runtimeTitle": "Runtime policy and retention",
+    "runtimeDescription": "Changes apply after restart. Retention periods are independent; S3 artifacts remain permanent.",
+    "saveRuntime": "Save runtime policy",
+    "orphan_grace_minutes": "Agent offline grace (minutes)",
+    "orphan_grace_minutesHelp": "Running tasks become unknown when their Agent disconnects and fail if they do not recover within this grace. Zero fails immediately.",
+    "poll_interval_minutes": "Default SCM poll interval (minutes)",
+    "poll_interval_minutesHelp": "Used only for new SCM poll triggers without an explicit interval. Existing trigger intervals stay unchanged.",
+    "retention_days": "Local artifact retention (days)",
+    "retention_daysHelp": "Retains local artifacts and legacy build logs. Build records stay available and S3 artifacts remain permanent.",
+    "log_retention_days": "Log archive retention (days)",
+    "log_retention_daysHelp": "Measured from the attempt execution end, independently of artifacts, for both local and S3 log archives.",
+    "runtimeInvalid": "Durations must be integers within the supported range: offline grace at least 0, all others at least 1; up to 153722867280912 minutes or 106751991167 days."
   }
 }

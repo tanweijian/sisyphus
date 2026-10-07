@@ -81,8 +81,6 @@ async fn harness() -> Harness {
         ),
         dir.path().to_path_buf(),
         master_key,
-        sisyphus_server::config::DEFAULT_POLL_INTERVAL_MINUTES,
-        sisyphus_server::config::DEFAULT_RETENTION_DAYS,
     )
     .await
     .expect("装配 Server");
@@ -544,6 +542,7 @@ async fn metrics_public_when_auth_disabled() {
             sisyphus_store::instance_settings::InstanceSettings {
                 registration_enabled: false,
                 metrics_auth: false,
+                ..Default::default()
             },
             "fixture",
             0,
@@ -556,8 +555,6 @@ async fn metrics_public_when_auth_disabled() {
         ),
         dir.path().to_path_buf(),
         master_key,
-        sisyphus_server::config::DEFAULT_POLL_INTERVAL_MINUTES,
-        sisyphus_server::config::DEFAULT_RETENTION_DAYS,
     )
     .await
     .expect("装配 Server");
