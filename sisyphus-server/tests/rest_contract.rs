@@ -31,6 +31,8 @@ use sisyphus_server::{
 use sisyphus_store::object_store::{S3Client, S3Config};
 use tower::ServiceExt;
 
+#[path = "rest_contract/artifact_transfer_settings.rs"]
+mod artifact_transfer_settings;
 #[path = "rest_contract/build_storage.rs"]
 mod build_storage;
 mod common;
@@ -1416,6 +1418,7 @@ async fn run_contract_suite(mut app: ContractApp) {
     transfer::run(&app, &cookie, &viewer_cookie, agent_token).await;
     instance_settings::run(&mut app, &cookie, &viewer_cookie, agent_token).await;
     smtp::run(&mut app, &cookie, &viewer_cookie, agent_token).await;
+    artifact_transfer_settings::run(&mut app, &cookie, &viewer_cookie, agent_token).await;
 
     let backup_admin = request(
         &app,

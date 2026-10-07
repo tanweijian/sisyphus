@@ -49,6 +49,66 @@ describe('实例设置：保存、当前生效和刷新后的重启状态', () =
     expect(w.find('[data-testid="restart-required"]').exists()).toBe(true)
   })
 
+  it('独立保存六项产物传输参数，保持当前生效值并在刷新后展示待重启', async () => {
+    const effective = { single_file_limit: 10737418240, task_limit: 21474836480, multipart_threshold: 104857600, multipart_part_size: 67108864, copy_object_limit: 5368709120, copy_part_size: 536870912 }
+    let saved = { ...effective }
+    let submitted: unknown
+    const response = () => {
+      const pending_restart = (Object.keys(effective) as (keyof typeof effective)[]).filter(field => saved[field] !== effective[field])
+      return { saved, effective, pending_restart, restart_required: pending_restart.length > 0 }
+    }
+    server.use(
+      http.get('/api/v1/config/artifact-transfer', () => HttpResponse.json(response())),
+      http.put('/api/v1/config/artifact-transfer', async ({ request }) => {
+        submitted = await request.json()
+        saved = submitted as typeof effective
+        return HttpResponse.json(response())
+      }),
+    )
+    const w = open()
+    await ready(w)
+    await vi.waitFor(() => expect(w.find('[data-testid="artifact-transfer-settings"] form').exists()).toBe(true))
+    const form = w.get('[data-testid="artifact-transfer-settings"]')
+    for (const [field, value] of Object.entries(effective)) expect((form.get(`input[name="${field}"]`).element as HTMLInputElement).value).toBe(String(value))
+    await form.get('input[name="single_file_limit"]').setValue(1048576)
+    await form.get('input[name="multipart_threshold"]').setValue(5242880)
+    await form.get('form').trigger('submit')
+    await vi.waitFor(() => expect(form.text()).toContain('设置已保存。'))
+    expect(submitted).toEqual({ ...effective, single_file_limit: 1048576, multipart_threshold: 5242880 })
+    expect(form.get('[data-testid="artifact-effective-single_file_limit"]').text()).toContain('10737418240')
+    expect(form.findAll('[data-testid="artifact-pending"]')).toHaveLength(2)
+    await form.get('[data-testid="artifact-refresh"]').trigger('click')
+    await vi.waitFor(() => expect(form.find('[data-testid="artifact-restart-required"]').exists()).toBe(true))
+    await vi.waitFor(() => expect(form.get('[data-testid="artifact-refresh"]').attributes('disabled')).toBeUndefined())
+    expect((w.get('input[name="registration_enabled"]').element as HTMLInputElement).checked).toBe(false)
+    server.use(http.get('/api/v1/config/artifact-transfer', () => HttpResponse.json({ saved, effective: saved, pending_restart: [], restart_required: false })))
+    await form.get('[data-testid="artifact-refresh"]').trigger('click')
+    await vi.waitFor(() => expect(form.find('[data-testid="artifact-restart-required"]').exists()).toBe(false))
+    expect(form.get('[data-testid="artifact-effective-single_file_limit"]').text()).toContain('1048576')
+  })
+
+  it('产物设置保存失败保留输入；非法组合在提交前提示', async () => {
+    let submits = 0
+    server.use(http.put('/api/v1/config/artifact-transfer', () => {
+      submits++
+      return HttpResponse.json({ code: 'INTERNAL', message: '产物设置保存失败' }, { status: 500 })
+    }))
+    const w = open()
+    await vi.waitFor(() => expect(w.find('[data-testid="artifact-transfer-settings"] form').exists()).toBe(true))
+    const form = w.get('[data-testid="artifact-transfer-settings"]')
+    await form.get('input[name="single_file_limit"]').setValue(5)
+    await form.get('input[name="task_limit"]').setValue(4)
+    await form.get('form').trigger('submit')
+    expect(form.text()).toContain('单文件限额不得大于单任务发布限额')
+    expect(submits).toBe(0)
+    await form.get('input[name="task_limit"]').setValue(6)
+    await form.get('form').trigger('submit')
+    await vi.waitFor(() => expect(form.text()).toContain('产物设置保存失败'))
+    expect((form.get('input[name="single_file_limit"]').element as HTMLInputElement).value).toBe('5')
+    expect(form.text()).not.toContain('设置已保存。')
+    expect(form.get('[data-testid="artifact-effective-single_file_limit"]').text()).toContain('10737418240')
+  })
+
   it.each([
     [422, 'VALIDATION_FAILED'],
     [403, 'CSRF_REJECTED'],

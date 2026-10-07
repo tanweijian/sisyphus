@@ -1041,7 +1041,7 @@
   },
   "instanceSettings": {
     "title": "Instance settings",
-    "description": "Settings are saved in the database. Registration, Metrics, runtime policy, retention and build storage changes apply after restart; SMTP changes apply immediately.",
+    "description": "Settings are saved in the database. Registration, Metrics, runtime policy, retention, build storage and artifact transfer changes apply after restart; SMTP changes apply immediately.",
     "adminOnly": "Only global administrators can manage instance settings.",
     "retry": "Retry",
     "restartRequired": "Saved settings differ from the running values. Restart Server to apply them.",
@@ -1073,5 +1073,26 @@
     "log_retention_days": "Log archive retention (days)",
     "log_retention_daysHelp": "Measured from the attempt execution end, independently of artifacts, for both local and S3 log archives.",
     "runtimeInvalid": "Durations must be integers within the supported range: offline grace at least 0, all others at least 1; up to 153722867280912 minutes or 106751991167 days."
+  },
+  "artifactTransferSettings": {
+    "title": "Artifact uploads and segmentation",
+    "description": "Quotas and segmentation apply after saving and restarting Server. All values are in bytes: 1 MiB = 1048576 bytes, 1 GiB = 1073741824 bytes.",
+    "bytes": "bytes",
+    "savedBytes": "Saved: {value} bytes",
+    "save": "Save artifact transfer settings",
+    "invalidRange": "Enter an integer byte count within the allowed range for each field.",
+    "invalidCombination": "The single-file quota must not exceed the job publication quota.",
+    "single_file_limit": "Single-file artifact quota",
+    "single_file_limitHelp": "1 byte to 5 TiB, no larger than the job publication quota.",
+    "task_limit": "Job publication quota",
+    "task_limitHelp": "Total file size published by one job attempt, up to 9007199254740991 bytes.",
+    "multipart_threshold": "Multipart upload threshold",
+    "multipart_thresholdHelp": "Upload files at or above this size in parts. 1 byte to 5 GiB.",
+    "multipart_part_size": "Multipart upload part size",
+    "multipart_part_sizeHelp": "5 MiB to 5 GiB; enlarged for large files to respect the S3 part count limit.",
+    "copy_object_limit": "CopyObject boundary",
+    "copy_object_limitHelp": "Use multipart copy above this size. 1 byte to 5 GiB.",
+    "copy_part_size": "Multipart copy part size",
+    "copy_part_sizeHelp": "5 MiB to 5 GiB; enlarged for large files to respect the S3 part count limit."
   }
 }

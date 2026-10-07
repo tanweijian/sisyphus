@@ -22,6 +22,7 @@
 
 pub mod agents;
 pub mod artifact_repository;
+pub mod artifact_transfer_settings;
 pub mod artifacts;
 pub mod audit;
 pub mod auth;
@@ -180,6 +181,10 @@ where
             get(instance_settings::get).put(instance_settings::put),
         )
         .route("/config/smtp", get(smtp_config::get).put(smtp_config::put))
+        .route(
+            "/config/artifact-transfer",
+            get(artifact_transfer_settings::get).put(artifact_transfer_settings::put),
+        )
         .route("/config/s3", get(s3_config::get).put(s3_config::put))
         .route(
             "/config/s3/test-connection",

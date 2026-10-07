@@ -992,6 +992,23 @@ export type InstanceSettingsUpdate =
   | { registration_enabled: boolean; metrics_auth: boolean; runtime?: RuntimePolicy }
   | { runtime: RuntimePolicy; registration_enabled?: never; metrics_auth?: never }
 
+/** Artifact quotas and S3 segmentation. Every value is an integer in bytes. */
+export interface ArtifactTransferLimits {
+  single_file_limit: number
+  task_limit: number
+  multipart_threshold: number
+  multipart_part_size: number
+  copy_object_limit: number
+  copy_part_size: number
+}
+
+export interface ArtifactTransferSettingsResponse {
+  saved: ArtifactTransferLimits
+  effective: ArtifactTransferLimits
+  pending_restart: (keyof ArtifactTransferLimits)[]
+  restart_required: boolean
+}
+
 /** SMTP is saved with the instance settings and takes effect immediately. */
 export type SmtpTls = 'none' | 'starttls' | 'implicit'
 export interface SmtpConfigResponse {

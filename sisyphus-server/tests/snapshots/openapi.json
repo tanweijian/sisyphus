@@ -2394,6 +2394,106 @@
         }
       }
     },
+    "/api/v1/config/artifact-transfer": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Read saved and effective artifact transfer settings.",
+        "operationId": "get",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactTransferSettingsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Save the complete artifact group atomically; the process snapshot stays fixed.",
+        "operationId": "put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArtifactTransferLimits"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "保存后重启生效；其他设置组不变",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactTransferSettingsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "六个整数字节字段必填；单文件不超过单任务；S3 请求不超过 5 GiB、分片至少 5 MiB、单文件不超过 5 TiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/config/instance": {
       "get": {
         "tags": [
@@ -7803,6 +7903,88 @@
           "missing",
           "unavailable"
         ]
+      },
+      "ArtifactTransferLimits": {
+        "type": "object",
+        "description": "Artifact publication quotas and S3 transfer parameters, in bytes.",
+        "required": [
+          "single_file_limit",
+          "task_limit",
+          "multipart_threshold",
+          "multipart_part_size",
+          "copy_object_limit",
+          "copy_part_size"
+        ],
+        "properties": {
+          "copy_object_limit": {
+            "type": "integer",
+            "format": "int64",
+            "description": "CopyObject boundary (1 byte through 5 GiB).",
+            "minimum": 0
+          },
+          "copy_part_size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Preferred multipart copy part size (5 MiB through 5 GiB).",
+            "minimum": 0
+          },
+          "multipart_part_size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Preferred upload part size (5 MiB through 5 GiB).",
+            "minimum": 0
+          },
+          "multipart_threshold": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Multipart upload threshold (1 byte through 5 GiB).",
+            "minimum": 0
+          },
+          "single_file_limit": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Maximum size of one artifact (1 byte through 5 TiB).",
+            "minimum": 0
+          },
+          "task_limit": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total bytes published by one job attempt (at most a JSON safe integer).",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "ArtifactTransferSettingsResponse": {
+        "type": "object",
+        "description": "Artifact settings saved for the next startup and used by this process.",
+        "required": [
+          "saved",
+          "effective",
+          "restart_required",
+          "pending_restart"
+        ],
+        "properties": {
+          "effective": {
+            "$ref": "#/components/schemas/ArtifactTransferLimits",
+            "description": "Immutable values used for actual artifact uploads and S3 copies."
+          },
+          "pending_restart": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Field names whose saved values differ from the process snapshot."
+          },
+          "restart_required": {
+            "type": "boolean",
+            "description": "Whether a restart is needed to apply any saved value."
+          },
+          "saved": {
+            "$ref": "#/components/schemas/ArtifactTransferLimits",
+            "description": "Persisted values; all six values are measured in bytes."
+          }
+        }
       },
       "ArtifactUploadGrantRequest": {
         "type": "object",

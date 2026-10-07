@@ -7,8 +7,8 @@ use std::{path::PathBuf, sync::Arc, sync::OnceLock};
 
 use sisyphus_storage::object_store::s3::S3Client;
 use sisyphus_store::instance_settings::{
-    InstanceSettings, InstanceSettingsRepo, InstanceSettingsUpdate, SmtpPasswordUpdate,
-    SmtpSettingsUpdate,
+    ArtifactTransferLimits, InstanceSettings, InstanceSettingsRepo, InstanceSettingsUpdate,
+    SmtpPasswordUpdate, SmtpSettingsUpdate,
 };
 use sisyphus_store::{
     PostgresStore, SqliteStore,
@@ -24,6 +24,13 @@ use sisyphus_store::{
 pub(crate) struct InstanceSettingsView {
     pub saved: InstanceSettings,
     pub effective: InstanceSettings,
+    pub pending_restart: Vec<&'static str>,
+}
+
+/// Saved artifact settings and the effective transfer snapshot.
+pub(crate) struct ArtifactTransferSettingsView {
+    pub saved: ArtifactTransferLimits,
+    pub effective: ArtifactTransferLimits,
     pub pending_restart: Vec<&'static str>,
 }
 
@@ -53,6 +60,7 @@ pub(crate) enum ValidationKind {
     Smtp,
     InstanceSettings,
     BuildStorage,
+    ArtifactTransfer,
 }
 
 /// 应用错误，不暴露 HTTP 或数据库驱动类型。
@@ -198,6 +206,7 @@ pub(crate) struct Application {
     backend: Backend,
     master_key: MasterKeySource,
     effective_settings: InstanceSettings,
+    effective_artifact_transfer: ArtifactTransferLimits,
     login_limiter: LoginRateLimiter,
     s3: Option<Arc<S3Client>>,
     effective_storage: sisyphus_store::instance_settings::BuildStorageSettings,
@@ -231,6 +240,7 @@ impl Application {
             backend: Backend::Sqlite(persistence),
             master_key: MasterKeySource::Ready(master_key),
             effective_settings,
+            effective_artifact_transfer: ArtifactTransferLimits::default(),
             login_limiter: LoginRateLimiter::new(),
             s3,
             effective_storage: crate::build_storage::default_storage(),
@@ -248,6 +258,7 @@ impl Application {
             backend: Backend::Postgres(persistence),
             master_key: MasterKeySource::Path(master_key_path),
             effective_settings,
+            effective_artifact_transfer: ArtifactTransferLimits::default(),
             login_limiter: LoginRateLimiter::new(),
             s3,
             effective_storage: crate::build_storage::default_storage(),
@@ -318,6 +329,67 @@ impl Application {
         )
         .await
         .map_err(store_error)
+    }
+
+    pub(crate) fn with_artifact_transfer(mut self, effective: ArtifactTransferLimits) -> Self {
+        self.effective_artifact_transfer = effective;
+        self
+    }
+
+    fn artifact_transfer_view(
+        &self,
+        saved: ArtifactTransferLimits,
+    ) -> ArtifactTransferSettingsView {
+        let effective = self.effective_artifact_transfer;
+        let pending_restart = saved
+            .fields()
+            .into_iter()
+            .zip(effective.fields())
+            .filter_map(|((field, saved), (_, active))| (saved != active).then_some(field))
+            .collect();
+        ArtifactTransferSettingsView {
+            saved,
+            effective,
+            pending_restart,
+        }
+    }
+
+    pub(crate) async fn artifact_transfer_settings(
+        &self,
+    ) -> Result<ArtifactTransferSettingsView, Error> {
+        let saved = self
+            .settings_repo()
+            .await?
+            .get_artifact_transfer()
+            .await
+            .map_err(store_error)?;
+        Ok(self.artifact_transfer_view(saved))
+    }
+
+    pub(crate) async fn put_artifact_transfer_settings(
+        &self,
+        actor: &str,
+        limits: ArtifactTransferLimits,
+        now: i64,
+    ) -> Result<ArtifactTransferSettingsView, Error> {
+        limits.validate().map_err(|errors| {
+            Error::Validation(
+                ValidationKind::ArtifactTransfer,
+                errors
+                    .into_iter()
+                    .map(|(path, message)| ValidationIssue {
+                        path: path.into(),
+                        message,
+                    })
+                    .collect(),
+            )
+        })?;
+        self.settings_repo()
+            .await?
+            .set_artifact_transfer(limits, actor, now)
+            .await
+            .map_err(store_error)?;
+        Ok(self.artifact_transfer_view(limits))
     }
 
     async fn settings_repo(&self) -> Result<InstanceSettingsRepo, Error> {

@@ -8,6 +8,8 @@ use utoipa::ToSchema;
 
 pub(crate) mod build_storage;
 pub use build_storage::BuildStorageSettings;
+mod artifact_transfer;
+pub use artifact_transfer::ArtifactTransferLimits;
 
 /// An encrypted credential update; retention is resolved under the row lock.
 pub enum SmtpPasswordUpdate {

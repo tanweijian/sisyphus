@@ -13,6 +13,7 @@ import { runtimeDefaults, runtimeFields, validRuntimePolicy, validRetentionDays 
 //   事件；页面动作同步落审计条目（ADR-0015 语义闭环）。
 
 import { http, HttpResponse, delay } from 'msw'
+import { artifactTransferFields, artifactTransferValidationIssues } from '@/utils/artifactTransferSettings'
 
 import { AUDIT_EVENTS, type AuditEventDto, type BuildStatusDto } from '@/api/types'
 import type {
@@ -261,6 +262,22 @@ export function createHandlers(options: MockHandlerOptions) {
       for (const field of ['username', 'password']) if (v[field] != null && typeof v[field] !== 'string') errors.push({ path: field, message: '必须是字符串或 null' })
       if (errors.length) return validationError(errors, 'SMTP 配置校验失败')
       return HttpResponse.json(db.saveSmtpSettings(body as import('@/api/types').SmtpConfigRequest, sessionUser(request) ?? 'admin'))
+    }),
+    artifactTransferSettingsGet: http.get('/api/v1/config/artifact-transfer', ({ request }) => {
+      const denied = guard(options, request) ?? globalAdminGuard(request)
+      return denied ?? HttpResponse.json(db.getArtifactTransferSettings())
+    }),
+    artifactTransferSettingsPut: http.put('/api/v1/config/artifact-transfer', async ({ request }) => {
+      const denied = guard(options, request) ?? globalAdminGuard(request)
+      if (denied) return denied
+      let body: unknown
+      try { body = await request.json() } catch { return jsonError(422, 'VALIDATION_FAILED', '设置必须是 JSON 对象') }
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) return jsonError(422, 'VALIDATION_FAILED', '设置必须是 JSON 对象')
+      const values = body as Record<string, unknown>
+      if (Object.keys(values).length !== artifactTransferFields.length || artifactTransferFields.some(({ field }) => !(field in values))) return jsonError(422, 'VALIDATION_FAILED', '必须提供六个整数字节字段，禁止未知字段')
+      const errors = artifactTransferValidationIssues(values).map(({ path, message }) => ({ path, message: message === 'invalidCombination' ? '单文件限额不得大于单任务发布限额' : '须为允许范围内的整数字节数' }))
+      if (errors.length) return validationError(errors, '产物传输设置校验失败')
+      return HttpResponse.json(db.saveArtifactTransferSettings(body as import('@/api/types').ArtifactTransferLimits, sessionUser(request) ?? 'admin'))
     }),
     instanceSettingsGet: http.get('/api/v1/config/instance', ({ request }) => {
       const denied = guard(options, request) ?? globalAdminGuard(request)

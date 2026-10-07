@@ -1041,7 +1041,7 @@
   },
   "instanceSettings": {
     "title": "实例设置",
-    "description": "设置保存在数据库中；注册、Metrics、运行策略、保留期和构建存储修改需重启，SMTP 修改立即生效。",
+    "description": "设置保存在数据库中；注册、Metrics、运行策略、保留期、构建存储和产物传输修改需重启，SMTP 修改立即生效。",
     "adminOnly": "仅全局管理员可管理实例设置。",
     "retry": "重试",
     "restartRequired": "已保存设置与当前生效值不同，需要重启 Server。",
@@ -1073,5 +1073,26 @@
     "log_retention_days": "日志归档保留期（天）",
     "log_retention_daysHelp": "从任务 attempt 执行结束起算，独立于产物保留期，适用于本地和 S3 日志归档。",
     "runtimeInvalid": "时长须为有效范围内的整数：离线宽限至少 0，其他值至少 1；分钟不超过 153722867280912，天数不超过 106751991167。"
+  },
+  "artifactTransferSettings": {
+    "title": "产物上传与分段传输",
+    "description": "限额与分段参数保存后重启生效。所有数值以字节计：1 MiB = 1048576 字节，1 GiB = 1073741824 字节。",
+    "bytes": "字节",
+    "savedBytes": "已保存：{value} 字节",
+    "save": "保存产物传输设置",
+    "invalidRange": "请填写各字段允许范围内的整数字节数。",
+    "invalidCombination": "单文件限额不得大于单任务发布限额。",
+    "single_file_limit": "单文件产物限额",
+    "single_file_limitHelp": "1 字节至 5 TiB，且不得大于单任务发布限额。",
+    "task_limit": "单任务发布限额",
+    "task_limitHelp": "同一任务 attempt 发布的文件合计大小，最多 9007199254740991 字节。",
+    "multipart_threshold": "Multipart 上传阈值",
+    "multipart_thresholdHelp": "文件达到此大小时分片上传。1 字节至 5 GiB。",
+    "multipart_part_size": "Multipart 上传分片大小",
+    "multipart_part_sizeHelp": "5 MiB 至 5 GiB；大文件按 S3 分片数上限自动增大。",
+    "copy_object_limit": "CopyObject 复制边界",
+    "copy_object_limitHelp": "超过此大小时分片复制。1 字节至 5 GiB。",
+    "copy_part_size": "Multipart copy 分片大小",
+    "copy_part_sizeHelp": "5 MiB 至 5 GiB；大文件按 S3 分片数上限自动增大。"
   }
 }

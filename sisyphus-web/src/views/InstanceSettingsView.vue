@@ -9,6 +9,7 @@ import { ApiError } from '@/api/http'
 import { describeSubmitError } from '@/api/errors'
 import SmtpSettingsForm from '@/components/SmtpSettingsForm.vue'
 import S3SettingsForm from '@/components/S3SettingsForm.vue'
+import ArtifactTransferSettingsForm from '@/components/ArtifactTransferSettingsForm.vue'
 
 const { t } = useI18n()
 const state = ref<InstanceSettingsResponse>()
@@ -126,6 +127,7 @@ onMounted(() => { void load() })
       </form>
       <SmtpSettingsForm v-if="state" />
       <S3SettingsForm v-if="state" />
+      <ArtifactTransferSettingsForm v-if="state" />
     </template>
   </main>
 </template>

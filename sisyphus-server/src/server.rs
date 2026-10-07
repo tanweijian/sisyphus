@@ -221,6 +221,10 @@ impl Server {
             .map_err(|_| StoreError::Invalid("S3 后端启动校验失败".into()))?;
         let storage_backend =
             crate::config::BuildDataBackend::parse(&effective_storage.build_data_backend)?;
+        let artifact_transfer_limits = persistence
+            .instance_settings()
+            .get_artifact_transfer()
+            .await?;
         let registration_enabled = effective_settings.registration_enabled;
         let metrics_auth = effective_settings.metrics_auth;
         let bus = EventBus::new();
@@ -283,7 +287,8 @@ impl Server {
                 effective_settings,
                 None,
             )
-            .with_storage(effective_storage, data_dir.clone()),
+            .with_storage(effective_storage, data_dir.clone())
+            .with_artifact_transfer(artifact_transfer_limits),
             management_app: ManagementApplication::sqlite(persistence.clone(), master_key),
             agent_app,
             favorites: persistence.favorites(),
@@ -311,7 +316,7 @@ impl Server {
             poll_interval_minutes,
             metrics_auth,
             s3: None,
-            artifact_transfer_limits: ArtifactTransferLimits::default(),
+            artifact_transfer_limits,
         }
         .with_s3(s3)
         .with_log_archive_backend(storage_backend))
@@ -356,6 +361,7 @@ impl Server {
     /// 覆盖产物传输限额/阈值（组合根配置注入；测试亦使用此缝）。
     pub fn with_artifact_transfer_limits(mut self, limits: ArtifactTransferLimits) -> Self {
         self.artifact_transfer_limits = limits;
+        self.identity_app = self.identity_app.with_artifact_transfer(limits);
         self
     }
 }
@@ -370,7 +376,6 @@ impl Server {
         Ok(
             Self::from_persistence(persistence, config.data_dir.clone(), master_key)
                 .await?
-                .with_artifact_transfer_limits(config.artifact_transfer_limits)
                 .with_setup_paths(config),
         )
     }

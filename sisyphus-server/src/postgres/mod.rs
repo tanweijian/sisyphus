@@ -76,6 +76,7 @@ struct Runtime {
     postgres_server: Arc<tokio::sync::OnceCell<ActivatedPostgres>>,
     identity_app: IdentityApplication,
     effective_settings: sisyphus_store::instance_settings::InstanceSettings,
+    effective_artifact_transfer: crate::config::ArtifactTransferLimits,
     management_app: ManagementApplication,
     agent_app: AgentApplication,
     sessions: grpc::PgSessions,
@@ -124,7 +125,7 @@ impl Runtime {
                     retention_days: self.effective_settings.runtime.retention_days,
                     s3: self.s3.clone(),
                     backend: self.config.build_data_backend,
-                    limits: self.config.artifact_transfer_limits,
+                    limits: self.effective_artifact_transfer,
                     management: self.management_app.clone(),
                 },
             ),
@@ -250,6 +251,14 @@ impl Runtime {
                 .map_err(|e| PgError::Query(e.to_string()))?,
             None => sisyphus_store::instance_settings::InstanceSettings::default(),
         };
+        let effective_artifact_transfer = match &persistence {
+            Some(store) => store
+                .instance_settings()
+                .get_artifact_transfer()
+                .await
+                .map_err(|e| PgError::Query(e.to_string()))?,
+            None => crate::config::ArtifactTransferLimits::default(),
+        };
         let s3 = if let (Some(store), Some(configured)) = (&postgres, &config.s3) {
             let client = S3Client::new(configured).map_err(|e| PgError::Query(e.to_string()))?;
             client
@@ -285,7 +294,8 @@ impl Runtime {
             effective_settings,
             s3.clone(),
         )
-        .with_storage(effective_storage, config.data_dir.clone());
+        .with_storage(effective_storage, config.data_dir.clone())
+        .with_artifact_transfer(effective_artifact_transfer);
         let management_app =
             ManagementApplication::postgres(persistence.clone(), config.master_key_path.clone());
         let agent_app = AgentApplication::postgres(
@@ -304,6 +314,7 @@ impl Runtime {
             identity_app,
             effective_settings,
             management_app,
+            effective_artifact_transfer,
             agent_app,
             sessions,
             bus,

@@ -972,6 +972,7 @@ pub(crate) fn map_identity_error(error: IdentityError) -> ApiError {
                 ValidationKind::Smtp => "SMTP 配置校验失败",
                 ValidationKind::InstanceSettings => "实例设置校验失败",
                 ValidationKind::BuildStorage => "构建存储配置校验失败",
+                ValidationKind::ArtifactTransfer => "产物传输设置校验失败",
             };
             ApiError::validation(
                 message,

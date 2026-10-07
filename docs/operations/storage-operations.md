@@ -4,6 +4,27 @@
 [SQLite 与 PostgreSQL 后端运维](database-backend-operations.md)。本文继续说明
 本地/S3 产物与日志正文的一致性检查。
 
+## 产物上传限额与分段参数
+
+全局管理员通过实例设置页或 `GET/PUT /api/v1/config/artifact-transfer` 管理六项参数。
+PUT 必须提供整组字段，单位均为整数字节；未知字段、缺少字段和非法组合返回 422，
+保存或审计失败会回滚整组变更。仅更新这组列，不覆盖注册、metrics、SMTP 或存储设置。
+响应中的 `saved` 是下次启动值，`effective` 是当前传输快照；`pending_restart` 标识差异字段。
+运行期间保存不影响上传和复制，重启读取最新保存值后差异消失；恢复到当前值也会消除提示。
+
+| 字段 | 默认值 | 范围 |
+| --- | --- | --- |
+| `single_file_limit` | 10 GiB | 1 字节至 5 TiB，且不大于单任务限额 |
+| `task_limit` | 20 GiB | 1 至 9007199254740991 字节（JSON 安全整数） |
+| `multipart_threshold` | 100 MiB | 1 字节至 5 GiB，达到阈值采用 multipart |
+| `multipart_part_size` | 64 MiB | 5 MiB 至 5 GiB |
+| `copy_object_limit` | 5 GiB | 1 字节至 5 GiB，超过边界采用 multipart copy |
+| `copy_part_size` | 512 MiB | 5 MiB 至 5 GiB |
+
+本地上传在流式写入时执行单文件及同任务 attempt 合计配额；S3 在签发上传许可及
+完成发布时执行相同配额。分片大小仍会按 S3 最多 10000 片的约束自动放大。
+配置文件不再接受原有六个 GiB/MiB 传输字段；没有 CLI、环境变量覆盖或旧值导入。
+
 Sisyphus 的关系元数据和对象存储 bucket 是同一份制品/日志目录的两部分，
 必须成对备份。SQLite 部署备份数据目录中的 `sisyphus.db`（使用 SQLite 在线
 backup/VACUUM 语义，不要只复制运行中的 `-wal`）；PostgreSQL 部署备份外部数据库。

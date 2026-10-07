@@ -49,6 +49,8 @@ Server 自动分别定位配置目录与数据目录，默认位置不依赖工�
 
 用户自注册（默认关闭）与 `/metrics` 鉴权（默认开启）由全局管理员在用户菜单的「实例设置」中管理，保存到当前数据库。页面同时显示已保存值、当前进程生效值及待重启差异；保存后重启 Server 才改变实际行为。升级前请从 `config.toml` 移除 `[auth] registration_enabled` 和 `[metrics]` 段；这两项旧 CLI 参数已移除，旧环境变量不再读取。
 
+产物单文件/单任务发布限额及 S3 multipart/copy 参数也在「实例设置」中独立保存，重启生效。默认分别为 10 GiB、20 GiB、100 MiB 上传阈值、64 MiB 上传分片、5 GiB CopyObject 边界和 512 MiB 复制分片；本地与 S3 上传均执行配额。`[storage]` 中原有的 `artifact_single_file_limit_gib`、`artifact_task_limit_gib`、`multipart_threshold_mib`、`multipart_part_size_mib`、`copy_object_limit_mib`、`copy_part_size_mib` 已移除，旧字段会导致启动校验失败，旧值不导入。管理契约见 [存储运维](docs/operations/storage-operations.md)。
+
 ### 接入一台构建机（Agent）
 
 在 Web UI「构建机」页建条目并签发一次性注册码，在构建机上运行：

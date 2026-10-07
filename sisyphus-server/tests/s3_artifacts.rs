@@ -54,6 +54,7 @@ struct Mock {
     next_upload: Arc<AtomicUsize>,
     fail_deletes: Arc<AtomicBool>,
     ranges: Arc<Mutex<Vec<String>>>,
+    copy_ranges: Arc<Mutex<Vec<String>>>,
     pause_log_copy: Arc<Mutex<Option<Arc<CopyPause>>>>,
     pause_after_log_copy: Arc<Mutex<Option<Arc<CopyPause>>>>,
     fail_log_copy_response: Arc<AtomicBool>,
@@ -170,6 +171,12 @@ async fn handle(State(mock): State<Mock>, req: Request<axum::body::Body>) -> Res
                 .and_then(|v| v.to_str().ok())
             {
                 let src_key = copy_source_key(src, &mock.bucket);
+                if let Some(range) = headers
+                    .get("x-amz-copy-source-range")
+                    .and_then(|v| v.to_str().ok())
+                {
+                    mock.copy_ranges.lock().unwrap().push(range.to_owned());
+                }
                 let source = mock
                     .objects
                     .lock()
@@ -332,6 +339,7 @@ async fn spawn_mock(access_key: &str, bucket: &str) -> (SocketAddr, Mock) {
         next_upload: Arc::new(AtomicUsize::new(1)),
         fail_deletes: Arc::new(AtomicBool::new(false)),
         ranges: Arc::new(Mutex::new(Vec::new())),
+        copy_ranges: Arc::new(Mutex::new(Vec::new())),
         pause_log_copy: Arc::new(Mutex::new(None)),
         pause_after_log_copy: Arc::new(Mutex::new(None)),
         fail_log_copy_response: Arc::new(AtomicBool::new(false)),
@@ -2977,6 +2985,137 @@ async fn large_file_uses_multipart_upload_and_copy_and_rejects_replay() {
         .map(|(_, value)| value.clone())
         .expect("最终对象");
     assert_eq!(final_bytes, bytes);
+}
+
+/// Database settings change actual upload and copy segmentation only after restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saved_segmentation_applies_to_s3_upload_and_copy_after_restart() {
+    let mut h = harness().await;
+    let limits = serde_json::json!({
+        "single_file_limit":20971520,"task_limit":31457280,
+        "multipart_threshold":1,"multipart_part_size":6291456,
+        "copy_object_limit":1,"copy_part_size":5242880
+    });
+    let saved = common::req_with_cookie(
+        &h.app,
+        "PUT",
+        "/api/v1/config/artifact-transfer",
+        Some(limits.to_string()),
+        Some(&h.cookie),
+    )
+    .await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    assert_eq!(
+        common::body_json(saved).await["effective"]["multipart_threshold"],
+        104857600
+    );
+    let bytes = vec![b'x'; 6291459];
+    let digest = sha256_hex(&bytes);
+    let before = agent_post_json(
+        &h,
+        &format!("/api/v1/agent/artifacts/{}/dist.bin/upload-url", h.job_a),
+        r#"{"size":6291459}"#,
+    )
+    .await;
+    assert_eq!(before.status(), StatusCode::OK);
+    let before = common::body_json(before).await;
+    assert_eq!(
+        before["mode"], "single",
+        "save cannot change the running upload threshold"
+    );
+    assert!(
+        http_client()
+            .put(before["url"].as_str().unwrap())
+            .body(bytes.clone())
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    let complete = agent_post_json(
+        &h,
+        &format!("/api/v1/agent/artifacts/{}/dist.bin/complete", h.job_a),
+        &serde_json::json!({"size":bytes.len(),"sha256":digest}).to_string(),
+    )
+    .await;
+    assert_eq!(
+        complete.status(),
+        StatusCode::CREATED,
+        "{}",
+        common::body_text(complete).await
+    );
+    assert!(
+        h.mock.copy_ranges.lock().unwrap().is_empty(),
+        "save cannot change the running copy boundary"
+    );
+
+    let store = sisyphus_store::SqliteStore::from_database(
+        sisyphus_storage::database::SqliteDatabase::from_pool(h.app.pool.clone()),
+    );
+    let state = sisyphus_server::Server::from_persistence(
+        store,
+        h._dir.path().to_path_buf(),
+        h.app.state.master_key,
+    )
+    .await
+    .unwrap()
+    .with_s3(h.app.state.s3.as_deref().cloned());
+    h.app = common::test_app_from_state(state, h._dir.path());
+    let grant = agent_post_json(
+        &h,
+        &format!(
+            "/api/v1/agent/artifacts/{}/dist%20file.bin/upload-url",
+            h.job_a
+        ),
+        r#"{"size":6291459}"#,
+    )
+    .await;
+    assert_eq!(grant.status(), StatusCode::OK);
+    let grant = common::body_json(grant).await;
+    assert_eq!(grant["mode"], "multipart");
+    assert_eq!(grant["part_size"], 6291456);
+    let parts = grant["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 2);
+    let mut completed = Vec::new();
+    for (index, chunk) in bytes.chunks(6291456).enumerate() {
+        let response = http_client()
+            .put(parts[index]["url"].as_str().unwrap())
+            .body(chunk.to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        completed.push(serde_json::json!({"part_number":index+1,"etag":response.headers()["etag"].to_str().unwrap()}));
+    }
+    let next_upload = h.mock.next_upload.load(Ordering::Relaxed);
+    let complete = agent_post_json(&h, &format!("/api/v1/agent/artifacts/{}/dist%20file.bin/complete", h.job_a), &serde_json::json!({"size":bytes.len(),"sha256":digest,"upload_id":grant["upload_id"],"parts":completed}).to_string()).await;
+    assert_eq!(
+        complete.status(),
+        StatusCode::CREATED,
+        "{}",
+        common::body_text(complete).await
+    );
+    assert_eq!(
+        h.mock.next_upload.load(Ordering::Relaxed),
+        next_upload + 1,
+        "publication created a multipart copy"
+    );
+    assert_eq!(
+        *h.mock.copy_ranges.lock().unwrap(),
+        ["bytes=0-5242879", "bytes=5242880-6291458"]
+    );
+    let reloaded = common::req_with_cookie(
+        &h.app,
+        "GET",
+        "/api/v1/config/artifact-transfer",
+        None,
+        Some(&h.cookie),
+    )
+    .await;
+    let reloaded = common::body_json(reloaded).await;
+    assert_eq!(reloaded["effective"], limits);
+    assert_eq!(reloaded["restart_required"], false);
 }
 
 /// 过期 pending 会话在再次申请前被 abort；旧分片 URL 随即失效，新会话可重试。

@@ -27,61 +27,7 @@ pub const DEFAULT_ORPHAN_GRACE_MINUTES: i64 = 10;
 /// 分钟）。新建 poll 触发器未显式给节奏时取此默认值，进触发器 spec；
 /// 数据库实例设置可修改。
 pub const DEFAULT_POLL_INTERVAL_MINUTES: i64 = 5;
-/// 单文件产物默认上限（GiB，票 #124）。
-pub const DEFAULT_ARTIFACT_SINGLE_FILE_LIMIT_GIB: u64 = 10;
-/// 单任务一次发布的产物合计默认上限（GiB，票 #124）。
-pub const DEFAULT_ARTIFACT_TASK_LIMIT_GIB: u64 = 20;
-/// 切换 multipart 上传的默认阈值（MiB）。
-pub const DEFAULT_S3_MULTIPART_THRESHOLD_MIB: u64 = 100;
-/// multipart 上传默认分片大小（MiB）。
-pub const DEFAULT_S3_MULTIPART_PART_SIZE_MIB: u64 = 64;
-/// CopyObject 默认单次复制边界（MiB；S3 规范为 5 GiB）。
-pub const DEFAULT_S3_COPY_OBJECT_LIMIT_MIB: u64 = 5 * 1024;
-/// multipart copy 默认分片大小（MiB）。
-pub const DEFAULT_S3_COPY_PART_SIZE_MIB: u64 = 512;
-
-/// 合并后的产物传输限额与分段参数（统一使用字节）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ArtifactTransferLimits {
-    /// 单文件字节上限。
-    pub single_file_limit: u64,
-    /// 单任务一次发布合计字节上限。
-    pub task_limit: u64,
-    /// multipart 上传阈值。
-    pub multipart_threshold: u64,
-    /// multipart 上传分片大小。
-    pub multipart_part_size: u64,
-    /// CopyObject 单次复制边界。
-    pub copy_object_limit: u64,
-    /// multipart copy 分片大小。
-    pub copy_part_size: u64,
-}
-
-impl Default for ArtifactTransferLimits {
-    fn default() -> Self {
-        const MIB: u64 = 1024 * 1024;
-        const GIB: u64 = 1024 * MIB;
-        Self {
-            single_file_limit: DEFAULT_ARTIFACT_SINGLE_FILE_LIMIT_GIB * GIB,
-            task_limit: DEFAULT_ARTIFACT_TASK_LIMIT_GIB * GIB,
-            multipart_threshold: DEFAULT_S3_MULTIPART_THRESHOLD_MIB * MIB,
-            multipart_part_size: DEFAULT_S3_MULTIPART_PART_SIZE_MIB * MIB,
-            copy_object_limit: DEFAULT_S3_COPY_OBJECT_LIMIT_MIB * MIB,
-            copy_part_size: DEFAULT_S3_COPY_PART_SIZE_MIB * MIB,
-        }
-    }
-}
-
-impl From<ArtifactTransferLimits> for sisyphus_store::artifacts::publication::TransferPolicy {
-    fn from(limits: ArtifactTransferLimits) -> Self {
-        Self {
-            multipart_threshold: limits.multipart_threshold,
-            multipart_part_size: limits.multipart_part_size,
-            copy_object_limit: limits.copy_object_limit,
-            copy_part_size: limits.copy_part_size,
-        }
-    }
-}
+pub use sisyphus_store::instance_settings::ArtifactTransferLimits;
 
 /// 配置目录内的启动配置文件名。
 pub const CONFIG_FILE_NAME: &str = "config.toml";
@@ -163,8 +109,6 @@ pub struct Config {
     pub s3: Option<S3Config>,
     /// New builds pin this destination for both artifacts and log archives.
     pub build_data_backend: BuildDataBackend,
-    /// 产物大文件传输限额与分段参数。
-    pub artifact_transfer_limits: ArtifactTransferLimits,
     /// Startup override layers retained for Setup validation without re-reading the environment.
     pub setup_cli: Overrides,
     /// Environment settings captured at startup, including secret overrides.
@@ -291,20 +235,7 @@ pub struct AuthFile {
 /// `[storage]` 段（ADR-0026：可选对象存储后端）。
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct StorageFile {
-    /// 单文件产物上限（GiB）。
-    pub artifact_single_file_limit_gib: Option<u64>,
-    /// 单任务一次发布合计上限（GiB）。
-    pub artifact_task_limit_gib: Option<u64>,
-    /// multipart 上传阈值（MiB）。
-    pub multipart_threshold_mib: Option<u64>,
-    /// multipart 上传分片大小（MiB）。
-    pub multipart_part_size_mib: Option<u64>,
-    /// CopyObject 单次复制边界（MiB）。
-    pub copy_object_limit_mib: Option<u64>,
-    /// multipart copy 分片大小（MiB）。
-    pub copy_part_size_mib: Option<u64>,
-}
+pub struct StorageFile {}
 
 /// 配置加载/合并错误。
 #[derive(Debug)]
@@ -393,15 +324,9 @@ format = "json"
 # metrics 鉴权由管理页面保存到数据库，默认启用，重启生效。
 
 [storage]
-# 产物部署级限额：单文件默认 10 GiB、单任务一次发布合计默认 20 GiB。
-artifact_single_file_limit_gib = 10
-artifact_task_limit_gib = 20
+# 产物上传限额与 multipart/copy 参数由实例设置管理，保存后重启生效。
 # 大文件传输参数：100 MiB 起 multipart 上传，64 MiB 分片；超过 S3 的
 # 5 GiB CopyObject 边界后使用 512 MiB 分片做 multipart copy。
-multipart_threshold_mib = 100
-multipart_part_size_mib = 64
-copy_object_limit_mib = 5120
-copy_part_size_mib = 512
 # S3 连接与共同构建后端由数据库保存，通过 Setup 高级设置或实例设置页面管理。
 # 默认选择本地；管理保存后重启生效，首次 Setup 完成后直接生效。
 "#
@@ -539,7 +464,6 @@ pub fn merge(
 
     let s3 = None;
     let build_data_backend = BuildDataBackend::Local;
-    let artifact_transfer_limits = merge_artifact_transfer_limits(&file.storage)?;
     let database =
         crate::database_config::merge(&data_dir, &cli.database, &env.database, &file.database)?;
 
@@ -557,105 +481,9 @@ pub fn merge(
         master_key_source,
         s3,
         build_data_backend,
-        artifact_transfer_limits,
         setup_cli: cli.clone(),
         setup_env: env.clone(),
     })
-}
-
-fn merge_artifact_transfer_limits(
-    storage: &StorageFile,
-) -> Result<ArtifactTransferLimits, ConfigError> {
-    const MIB: u64 = 1024 * 1024;
-    const GIB: u64 = 1024 * MIB;
-    let positive = |name: &str, value: u64| -> Result<u64, ConfigError> {
-        if value == 0 {
-            Err(ConfigError::InvalidS3(format!("{name} 须大于 0")))
-        } else {
-            Ok(value)
-        }
-    };
-    let single_gib = positive(
-        "artifact_single_file_limit_gib",
-        storage
-            .artifact_single_file_limit_gib
-            .unwrap_or(DEFAULT_ARTIFACT_SINGLE_FILE_LIMIT_GIB),
-    )?;
-    let task_gib = positive(
-        "artifact_task_limit_gib",
-        storage
-            .artifact_task_limit_gib
-            .unwrap_or(DEFAULT_ARTIFACT_TASK_LIMIT_GIB),
-    )?;
-    if single_gib > task_gib {
-        return Err(ConfigError::InvalidS3(
-            "artifact_single_file_limit_gib 不得大于 artifact_task_limit_gib".into(),
-        ));
-    }
-    let multipart_part_mib = positive(
-        "multipart_part_size_mib",
-        storage
-            .multipart_part_size_mib
-            .unwrap_or(DEFAULT_S3_MULTIPART_PART_SIZE_MIB),
-    )?;
-    let copy_part_mib = positive(
-        "copy_part_size_mib",
-        storage
-            .copy_part_size_mib
-            .unwrap_or(DEFAULT_S3_COPY_PART_SIZE_MIB),
-    )?;
-    if multipart_part_mib < 5 || copy_part_mib < 5 {
-        return Err(ConfigError::InvalidS3(
-            "multipart_part_size_mib 与 copy_part_size_mib 须至少为 5 MiB".into(),
-        ));
-    }
-    let gib = |name: &str, value: u64| {
-        value
-            .checked_mul(GIB)
-            .ok_or_else(|| ConfigError::InvalidS3(format!("{name} 数值过大")))
-    };
-    let mib = |name: &str, value: u64| {
-        value
-            .checked_mul(MIB)
-            .ok_or_else(|| ConfigError::InvalidS3(format!("{name} 数值过大")))
-    };
-    let limits = ArtifactTransferLimits {
-        single_file_limit: gib("artifact_single_file_limit_gib", single_gib)?,
-        task_limit: gib("artifact_task_limit_gib", task_gib)?,
-        multipart_threshold: mib(
-            "multipart_threshold_mib",
-            positive(
-                "multipart_threshold_mib",
-                storage
-                    .multipart_threshold_mib
-                    .unwrap_or(DEFAULT_S3_MULTIPART_THRESHOLD_MIB),
-            )?,
-        )?,
-        multipart_part_size: mib("multipart_part_size_mib", multipart_part_mib)?,
-        copy_object_limit: mib(
-            "copy_object_limit_mib",
-            positive(
-                "copy_object_limit_mib",
-                storage
-                    .copy_object_limit_mib
-                    .unwrap_or(DEFAULT_S3_COPY_OBJECT_LIMIT_MIB),
-            )?,
-        )?,
-        copy_part_size: mib("copy_part_size_mib", copy_part_mib)?,
-    };
-    const S3_SINGLE_REQUEST_MAX: u64 = 5 * GIB;
-    const S3_OBJECT_MAX: u64 = 5 * 1024 * GIB;
-    if limits.multipart_threshold > S3_SINGLE_REQUEST_MAX
-        || limits.multipart_part_size > S3_SINGLE_REQUEST_MAX
-        || limits.copy_object_limit > S3_SINGLE_REQUEST_MAX
-        || limits.copy_part_size > S3_SINGLE_REQUEST_MAX
-        || limits.single_file_limit > S3_OBJECT_MAX
-    {
-        return Err(ConfigError::InvalidS3(
-            "S3 单请求/分片不得超过 5 GiB，单文件不得超过 5 TiB".into(),
-        ));
-    }
-    Ok(limits)
 }
 
 /// 覆盖层与文件层的主密钥路径统一解析：绝对路径原样用，相对路径按相对
@@ -761,91 +589,6 @@ mod tests {
             "主密钥默认落数据目录内"
         );
         assert!(cfg.s3.is_none(), "未配置 S3 时后端为空");
-        assert_eq!(
-            cfg.artifact_transfer_limits,
-            ArtifactTransferLimits::default(),
-            "#124 默认单文件 10 GiB、单任务 20 GiB，并使用默认分段参数"
-        );
-    }
-
-    #[test]
-    fn artifact_transfer_limits_are_configurable_and_validated() {
-        const MIB: u64 = 1024 * 1024;
-        const GIB: u64 = 1024 * MIB;
-        let file = FileConfig {
-            storage: StorageFile {
-                artifact_single_file_limit_gib: Some(3),
-                artifact_task_limit_gib: Some(7),
-                multipart_threshold_mib: Some(8),
-                multipart_part_size_mib: Some(6),
-                copy_object_limit_mib: Some(9),
-                copy_part_size_mib: Some(5),
-            },
-            ..FileConfig::default()
-        };
-        let cfg = merge(
-            crate::directories::Directories {
-                config: PathBuf::from("/tmp/data"),
-                data: PathBuf::from("/tmp/data"),
-                config_source: crate::config::ConfigSource::Default,
-                data_source: crate::config::ConfigSource::Default,
-            },
-            &Overrides::default(),
-            &Overrides::default(),
-            &file,
-        )
-        .expect("自定义产物限额");
-        assert_eq!(cfg.artifact_transfer_limits.single_file_limit, 3 * GIB);
-        assert_eq!(cfg.artifact_transfer_limits.task_limit, 7 * GIB);
-        assert_eq!(cfg.artifact_transfer_limits.multipart_threshold, 8 * MIB);
-        assert_eq!(cfg.artifact_transfer_limits.multipart_part_size, 6 * MIB);
-        assert_eq!(cfg.artifact_transfer_limits.copy_object_limit, 9 * MIB);
-        assert_eq!(cfg.artifact_transfer_limits.copy_part_size, 5 * MIB);
-
-        let invalid = FileConfig {
-            storage: StorageFile {
-                artifact_single_file_limit_gib: Some(8),
-                artifact_task_limit_gib: Some(7),
-                ..StorageFile::default()
-            },
-            ..FileConfig::default()
-        };
-        assert!(matches!(
-            merge(
-                crate::directories::Directories {
-                    config: PathBuf::from("/tmp/data"),
-                    data: PathBuf::from("/tmp/data"),
-                    config_source: crate::config::ConfigSource::Default,
-                    data_source: crate::config::ConfigSource::Default,
-                },
-                &Overrides::default(),
-                &Overrides::default(),
-                &invalid,
-            ),
-            Err(ConfigError::InvalidS3(_))
-        ));
-
-        let unsafe_single_request = FileConfig {
-            storage: StorageFile {
-                multipart_threshold_mib: Some(5121),
-                ..StorageFile::default()
-            },
-            ..FileConfig::default()
-        };
-        assert!(matches!(
-            merge(
-                crate::directories::Directories {
-                    config: PathBuf::from("/tmp/data"),
-                    data: PathBuf::from("/tmp/data"),
-                    config_source: crate::config::ConfigSource::Default,
-                    data_source: crate::config::ConfigSource::Default,
-                },
-                &Overrides::default(),
-                &Overrides::default(),
-                &unsafe_single_request,
-            ),
-            Err(ConfigError::InvalidS3(_))
-        ));
     }
 
     #[test]

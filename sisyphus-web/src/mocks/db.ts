@@ -1,4 +1,5 @@
 import { runtimeDefaults, runtimeFields } from '@/api/runtimePolicy'
+import { artifactTransferFields, defaultArtifactTransferLimits } from '@/utils/artifactTransferSettings'
 // MSW 契约 mock 数据源（ADR-0024，票 #101）：fixture 即开发数据也是测试数据。
 //
 // - 规模接近真实：11 个项目、20+ 条流水线、200+ 条覆盖全状态矩阵的构建
@@ -16,6 +17,8 @@ import type {
   InstanceSettingsUpdate,
   RuntimePolicy,
   InstanceSettingsResponse,
+  ArtifactTransferLimits,
+  ArtifactTransferSettingsResponse,
   ArchiveStatus,
   ArtifactResponse,
   ArtifactSetsResponse,
@@ -2026,6 +2029,22 @@ export function queryAudit(filter: {
       (filter.event == null || e.event === filter.event),
   )
   return matched.slice(filter.offset, filter.offset + limit)
+}
+
+const effectiveArtifactTransfer = { ...defaultArtifactTransferLimits }
+let savedArtifactTransfer = { ...effectiveArtifactTransfer }
+
+export function getArtifactTransferSettings(): ArtifactTransferSettingsResponse {
+  const pending_restart = artifactTransferFields.map(({ field }) => field).filter(field => savedArtifactTransfer[field] !== effectiveArtifactTransfer[field])
+  return { saved: { ...savedArtifactTransfer }, effective: { ...effectiveArtifactTransfer }, pending_restart, restart_required: pending_restart.length > 0 }
+}
+
+export function saveArtifactTransferSettings(limits: ArtifactTransferLimits, actor: string): ArtifactTransferSettingsResponse {
+  if (artifactTransferFields.some(({ field }) => limits[field] !== savedArtifactTransfer[field])) {
+    insertAudit(actor, 'instance_settings_changed', null, { group: 'artifact_transfer', before: { ...savedArtifactTransfer }, after: { ...limits } })
+    savedArtifactTransfer = { ...limits }
+  }
+  return getArtifactTransferSettings()
 }
 
 let effectiveInstanceSettings: InstanceSettings = { registration_enabled: false, metrics_auth: true, runtime: { ...runtimeDefaults } }

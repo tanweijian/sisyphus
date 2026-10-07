@@ -1,10 +1,12 @@
 //! Artifact declaration, publication, recovery and download use cases.
 const PRESIGN_SECS: i64 = 5 * 60;
 use super::*;
+use futures::TryStreamExt;
 use sisyphus_model::validate::BuildSnapshot;
 use sisyphus_store::artifacts::publication::ArtifactDownload;
 use sisyphus_store::artifacts::{ArtifactBackend, ArtifactStore};
 use sisyphus_store::object_store::ObjectStore;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) struct SetEntryInput {
     pub path: String,
@@ -482,15 +484,56 @@ impl Application {
             self.enforce_transfer_limits(job, name, expected.size as u64)
                 .await?;
         }
+        let existing = self
+            .other_upload_bytes(job.id, job.attempt, name)
+            .await
+            .map_err(|e| Error::internal("计算任务产物大小", &e))?;
+        let max_size = self.artifact_transfer_limits.single_file_limit.min(
+            self.artifact_transfer_limits
+                .task_limit
+                .saturating_sub(existing),
+        );
+        let exceeded = Arc::new(AtomicBool::new(false));
+        let stream_exceeded = exceeded.clone();
+        let limited: ByteStream = Box::pin(futures::stream::try_unfold(
+            (stream, 0_u64),
+            move |(mut stream, received)| {
+                let exceeded = stream_exceeded.clone();
+                async move {
+                    let Some(chunk) = stream.try_next().await? else {
+                        return Ok(None);
+                    };
+                    let total = received.saturating_add(chunk.len() as u64);
+                    if total > max_size {
+                        exceeded.store(true, Ordering::Relaxed);
+                        return Err(std::io::Error::other("artifact upload exceeds quota"));
+                    }
+                    Ok(Some((chunk, (stream, total))))
+                }
+            },
+        ));
         let meta = self
             .upload_local(
                 &upload_target(job, name),
-                stream,
+                limited,
                 expected
                     .as_ref()
                     .map(|e| (e.size as u64, e.sha256.as_str())),
             )
-            .await?;
+            .await
+            .map_err(|error| {
+                if exceeded.load(Ordering::Relaxed) {
+                    Error::validation(
+                        "产物超过上传限额",
+                        vec![Issue {
+                            path: "size".into(),
+                            message: format!("本次上传最多允许 {max_size} 字节"),
+                        }],
+                    )
+                } else {
+                    error.into()
+                }
+            })?;
         Ok(meta)
     }
 

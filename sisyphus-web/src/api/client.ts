@@ -8,6 +8,8 @@ import type {
   AgentResponse,
   InstanceSettingsUpdate,
   InstanceSettingsResponse,
+  ArtifactTransferLimits,
+  ArtifactTransferSettingsResponse,
   AuditEntryResponse,
   AuditQuery,
   BuildAcceptedResponse,
@@ -66,6 +68,11 @@ import type {
 export const instanceSettingsApi = {
   get: () => http.get<InstanceSettingsResponse>('config/instance'),
   put: (settings: InstanceSettingsUpdate) => http.put<InstanceSettingsResponse>('config/instance', { json: settings }),
+}
+
+export const artifactTransferSettingsApi = {
+  get: () => http.get<ArtifactTransferSettingsResponse>('config/artifact-transfer'),
+  put: (settings: ArtifactTransferLimits) => http.put<ArtifactTransferSettingsResponse>('config/artifact-transfer', { json: settings }),
 }
 
 export const smtpConfigApi = {
