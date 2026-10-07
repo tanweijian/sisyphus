@@ -259,7 +259,8 @@ impl AgentChannel for PgAgentChannel {
             store,
             self.runtime.config.master_key_path.clone(),
             self.runtime.config.build_data_backend,
-        );
+        )
+        .with_events(self.runtime.bus.clone());
         tokio::spawn(async move {
             session_loop(
                 Session {
@@ -523,7 +524,8 @@ pub(super) async fn scheduler_loop(runtime: Runtime, sessions: PgSessions) {
             store.clone(),
             runtime.config.master_key_path.clone(),
             runtime.config.build_data_backend,
-        );
+        )
+        .with_events(runtime.bus.clone());
         let orphan_grace_ms = runtime.config.orphan_grace_minutes.saturating_mul(60_000);
         if let Err(error) =
             scheduler_pass(&execution, &agents, &engine, &sessions, orphan_grace_ms).await

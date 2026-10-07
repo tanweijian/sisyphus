@@ -623,6 +623,7 @@
     "next": "Next"
   },
   "auditEvent": {
+    "smtp_config_changed": "SMTP configuration changed",
     "instance_settings_changed": "Instance settings changed",
     "log_archive_lost": "Log archive marked permanently lost",
     "login_success": "Login success",
@@ -1008,9 +1009,28 @@
     "deletionScope": { "set": "Artifact set", "build": "Build artifact space", "project": "Project" },
     "deletionState": { "queued": "Queued", "running": "Deleting", "failed": "Failed", "completed": "Completed" }
   },
+  "smtpSettings": {
+    "title": "SMTP mail settings",
+    "description": "SMTP changes take effect immediately after saving. No restart is required.",
+    "configured": "Configured",
+    "unconfigured": "Not configured",
+    "host": "SMTP host",
+    "port": "Port",
+    "tls": "Connection encryption",
+    "tlsNone": "No encryption",
+    "tlsImplicit": "Implicit TLS",
+    "fromAddress": "From address",
+    "username": "Authentication username (optional)",
+    "password": "Replace password (optional)",
+    "passwordHelp": "Leave blank to keep the password, enter a new password to replace it, or select clear for a relay without authentication. Passwords cannot be read back.",
+    "passwordSet": "Password configured",
+    "passwordUnset": "No password configured",
+    "clearPassword": "Clear saved password",
+    "saved": "SMTP settings saved and applied immediately."
+  },
   "instanceSettings": {
     "title": "Instance settings",
-    "description": "Saved values are stored in the database. Restart Server to apply changes.",
+    "description": "Settings are stored in the database. Registration and metrics changes require a restart; SMTP changes apply immediately.",
     "adminOnly": "Only global administrators can manage instance settings.",
     "retry": "Retry",
     "restartRequired": "Saved settings differ from the running values. Restart Server to apply them.",

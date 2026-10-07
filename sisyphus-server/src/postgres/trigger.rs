@@ -34,6 +34,10 @@ pub(super) struct PgTriggerEngine {
 }
 
 impl PgTriggerEngine {
+    fn with_events(mut self, events: crate::events::EventBus) -> Self {
+        self.engine = self.engine.with_events(events);
+        self
+    }
     pub(super) fn new(
         store: PostgresStore,
         master_key_path: PathBuf,
@@ -229,7 +233,8 @@ pub(super) async fn run(runtime: Runtime) {
             runtime.config.build_data_backend,
             probe,
             persistence.triggers(),
-        );
+        )
+        .with_events(runtime.bus.clone());
         if let Err(error) = engine.tick(now_ms()).await {
             tracing::warn!(%error, "PostgreSQL trigger loop failed");
         }

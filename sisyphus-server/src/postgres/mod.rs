@@ -89,6 +89,16 @@ pub(super) fn auth_store(store: &PostgresStore) -> PostgresAuth {
 }
 
 impl Runtime {
+    fn spawn_notifier<S: crate::notify::MailSender + 'static>(
+        &self,
+        sender: S,
+    ) -> tokio::task::JoinHandle<()> {
+        crate::notify::spawn_notifier(
+            self.bus.clone(),
+            crate::notify::Notifier::postgres(self.persistence.clone()),
+            sender,
+        )
+    }
     fn http_state(&self) -> crate::api::AppState {
         crate::metrics::install();
         crate::api::AppState {
@@ -103,6 +113,7 @@ impl Runtime {
                 self.config.build_data_backend,
                 self.config.poll_interval_minutes,
                 self.management_app.clone(),
+                self.bus.clone(),
             ),
             transfer_app: crate::transfer::Application::postgres(
                 self.persistence.clone(),
@@ -481,6 +492,9 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
     let grpc_addr: SocketAddr = runtime.config.grpc_addr.parse()?;
     let grpc_listener = tokio::net::TcpListener::bind(grpc_addr).await?;
     let sessions = runtime.sessions.clone();
+    runtime.spawn_notifier(crate::notify::SmtpSender::from_path(
+        runtime.config.master_key_path.clone(),
+    ));
     let rest = axum::serve(
         listener,
         runtime_router(runtime.clone(), web_dir)
@@ -554,6 +568,26 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
 #[doc(hidden)]
 pub async fn test_router(config: Config) -> Result<(Router, Option<String>), PgError> {
     test_router_with_s3(config, None).await
+}
+
+/// Compose the production mail subscription with a test-owned sender and task.
+#[doc(hidden)]
+pub async fn test_router_with_mail_sender<S: crate::notify::MailSender + 'static>(
+    config: Config,
+    sender: S,
+) -> Result<(Router, tokio::task::JoinHandle<()>), PgError> {
+    let runtime = Runtime::new(config).await?;
+    if let Some(active) = runtime.activated_sqlite().await? {
+        let task = crate::notify::spawn_notifier(
+            active.server.event_bus(),
+            active.server.notifier(),
+            sender,
+        );
+        return Ok((active.router, task));
+    }
+    let task = runtime.spawn_notifier(sender);
+    let web_dir = runtime.config.data_dir.join(WEB_DIR);
+    Ok((runtime_router(runtime, web_dir), task))
 }
 
 /// Build the PostgreSQL REST composition root with a caller-provided S3 client.

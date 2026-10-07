@@ -482,6 +482,12 @@ async fn put_smtp_rejects_non_global_admin() {
 async fn get_smtp_unconfigured_returns_false() {
     let app = common::test_app().await;
     let admin = common::setup_and_login(&app).await;
+    // Arrange an installation with no historical SMTP table. The public read
+    // and write paths must use the singleton instance settings instead.
+    sqlx::query("DROP TABLE IF EXISTS global_smtp_config")
+        .execute(&app.pool)
+        .await
+        .unwrap();
     let resp = req_with_cookie(&app, "GET", "/api/v1/config/smtp", None, Some(&admin)).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_json(resp).await;
@@ -490,4 +496,5 @@ async fn get_smtp_unconfigured_returns_false() {
         body.get("config").is_none() || body["config"].is_null(),
         "未配置无 config"
     );
+    put_smtp_config(&app, &admin).await;
 }

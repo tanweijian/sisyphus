@@ -67,6 +67,12 @@ export const instanceSettingsApi = {
   put: (settings: InstanceSettings) => http.put<InstanceSettingsResponse>('config/instance', { json: settings }),
 }
 
+export const smtpConfigApi = {
+  get: () => http.get<import('@/api/types').SmtpConfigState>('config/smtp'),
+  put: (settings: import('@/api/types').SmtpConfigRequest) =>
+    http.put<import('@/api/types').SmtpConfigState>('config/smtp', { json: settings }),
+}
+
 /** 认证端点（后端 `api/auth.rs`，ADR-0014）。 */
 export const authApi = {
   /** 登录：用户名密码换会话 cookie，返回当前用户。 */

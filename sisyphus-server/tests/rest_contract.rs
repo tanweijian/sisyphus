@@ -42,6 +42,8 @@ mod platform;
 mod setup;
 #[path = "rest_contract/setup_persistence.rs"]
 mod setup_persistence;
+#[path = "rest_contract/smtp.rs"]
+mod smtp;
 #[path = "rest_contract/transfer.rs"]
 mod transfer;
 
@@ -123,12 +125,12 @@ impl ContractApp {
         match self.backend {
             Backend::Sqlite => {
                 self.seed_execution_history(if reject {
-                    "CREATE TRIGGER reject_settings_audit BEFORE INSERT ON audit_log WHEN NEW.event_type = 'instance_settings_changed' BEGIN SELECT RAISE(ABORT, 'audit fixture failure'); END"
+                    "CREATE TRIGGER reject_settings_audit BEFORE INSERT ON audit_log WHEN NEW.event_type IN ('instance_settings_changed', 'smtp_config_changed') BEGIN SELECT RAISE(ABORT, 'audit fixture failure'); END"
                 } else { "DROP TRIGGER reject_settings_audit" }).await;
             }
             Backend::Postgres => {
                 if reject {
-                    self.seed_execution_history("CREATE FUNCTION reject_settings_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event_type = 'instance_settings_changed' THEN RAISE EXCEPTION 'audit fixture failure'; END IF; RETURN NEW; END $$").await;
+                    self.seed_execution_history("CREATE FUNCTION reject_settings_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event_type IN ('instance_settings_changed', 'smtp_config_changed') THEN RAISE EXCEPTION 'audit fixture failure'; END IF; RETURN NEW; END $$").await;
                     self.seed_execution_history("CREATE TRIGGER reject_settings_audit BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION reject_settings_audit()").await;
                 } else {
                     self.seed_execution_history("DROP TRIGGER reject_settings_audit ON audit_log")
@@ -352,6 +354,20 @@ async fn unselected_setup_config_uses_the_shared_typed_contract() {
     .await;
     assert_eq!(verified.status(), StatusCode::NO_CONTENT);
     let setup_cookie = response_cookie(&verified);
+    for method in ["GET", "PUT"] {
+        assert_eq!(
+            request(
+                &app,
+                method,
+                "/api/v1/config/smtp",
+                Some("{}"),
+                Some(&setup_cookie)
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
 
     let response = request(
         &app,
@@ -1397,6 +1413,7 @@ async fn run_contract_suite(mut app: ContractApp) {
     assert!(agent_token.starts_with("sisa_"));
     transfer::run(&app, &cookie, &viewer_cookie, agent_token).await;
     instance_settings::run(&mut app, &cookie, &viewer_cookie, agent_token).await;
+    smtp::run(&mut app, &cookie, &viewer_cookie, agent_token).await;
 
     let backup_admin = request(
         &app,

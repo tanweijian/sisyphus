@@ -2042,3 +2042,15 @@ export function saveInstanceSettings(settings: InstanceSettings, actor: string):
   }
   return getInstanceSettings()
 }
+
+let smtpSettings: import('@/api/types').SmtpConfigResponse | undefined
+export function getSmtpSettings(): import('@/api/types').SmtpConfigState {
+  return smtpSettings ? { configured: true, config: { ...smtpSettings } } : { configured: false }
+}
+export function saveSmtpSettings(input: import('@/api/types').SmtpConfigRequest, actor: string): import('@/api/types').SmtpConfigState {
+  const { password, ...values } = input
+  const passwordChanged = password != null
+  smtpSettings = { ...values, username: values.username ?? null, password_set: passwordChanged ? password !== '' : (smtpSettings?.password_set ?? false) }
+  insertAudit(actor, 'smtp_config_changed', null, { ...values, username: values.username ?? null, password_changed: passwordChanged })
+  return getSmtpSettings()
+}

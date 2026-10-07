@@ -228,6 +228,27 @@ export function createHandlers(options: MockHandlerOptions) {
     }, restart_required: false,
   })
   const h = {
+    smtpSettingsGet: http.get('/api/v1/config/smtp', ({ request }) => {
+      const denied = guard(options, request) ?? globalAdminGuard(request)
+      return denied ?? HttpResponse.json(db.getSmtpSettings())
+    }),
+    smtpSettingsPut: http.put('/api/v1/config/smtp', async ({ request }) => {
+      const denied = guard(options, request) ?? globalAdminGuard(request)
+      if (denied) return denied
+      let body: unknown
+      try { body = await request.json() } catch { return jsonError(422, 'VALIDATION_FAILED', 'SMTP 配置必须是 JSON 对象') }
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) return jsonError(422, 'VALIDATION_FAILED', 'SMTP 配置必须是 JSON 对象')
+      const v = body as Record<string, unknown>
+      if (Object.keys(v).some(key => !['host', 'port', 'username', 'password', 'tls', 'from_address'].includes(key))) return jsonError(422, 'VALIDATION_FAILED', '禁止未知字段')
+      const errors: { path: string; message: string }[] = []
+      if (typeof v.host !== 'string' || !v.host.trim()) errors.push({ path: 'host', message: 'SMTP 主机不能为空' })
+      if (typeof v.port !== 'number' || !Number.isInteger(v.port) || v.port < 1 || v.port > 65535) errors.push({ path: 'port', message: '端口须在 1..=65535' })
+      if (typeof v.from_address !== 'string' || !v.from_address.trim()) errors.push({ path: 'from_address', message: '发件人地址不能为空' })
+      if (!['none', 'starttls', 'implicit'].includes(String(v.tls))) errors.push({ path: 'tls', message: '连接加密模式无效' })
+      for (const field of ['username', 'password']) if (v[field] != null && typeof v[field] !== 'string') errors.push({ path: field, message: '必须是字符串或 null' })
+      if (errors.length) return validationError(errors, 'SMTP 配置校验失败')
+      return HttpResponse.json(db.saveSmtpSettings(body as import('@/api/types').SmtpConfigRequest, sessionUser(request) ?? 'admin'))
+    }),
     instanceSettingsGet: http.get('/api/v1/config/instance', ({ request }) => {
       const denied = guard(options, request) ?? globalAdminGuard(request)
       return denied ?? HttpResponse.json(db.getInstanceSettings())

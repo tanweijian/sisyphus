@@ -1,17 +1,5 @@
-//! 全局 SMTP 配置 repo（B5-T5，ADR-0014/0015）：单行配置（发件 SMTP 连接参数
-//! + 发件人），供 notify 批次终态发送读用。
-//!
-//! 与 0013 SCM 凭据同套加密纪律：`password_ciphertext` 形态由加密域逻辑
-//! 由 Server 产出，repo 当不透明字节落库/读回；`username` 非机密
-//! （SMTP AUTH 用户名），明文落库。单行表（`id` 恒为 1，迁移 `CHECK` 钉死），
-//! [`SmtpConfigRepo::set`] upsert 整份替换，[`SmtpConfigRepo::get`] 未配置返回 `None`。`tls` 取值域
-//! 由 [`SmtpTls`] 单点收敛（schema 不设 CHECK，同 audit_log 纪律）；get 读回时
-//! 解析为枚举，损坏值落 [`StoreError::Invalid`]（正常路径不触发——set 只写
-//! `as_str()` 合法值）。
-//!
-//! 读脱敏纪律不在此层：REST GET 面不回 `password_ciphertext`，回 `password_set`
-//! 布尔；本 repo 的 [`SmtpConfigRepo::get`] 仅供 notify 发送路径（解密密码即用）与 GET 端点
-//! （转脱敏形态）消费，密文永不出 API 面。
+//! SMTP connection values stored in the singleton instance settings row.
+//! Ciphertext is opaque to the business repository and omitted from Debug.
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -53,7 +41,7 @@ impl SmtpTls {
 
 /// 全局 SMTP 配置行（repo 形态；`password_ciphertext` 永不出 API 面——
 /// REST GET 转脱敏 `password_set` 布尔，notify 发送路径解密即用）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SmtpConfigRow {
     /// SMTP 主机。
     pub host: String,
@@ -71,4 +59,17 @@ pub struct SmtpConfigRow {
     pub updated_by: String,
     /// 最后写入时间（Unix 毫秒）。
     pub updated_at: i64,
+}
+
+impl std::fmt::Debug for SmtpConfigRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmtpConfigRow")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("tls", &self.tls)
+            .field("from_address", &self.from_address)
+            .field("password_set", &self.password_ciphertext.is_some())
+            .finish_non_exhaustive()
+    }
 }

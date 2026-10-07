@@ -754,7 +754,7 @@ async fn prior_schema_project_management_survives_upgrade() {
     .await;
     assert_eq!(smtp.status(), StatusCode::OK);
     let original_smtp_ciphertext: Vec<u8> =
-        sqlx::query_scalar("SELECT password_ciphertext FROM global_smtp_config WHERE id = 1")
+        sqlx::query_scalar("SELECT smtp_password_ciphertext FROM instance_settings WHERE id = 1")
             .fetch_one(&app.pool)
             .await
             .expect("stored SMTP password");
@@ -807,7 +807,7 @@ async fn prior_schema_project_management_survives_upgrade() {
     assert_eq!(smtp_after["config"]["tls"], "starttls");
     assert_eq!(smtp_after["config"]["password_set"], true);
     let updated_smtp_ciphertext: Vec<u8> =
-        sqlx::query_scalar("SELECT password_ciphertext FROM global_smtp_config WHERE id = 1")
+        sqlx::query_scalar("SELECT smtp_password_ciphertext FROM instance_settings WHERE id = 1")
             .fetch_one(&upgraded.pool)
             .await
             .expect("updated SMTP password");

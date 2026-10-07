@@ -44,6 +44,7 @@ export const sharedApiEndpoints: readonly ApiEndpoint[] = [
   'GET /api/v1/auth/setup-status',
   'GET /api/v1/auth/tokens',
   'GET /api/v1/config/s3',
+  'GET /api/v1/config/smtp',
   'GET /api/v1/config/instance',
   'GET /api/v1/log-archives',
   'GET /api/v1/overview',
@@ -99,6 +100,7 @@ export const sharedApiEndpoints: readonly ApiEndpoint[] = [
   'POST /api/v1/upgrade-packages',
   'POST /api/v1/users',
   'PUT /api/v1/projects/:param/members',
+  'PUT /api/v1/config/smtp',
   'PUT /api/v1/config/instance',
   'PUT /api/v1/projects/:param/pipelines/:param',
   'PUT /api/v1/projects/:param/scm-credential',
@@ -120,7 +122,6 @@ export const serverOnlyApiEndpoints: readonly ApiEndpoint[] = [
   'GET /api/v1/agent/artifacts/:param/downloads/:param/:param',
   'GET /api/v1/agent/artifacts/:param/sets/:param/file',
   'GET /api/v1/agent/upgrade-packages/:param',
-  'GET /api/v1/config/smtp',
   'GET /api/v1/projects/:param/pipelines/:param/builds/:param/jobs/:param/attempts/:param/logs',
   'GET /api/v1/projects/:param/pipelines/:param/builds/:param/jobs/:param/attempts/:param/logs/stream',
   'GET /api/v1/projects/:param/pipelines/:param/triggers',
@@ -137,7 +138,6 @@ export const serverOnlyApiEndpoints: readonly ApiEndpoint[] = [
   'POST /api/v1/auth/password',
   'POST /api/v1/auth/register',
   'POST /api/v1/projects/:param/pipelines/:param/triggers',
-  'PUT /api/v1/config/smtp',
   ...serverRoutesOutsideOpenApi,
 ]
 

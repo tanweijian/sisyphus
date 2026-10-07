@@ -2644,7 +2644,7 @@
         },
         "responses": {
           "200": {
-            "description": "已写入，回脱敏态",
+            "description": "实例设置已保存并立即生效，回脱敏态；密码省略或 null 保留、非空替换、空串清除",
             "content": {
               "application/json": {
                 "schema": {
@@ -10742,7 +10742,8 @@
             ],
             "description": "SMTP AUTH 用户名（可空——无认证）。"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "SmtpConfigResponse": {
         "type": "object",
@@ -10805,7 +10806,7 @@
           },
           "configured": {
             "type": "boolean",
-            "description": "是否已配置（单行表有无行）。"
+            "description": "是否已配置 SMTP（实例设置的 smtp_host 非空）。"
           }
         }
       },

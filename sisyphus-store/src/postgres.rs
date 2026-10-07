@@ -18,7 +18,6 @@ use crate::{
         scm_credentials::ScmCredentialRow,
         secrets::SecretRow,
     },
-    smtp_config::{SmtpConfigRow, SmtpTls},
 };
 use sisyphus_model::{
     pipeline::{Pipeline, Revision},
@@ -498,45 +497,6 @@ impl ManagementStore {
         })
         .transpose()
     }
-
-    pub async fn get_smtp_config(&self) -> Result<Option<SmtpConfigRow>, StoreError> {
-        let row = sqlx::query("SELECT host, port, username, password_ciphertext, tls, from_address, updated_by, updated_at FROM global_smtp_config WHERE id = 1")
-            .fetch_optional(&self.pool).await?;
-        row.map(|row| {
-            let tls_value: String = row.try_get("tls")?;
-            let tls = SmtpTls::parse(&tls_value)
-                .ok_or_else(|| StoreError::InvalidStoredValue(format!("smtp tls: {tls_value}")))?;
-            Ok(SmtpConfigRow {
-                host: row.try_get("host")?,
-                port: row.try_get("port")?,
-                username: row.try_get("username")?,
-                password_ciphertext: row.try_get("password_ciphertext")?,
-                tls,
-                from_address: row.try_get("from_address")?,
-                updated_by: row.try_get("updated_by")?,
-                updated_at: row.try_get("updated_at")?,
-            })
-        })
-        .transpose()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn set_smtp_config(
-        &self,
-        host: &str,
-        port: i64,
-        username: Option<&str>,
-        ciphertext: Option<&[u8]>,
-        tls: SmtpTls,
-        from_address: &str,
-        updated_by: &str,
-        now: i64,
-    ) -> Result<(), StoreError> {
-        sqlx::query("INSERT INTO global_smtp_config (id, host, port, username, password_ciphertext, tls, from_address, updated_by, updated_at) VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (id) DO UPDATE SET host = EXCLUDED.host, port = EXCLUDED.port, username = EXCLUDED.username, password_ciphertext = EXCLUDED.password_ciphertext, tls = EXCLUDED.tls, from_address = EXCLUDED.from_address, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at")
-            .bind(host).bind(port).bind(username).bind(ciphertext).bind(tls.as_str()).bind(from_address).bind(updated_by).bind(now)
-            .execute(&self.pool).await?;
-        Ok(())
-    }
 }
 
 #[allow(missing_docs)]
@@ -726,6 +686,7 @@ fn deletion_job(row: sqlx::postgres::PgRow) -> Result<DeletionJob, StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::smtp_config::SmtpTls;
     use sisyphus_storage::postgres::Connection;
 
     /// CI runs this against isolated PostgreSQL 14 and 18 databases.
@@ -852,22 +813,25 @@ mod tests {
                 .get("TOKEN"),
             Some(&vec![4, 5, 6])
         );
-        management
-            .set_smtp_config(
-                "smtp.example.com",
-                465,
-                None,
-                Some(&[7, 8]),
-                SmtpTls::Implicit,
-                "ci@example.com",
+        let settings = store.instance_settings();
+        settings
+            .set_smtp(
+                crate::instance_settings::SmtpSettingsUpdate {
+                    host: "smtp.example.com".into(),
+                    port: 465,
+                    username: None,
+                    password: crate::instance_settings::SmtpPasswordUpdate::Replace(vec![7, 8]),
+                    tls: SmtpTls::Implicit,
+                    from_address: "ci@example.com".into(),
+                },
                 "owner",
                 9,
             )
             .await
             .expect("SMTP");
         assert_eq!(
-            management
-                .get_smtp_config()
+            settings
+                .get_smtp()
                 .await
                 .expect("SMTP read")
                 .expect("configured")

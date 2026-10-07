@@ -30,6 +30,7 @@ pub(crate) struct PgEngine {
     store: PostgresStore,
     master_key_path: std::path::PathBuf,
     build_data_backend: BuildDataBackend,
+    events: Option<crate::events::EventBus>,
 }
 
 struct DriveContext<'a> {
@@ -52,7 +53,36 @@ impl PgEngine {
             store,
             master_key_path,
             build_data_backend,
+            events: None,
         }
+    }
+
+    pub(crate) fn with_events(mut self, events: crate::events::EventBus) -> Self {
+        self.events = Some(events);
+        self
+    }
+
+    async fn publish_status(&self, id: i64, status: BuildStatus) -> Result<(), StoreError> {
+        let Some(events) = &self.events else {
+            return Ok(());
+        };
+        if let Some(build) = self.execution().build(id).await?
+            && let Some(project) = self
+                .store
+                .business_management()
+                .get_project_by_id(build.project_id)
+                .await?
+        {
+            events.publish(crate::events::Event::BuildStatus {
+                build_id: id,
+                project_name: project.name,
+                pipeline_name: build.pipeline_name,
+                number: build.number,
+                status,
+                attempt: build.attempt,
+            });
+        }
+        Ok(())
     }
 
     fn execution(&self) -> sisyphus_store::postgres::ExecutionStore {
@@ -64,11 +94,19 @@ impl PgEngine {
         if let Some(duration) = result.terminal_duration_ms {
             crate::metrics::record_build_terminal(status.as_str(), duration);
         }
+        if result.changed
+            && let Err(error) = self.publish_status(id, status).await
+        {
+            tracing::warn!(id, %error, "构建状态通知跳过，不改变已保存的构建状态");
+        }
         Ok(())
     }
     async fn fail_fast(&self, id: i64, stage: i32, at: i64) -> Result<(), StoreError> {
         if let Some(duration) = self.execution().fail_fast_build(id, stage, at).await? {
             crate::metrics::record_build_terminal("failed", duration);
+            if let Err(error) = self.publish_status(id, BuildStatus::Failed).await {
+                tracing::warn!(id, %error, "构建状态通知跳过，不改变已保存的构建状态");
+            }
         }
         Ok(())
     }

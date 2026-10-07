@@ -6,7 +6,9 @@
 use std::{path::PathBuf, sync::Arc, sync::OnceLock};
 
 use sisyphus_storage::object_store::s3::S3Client;
-use sisyphus_store::instance_settings::{InstanceSettings, InstanceSettingsRepo};
+use sisyphus_store::instance_settings::{
+    InstanceSettings, InstanceSettingsRepo, SmtpPasswordUpdate, SmtpSettingsUpdate,
+};
 use sisyphus_store::{
     PostgresStore, SqliteStore,
     database::StoreError,
@@ -138,8 +140,8 @@ impl From<SmtpConfigRow> for SmtpConfigView {
     }
 }
 
-/// SMTP 全量写入输入。
-#[derive(Debug, Clone)]
+/// SMTP 全量写入输入；凭据不实现 Debug。
+#[derive(Clone)]
 pub(crate) struct PutSmtpInput {
     pub host: String,
     pub port: i64,
@@ -766,17 +768,13 @@ impl Application {
     }
 
     pub(crate) async fn smtp_config(&self) -> Result<Option<SmtpConfigView>, Error> {
-        let row = match &self.backend {
-            Backend::Sqlite(store) => store.smtp_config().get().await.map_err(store_error)?,
-            Backend::Postgres(_) => self
-                .postgres_store()
-                .await?
-                .business_management()
-                .get_smtp_config()
-                .await
-                .map_err(store_error)?,
-        };
-        Ok(row.map(Into::into))
+        Ok(self
+            .settings_repo()
+            .await?
+            .get_smtp()
+            .await
+            .map_err(store_error)?
+            .map(Into::into))
     }
 
     pub(crate) async fn put_smtp(
@@ -785,84 +783,31 @@ impl Application {
         input: PutSmtpInput,
     ) -> Result<SmtpConfigView, Error> {
         validate_smtp(&input)?;
-        let existing = match &self.backend {
-            Backend::Sqlite(store) => store.smtp_config().get().await.map_err(store_error)?,
-            Backend::Postgres(_) => self
-                .postgres_store()
-                .await?
-                .business_management()
-                .get_smtp_config()
-                .await
-                .map_err(store_error)?,
-        };
-        let password_changed = input.password.is_some();
-        let ciphertext = match input.password.as_deref() {
-            Some(password) if !password.is_empty() => Some(
-                crate::security::encrypt(&self.master_key()?, password.as_bytes()).map_err(
-                    |error| {
-                        tracing::error!(%error, "SMTP 密码加密失败");
-                        Error::Encryption
-                    },
-                )?,
+        let password = match input.password.as_deref() {
+            None => SmtpPasswordUpdate::Keep,
+            Some("") => SmtpPasswordUpdate::Clear,
+            Some(password) => SmtpPasswordUpdate::Replace(
+                crate::security::encrypt(&self.master_key()?, password.as_bytes())
+                    .map_err(|_| Error::Encryption)?,
             ),
-            Some(_) => None,
-            None => existing.and_then(|row| row.password_ciphertext),
         };
-        match &self.backend {
-            Backend::Sqlite(store) => store
-                .smtp_config()
-                .set(
-                    &input.host,
-                    input.port,
-                    input.username.as_deref(),
-                    ciphertext.as_deref(),
-                    input.tls,
-                    &input.from_address,
-                    actor,
-                    input.now,
-                )
-                .await
-                .map_err(store_error)?,
-            Backend::Postgres(_) => self
-                .postgres_store()
-                .await?
-                .business_management()
-                .set_smtp_config(
-                    &input.host,
-                    input.port,
-                    input.username.as_deref(),
-                    ciphertext.as_deref(),
-                    input.tls,
-                    &input.from_address,
-                    actor,
-                    input.now,
-                )
-                .await
-                .map_err(store_error)?,
-        }
-        let detail = serde_json::json!({
-            "host": input.host,
-            "port": input.port,
-            "tls": input.tls.as_str(),
-            "from_address": input.from_address,
-            "password_changed": password_changed,
-        })
-        .to_string();
-        self.audit(
-            input.now,
-            actor,
-            AuditEvent::SmtpConfigChanged,
-            Some(&detail),
-        )
-        .await?;
-        Ok(SmtpConfigView {
-            host: input.host,
-            port: input.port,
-            username: input.username,
-            tls: input.tls,
-            from_address: input.from_address,
-            password_set: ciphertext.is_some(),
-        })
+        self.settings_repo()
+            .await?
+            .set_smtp(
+                SmtpSettingsUpdate {
+                    host: input.host,
+                    port: input.port,
+                    username: input.username,
+                    tls: input.tls,
+                    from_address: input.from_address,
+                    password,
+                },
+                actor,
+                input.now,
+            )
+            .await
+            .map(Into::into)
+            .map_err(store_error)
     }
 
     pub(crate) fn s3_config(&self) -> Option<S3View> {

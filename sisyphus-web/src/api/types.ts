@@ -950,6 +950,7 @@ export const AUDIT_EVENTS = [
   'agent_enabled',
   'agent_registered',
   'scm_credential_set',
+  'smtp_config_changed',
   'upgrade_package_uploaded',
   'upgrade_package_deleted',
   'upgrade_command_issued',
@@ -959,6 +960,30 @@ export const AUDIT_EVENTS = [
 export interface InstanceSettings {
   registration_enabled: boolean
   metrics_auth: boolean
+}
+
+/** SMTP is saved with the instance settings and takes effect immediately. */
+export type SmtpTls = 'none' | 'starttls' | 'implicit'
+export interface SmtpConfigResponse {
+  host: string
+  port: number
+  username: string | null
+  tls: SmtpTls
+  from_address: string
+  password_set: boolean
+}
+export interface SmtpConfigState {
+  configured: boolean
+  config?: SmtpConfigResponse
+}
+export interface SmtpConfigRequest {
+  host: string
+  port: number
+  username?: string | null
+  tls: SmtpTls
+  from_address: string
+  /** Omitted/null keeps the password; nonempty replaces it; empty clears it. */
+  password?: string | null
 }
 
 /** Saved settings compared with the process's effective startup snapshot. */

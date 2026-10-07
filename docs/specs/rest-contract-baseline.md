@@ -29,6 +29,8 @@ dependency boundaries.
 
 实例设置切片（#210）由 `rest_contract/instance_settings.rs` 在两种后端执行同一契约：全局管理员读取和保存两个布尔开关、cookie CSRF/PAT/Setup/Agent token 隔离、非法更新不改变保存值与审计、刷新后的差异、重新装配后注册和 `/metrics` 的实际行为。`GET/PUT /api/v1/config/instance` 同时加入 OpenAPI 与 Web/MSW 共享清单；管理入口为 `/admin/settings`。
 
+SMTP 切片（#213）由 `rest_contract/smtp.rs` 复用双后端 Router 契约：SMTP 字段归入 `instance_settings`，正常迁移移除独立表，不导入历史配置。保留 `GET/PUT /api/v1/config/smtp` 的脱敏读取及立即生效语义；密码省略或 null 保留、非空替换、空串清除。凭据保留在行锁内解析，SMTP 与其成功审计同事务提交，注册/metrics 的保存值、当前快照和待重启状态不受影响。真实回环 SMTP 服务通过生产通知订阅和发送器验证连续保存后的发件地址、认证密码保留/替换/清除，以及更新其它设置组不会恢复旧 SMTP；OpenAPI、Web 管理表单、MSW、客户端类型及中英文文案同步。
+
 The PostgreSQL case is ignored by default and requires a fresh disposable
 database owned by a non-superuser. Configure `SISYPHUS_TEST_POSTGRES_HOST`,
 `SISYPHUS_TEST_POSTGRES_PORT`, `SISYPHUS_TEST_POSTGRES_DATABASE`,

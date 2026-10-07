@@ -6,6 +6,7 @@ import { instanceSettingsApi } from '@/api/client'
 import type { InstanceSettings, InstanceSettingsResponse } from '@/api/types'
 import { ApiError } from '@/api/http'
 import { describeSubmitError } from '@/api/errors'
+import SmtpSettingsForm from '@/components/SmtpSettingsForm.vue'
 
 const { t } = useI18n()
 const state = ref<InstanceSettingsResponse>()
@@ -73,6 +74,7 @@ onMounted(() => { void load() })
         </div>
         <footer><n-button attr-type="submit" type="primary" :loading="saving" :disabled="loading">{{ t('instanceSettings.save') }}</n-button><n-button :disabled="saving || loading" @click="load">{{ t('instanceSettings.refresh') }}</n-button></footer>
       </form>
+      <SmtpSettingsForm v-if="state" />
     </template>
   </main>
 </template>

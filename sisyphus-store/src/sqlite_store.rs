@@ -28,7 +28,6 @@ use crate::projects::repository::ProjectRepo;
 use crate::projects::scm_credentials::ScmCredentialRepo;
 use crate::projects::secrets::SecretRepo;
 use crate::projects::triggers::TriggerRepo;
-use crate::smtp_config::SmtpConfigRepo;
 use crate::snapshot::RecentBuild;
 use crate::snapshot::Snapshot;
 use crate::sqlite::adapter::SqliteAdapter;
@@ -57,8 +56,6 @@ pub struct SqliteStore {
     members: MemberRepo,
     /// SCM 凭据仓储的业务接口。
     scm_credentials: ScmCredentialRepo,
-    /// SMTP 配置仓储的业务接口。
-    smtp_config: SmtpConfigRepo,
     /// 触发器仓储的业务接口。
     triggers: TriggerRepo,
     /// 删除任务仓储的业务接口。
@@ -99,7 +96,6 @@ impl SqliteStore {
             favorites: FavoriteRepo::new(pool.clone()),
             members: MemberRepo::new(pool.clone()),
             scm_credentials: ScmCredentialRepo::new(pool.clone()),
-            smtp_config: SmtpConfigRepo::new(pool.clone()),
             triggers: TriggerRepo::new(pool.clone()),
             deletions: DeletionRepo::new(pool.clone()),
             s3_identity: S3IdentityRepo::new(pool.clone()),
@@ -318,10 +314,6 @@ impl SqliteStore {
     /// Repository composed on this database.
     pub fn scm_credentials(&self) -> crate::projects::scm_credentials::ScmCredentialRepo {
         self.scm_credentials.clone()
-    }
-    /// Repository composed on this database.
-    pub fn smtp_config(&self) -> crate::smtp_config::SmtpConfigRepo {
-        self.smtp_config.clone()
     }
     /// Repository composed on this database.
     pub fn s3_identity(&self) -> crate::object_store::S3IdentityRepo {

@@ -58,6 +58,7 @@ enum Backend {
         store: Arc<tokio::sync::RwLock<Option<PostgresStore>>>,
         master_key_path: PathBuf,
         data_backend: LogArchiveBackend,
+        events: crate::events::EventBus,
     },
 }
 
@@ -115,12 +116,14 @@ impl Application {
         data_backend: LogArchiveBackend,
         poll_interval_minutes: i64,
         management_app: crate::management::Application,
+        events: crate::events::EventBus,
     ) -> Self {
         Self {
             backend: Backend::Postgres {
                 store,
                 master_key_path,
                 data_backend,
+                events,
             },
             poll_interval_minutes,
             management_app,
@@ -136,12 +139,13 @@ impl Application {
         let Backend::Postgres {
             master_key_path,
             data_backend,
+            events,
             ..
         } = &self.backend
         else {
             unreachable!()
         };
-        PgEngine::new(store, master_key_path.clone(), *data_backend)
+        PgEngine::new(store, master_key_path.clone(), *data_backend).with_events(events.clone())
     }
     pub(crate) async fn pipelines(
         &self,

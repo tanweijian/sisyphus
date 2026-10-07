@@ -8,7 +8,7 @@
 //!   （`smtp_config_changed`，detail 只记非机密配置 + `password_changed` 布尔，
 //!   密码值永不落审计——与机密同纪律）。返回脱敏态（与 GET 同形）。
 //!
-//! 全局资源、全局 admin 档（ADR-0014）；单行表（id=1），PUT = upsert。
+//! 全局资源、全局 admin 档（ADR-0014）；实例设置单行表（id=1），SMTP 修改立即生效。
 
 use axum::Json;
 use axum::body::Bytes;
@@ -60,7 +60,7 @@ impl From<SmtpConfigView> for SmtpConfigResponse {
 /// GET 响应：是否已配置 + 脱敏配置（未配置时 `config` 省略）。
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SmtpConfigState {
-    /// 是否已配置（单行表有无行）。
+    /// 是否已配置 SMTP（实例设置的 smtp_host 非空）。
     pub configured: bool,
     /// 脱敏配置（未配置时省略）。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -69,7 +69,8 @@ pub struct SmtpConfigState {
 
 /// PUT 请求：全量写。`password` 可选——`None`=保留旧密码、`Some`(非空)=更新、
 /// `Some`(空串)=清空。
-#[derive(Debug, Deserialize, ToSchema)]
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SmtpConfigRequest {
     /// SMTP 主机。
     pub host: String,
@@ -124,7 +125,7 @@ pub(crate) async fn get(
     tag = "config",
     request_body = SmtpConfigRequest,
     responses(
-        (status = 200, body = SmtpConfigState, description = "已写入，回脱敏态"),
+        (status = 200, body = SmtpConfigState, description = "实例设置已保存并立即生效，回脱敏态；密码省略或 null 保留、非空替换、空串清除"),
         (status = 401, description = "未认证", body = ErrorBody),
         (status = 403, description = "权限不足（需全局 admin）", body = ErrorBody),
         (status = 422, description = "输入校验失败", body = ErrorBody),

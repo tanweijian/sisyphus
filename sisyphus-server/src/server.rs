@@ -38,6 +38,7 @@ use sisyphus_store::artifacts::publication::{ArtifactPublication, PublicationErr
 use sisyphus_store::artifacts::repository::ArtifactMetadataRepo;
 use sisyphus_store::artifacts::repository::LocalDiskArtifactStore;
 use sisyphus_store::database::StoreError;
+use sisyphus_store::instance_settings::InstanceSettingsRepo;
 use sisyphus_store::logs::BuildLogStore;
 use sisyphus_store::logs::LocalLogArchiveStore;
 use sisyphus_store::maintenance::cleanup::CleanupReport;
@@ -53,7 +54,6 @@ use sisyphus_store::security::audit::AuditRepo;
 use sisyphus_store::security::sessions::SessionRepo;
 use sisyphus_store::security::tokens::PatRepo;
 use sisyphus_store::security::users::UserRepo;
-use sisyphus_store::smtp_config::SmtpConfigRepo;
 /// 删除执行器裁剪本地构建数据所需的单一应用能力。
 #[derive(Debug, Clone)]
 pub(crate) struct BuildDataCleanup {
@@ -132,9 +132,8 @@ pub struct Server {
     /// 项目 SCM 凭据 repo（票 B5-T3，ADR-0015/0016：加密落库 + 探测路径解密；
     /// create/项目设置可存取，poll 与测试连接解密后经 ASKPASS/递送探测）。
     pub scm_credentials: ScmCredentialRepo,
-    /// 全局 SMTP 配置 repo（票 B5-T5，ADR-0014/0015：单行发件配置，加密落库；
-    /// notify 终态发送路径读用，REST GET 转脱敏形态）。
-    pub smtp_config: SmtpConfigRepo,
+    /// 实例设置仓储：通知每次读取最新 SMTP，凭据保持加密。
+    pub instance_settings: InstanceSettingsRepo,
     /// Agent 注册面 repo（票 B2c-T3：建条目/启停/编辑/在线维护/标签匹配；
     /// REST 面与 gRPC 通道认证面共用）。
     pub agents: AgentRepo,
@@ -273,7 +272,7 @@ impl Server {
             members: persistence.members(),
             secrets: persistence.secrets(),
             scm_credentials: persistence.scm_credentials(),
-            smtp_config: persistence.smtp_config(),
+            instance_settings: persistence.instance_settings(),
             agents: persistence.agents(),
             triggers: persistence.triggers(),
             audit: persistence.audit(),
@@ -495,7 +494,7 @@ fn grpc_runtime(state: &Server) -> GrpcRuntime {
 }
 
 fn notifier(state: &Server) -> Notifier {
-    Notifier::new(state.builds.clone(), state.smtp_config.clone())
+    Notifier::new(state.builds.clone(), state.instance_settings.clone())
 }
 
 fn deletion_worker(state: &Server) -> DeletionWorker {

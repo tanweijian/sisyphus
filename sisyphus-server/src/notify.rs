@@ -18,10 +18,12 @@ use crate::engine;
 use crate::events::{Event, EventBus};
 use crate::security::MasterKey;
 use crate::security::decrypt;
-use sisyphus_store::execution::{BuildRepo, BuildStatus};
-use sisyphus_store::smtp_config::SmtpConfigRepo;
+use sisyphus_store::execution::{BuildRepo, BuildRow, BuildStatus};
+use sisyphus_store::instance_settings::InstanceSettingsRepo;
 use sisyphus_store::smtp_config::SmtpConfigRow;
 use sisyphus_store::smtp_config::SmtpTls;
+use sisyphus_store::{PostgresStore, database::StoreError};
+use std::{path::PathBuf, sync::Arc};
 
 use lettre::message::Mailbox;
 use lettre::transport::smtp::AsyncSmtpTransport;
@@ -47,7 +49,7 @@ pub struct MailMessage {
 }
 
 /// SMTP 连接参数（密码仍为密文，[`MailSender`] 实现侧解密——明文不过 trait 边界）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SmtpConnection {
     /// SMTP 主机。
     pub host: String,
@@ -59,6 +61,18 @@ pub struct SmtpConnection {
     pub username: Option<String>,
     /// 密码的「版本字节 + nonce + 密文」形态（可空——无密码）。
     pub password_ciphertext: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for SmtpConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmtpConnection")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("tls", &self.tls)
+            .field("username", &self.username)
+            .field("password_set", &self.password_ciphertext.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// 发送错误（告警日志用，不判败、不重试）。
@@ -102,13 +116,28 @@ pub trait MailSender: Send + Sync {
 /// 密文——明文仅在发送瞬间存在、不出 [`MailSender::send`] 边界。
 #[derive(Debug, Clone)]
 pub struct SmtpSender {
-    master_key: MasterKey,
+    master_key: MailKey,
+}
+
+#[derive(Debug, Clone)]
+enum MailKey {
+    Loaded(MasterKey),
+    Path(PathBuf),
 }
 
 impl SmtpSender {
     /// 由主密钥构造（main.rs 注入 `state.master_key`）。
     pub fn new(master_key: MasterKey) -> Self {
-        Self { master_key }
+        Self {
+            master_key: MailKey::Loaded(master_key),
+        }
+    }
+
+    // Setup-only runtimes have no key yet. Resolve it only when mail is sent.
+    pub(crate) fn from_path(path: PathBuf) -> Self {
+        Self {
+            master_key: MailKey::Path(path),
+        }
     }
 }
 
@@ -119,8 +148,13 @@ impl MailSender for SmtpSender {
         msg: MailMessage,
     ) -> impl Future<Output = Result<(), MailSendError>> + Send {
         // MasterKey: Copy——拷出避免 `&self` 跨 await，保 future Send。
-        let key = self.master_key;
+        let key = self.master_key.clone();
         async move {
+            let key = match key {
+                MailKey::Loaded(key) => key,
+                MailKey::Path(path) => crate::security::load_master_key(&path)
+                    .map_err(|_| MailSendError::Decrypt("主密钥不可用".into()))?,
+            };
             // 解密密码（密文 → 明文，仅发送瞬间存在）。
             let password: Option<Vec<u8>> = match conn.password_ciphertext.as_deref() {
                 Some(blob) => {
@@ -174,7 +208,9 @@ impl MailSender for SmtpSender {
             transport
                 .send(email)
                 .await
-                .map_err(|e| MailSendError::Send(e.to_string()))?;
+                // A remote SMTP error may echo an authentication exchange.
+                // Keep protocol replies and credentials out of logs.
+                .map_err(|_| MailSendError::Send("邮件服务器连接或投递失败".into()))?;
             Ok(())
         }
     }
@@ -240,15 +276,51 @@ fn render_mail(
 /// 构建终态通知任务实际需要的应用能力。
 #[derive(Clone)]
 pub struct Notifier {
-    builds: BuildRepo,
-    smtp_config: SmtpConfigRepo,
+    backend: NotificationBackend,
+}
+
+#[derive(Clone)]
+enum NotificationBackend {
+    Sqlite {
+        builds: BuildRepo,
+        settings: InstanceSettingsRepo,
+    },
+    Postgres(Arc<tokio::sync::RwLock<Option<PostgresStore>>>),
 }
 
 impl Notifier {
-    pub(crate) fn new(builds: BuildRepo, smtp_config: SmtpConfigRepo) -> Self {
+    pub(crate) fn new(builds: BuildRepo, instance_settings: InstanceSettingsRepo) -> Self {
         Self {
-            builds,
-            smtp_config,
+            backend: NotificationBackend::Sqlite {
+                builds,
+                settings: instance_settings,
+            },
+        }
+    }
+
+    pub(crate) fn postgres(store: Arc<tokio::sync::RwLock<Option<PostgresStore>>>) -> Self {
+        Self {
+            backend: NotificationBackend::Postgres(store),
+        }
+    }
+
+    async fn build(&self, id: i64) -> Result<Option<BuildRow>, StoreError> {
+        match &self.backend {
+            NotificationBackend::Sqlite { builds, .. } => builds.get(id).await,
+            NotificationBackend::Postgres(ready) => match ready.read().await.clone() {
+                Some(store) => store.execution().build(id).await,
+                None => Ok(None),
+            },
+        }
+    }
+
+    async fn smtp(&self) -> Result<Option<SmtpConfigRow>, StoreError> {
+        match &self.backend {
+            NotificationBackend::Sqlite { settings, .. } => settings.get_smtp().await,
+            NotificationBackend::Postgres(ready) => match ready.read().await.clone() {
+                Some(store) => store.instance_settings().get_smtp().await,
+                None => Ok(None),
+            },
         }
     }
 }
@@ -263,9 +335,8 @@ pub fn spawn_notifier<S: MailSender + 'static>(
     sender: S,
 ) -> tokio::task::JoinHandle<()> {
     let state = state.into();
-    // BuildRepo 供读构建快照（notification 配置）+ trigger_detail（触发者）；
-    // engine 未暴露 get，此处自持一份共池 repo（与 engine 同池，零额外连接）。
-    let builds = state.builds.clone();
+    // 通过各后端业务仓储读取构建快照、触发者和最新 SMTP，
+    // 不复用进程启动时的设置快照。
     // 订阅先于 spawn——广播通道只投递订阅后的事件，spawn 内订阅会丢「订阅前
     // 已发」事件（启动竞态）。这里同步订阅，调用侧 spawn_notifier 后再发事件
     // 即不漏（容量 64 缓冲到 spawned 任务消费前）。
@@ -286,7 +357,7 @@ pub fn spawn_notifier<S: MailSender + 'static>(
                         unreachable!("is_notifiable_terminal 已过滤非 BuildStatus");
                     };
                     // 读构建行：snapshot（notification 配置）+ trigger_detail（触发者）。
-                    let build = match builds.get(build_id).await {
+                    let build = match state.build(build_id).await {
                         Ok(Some(b)) => b,
                         Ok(None) => {
                             tracing::trace!(build_id, "终态构建行已无（通知跳过）");
@@ -334,7 +405,7 @@ pub fn spawn_notifier<S: MailSender + 'static>(
                     let triggerer = engine::trigger_by(&build.trigger_detail);
 
                     // 读全局 SMTP 配置（单次）：未配置 → 跳过并 trace。
-                    let smtp = match state.smtp_config.get().await {
+                    let smtp = match state.smtp().await {
                         Ok(Some(r)) => r,
                         Ok(None) => {
                             tracing::trace!(build_id, "SMTP 未配置（通知跳过）");

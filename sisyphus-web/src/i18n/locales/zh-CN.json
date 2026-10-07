@@ -623,6 +623,7 @@
     "next": "下一页"
   },
   "auditEvent": {
+    "smtp_config_changed": "SMTP 配置变更",
     "instance_settings_changed": "实例设置变更",
     "log_archive_lost": "日志归档标记永久丢失",
     "login_success": "登录成功",
@@ -1008,9 +1009,28 @@
     "deletionScope": { "set": "产物集", "build": "构建产物空间", "project": "项目" },
     "deletionState": { "queued": "排队中", "running": "删除中", "failed": "失败", "completed": "已完成" }
   },
+  "smtpSettings": {
+    "title": "SMTP 邮件设置",
+    "description": "SMTP 修改保存后立即生效，无需重启。",
+    "configured": "已配置",
+    "unconfigured": "未配置",
+    "host": "SMTP 主机",
+    "port": "端口",
+    "tls": "连接加密",
+    "tlsNone": "不加密",
+    "tlsImplicit": "隐式 TLS",
+    "fromAddress": "发件人地址",
+    "username": "认证用户名（可选）",
+    "password": "替换密码（可选）",
+    "passwordHelp": "留空保留当前密码；输入新密码替换；勾选清除密码用于无需认证的邮件服务。密码只写不读。",
+    "passwordSet": "已配置密码",
+    "passwordUnset": "未配置密码",
+    "clearPassword": "清除已保存的密码",
+    "saved": "SMTP 设置已保存并立即生效。"
+  },
   "instanceSettings": {
     "title": "实例设置",
-    "description": "保存值来自数据库；修改后重启 Server 生效。",
+    "description": "设置保存在数据库中；注册和 Metrics 修改需重启，SMTP 修改立即生效。",
     "adminOnly": "仅全局管理员可管理实例设置。",
     "retry": "重试",
     "restartRequired": "已保存设置与当前生效值不同，需要重启 Server。",
