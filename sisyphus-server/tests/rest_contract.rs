@@ -24,7 +24,6 @@ use axum::{
 use common::test_tempdir::TempDir;
 use http_body_util::BodyExt;
 use sisyphus_server::{
-    api,
     config::{Config, Overrides},
     database_config::DatabaseConfig,
     postgres,
@@ -142,7 +141,9 @@ impl ContractApp {
     }
     // Reassemble the production composition root over the same persisted data.
     // Keep directory guards alive, but give the new Router a fresh snapshot.
-    async fn restarted_router(&self) -> Router {
+    async fn restarted_router(&mut self) -> Router {
+        // A restart releases the old process's database lock before reopening.
+        self.router = Router::new();
         match self.backend {
             Backend::Sqlite => {
                 common::test_app_at(&self._sqlite.as_ref().unwrap().state.data_dir)
@@ -238,7 +239,29 @@ impl ContractApp {
             .clone()
             .with_s3(Some(contract_s3_client()))
             .with_log_archive_backend(sisyphus_server::config::LogArchiveBackend::Local);
-        app.router = api::router(app.state.http_state(), app.web.clone());
+        let config = Config::load(
+            sisyphus_server::directories::Directories {
+                config: app.state.data_dir.clone(),
+                data: app.state.data_dir.clone(),
+                config_source: sisyphus_server::config::ConfigSource::Default,
+                data_source: sisyphus_server::config::ConfigSource::Default,
+            },
+            Overrides {
+                database: sisyphus_server::database_config::DatabaseOverrides {
+                    backend: Some("sqlite".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Overrides::default(),
+        )
+        .unwrap();
+        let (router, setup_token) =
+            postgres::test_router_with_s3(config, Some(contract_s3_client()))
+                .await
+                .unwrap();
+        app.router = router;
+        app.setup_token = setup_token;
         Self {
             backend: Backend::Sqlite,
             router: app.router.clone(),
@@ -521,13 +544,19 @@ async fn concurrent_disable_request(
 }
 
 async fn json(resp: Response) -> serde_json::Value {
+    let status = resp.status();
     let body = resp
         .into_body()
         .collect()
         .await
         .expect("response body")
         .to_bytes();
-    serde_json::from_slice(&body).expect("json response")
+    serde_json::from_slice(&body).unwrap_or_else(|error| {
+        panic!(
+            "json response ({status}): {error}; body: {}",
+            String::from_utf8_lossy(&body)
+        )
+    })
 }
 
 fn response_cookie(resp: &Response) -> String {
@@ -698,8 +727,8 @@ async fn failed_postgres_connection_keeps_setup_open_for_a_sqlite_retry() {
     let failed = request(
         &app,
         "POST",
-        "/api/v1/auth/setup/complete",
-        Some(r#"{"username":"admin","password":"admin-password-1","database_backend":"postgresql","postgres":{"host":"127.0.0.1","port":1,"database":"missing","username":"app","password":"secret","tls":"disable"}}"#),
+        "/api/v1/auth/setup/database",
+        Some(r#"{"database_backend":"postgresql","postgres":{"host":"127.0.0.1","port":1,"database":"missing","username":"app","password":"secret","tls":"disable"}}"#),
         Some(&setup_cookie),
     )
     .await;
@@ -728,7 +757,7 @@ async fn failed_postgres_connection_keeps_setup_open_for_a_sqlite_retry() {
     assert_eq!(retried.status(), StatusCode::CREATED);
 }
 
-async fn run_contract_suite(app: ContractApp) {
+async fn run_contract_suite(mut app: ContractApp) {
     platform::platform_contract(&app).await;
 
     // Public auth status, protected route, Agent registration validation and
@@ -746,15 +775,15 @@ async fn run_contract_suite(app: ContractApp) {
         None,
     )
     .await;
-    assert_eq!(pre_setup_login.status(), StatusCode::FORBIDDEN);
+    assert_eq!(pre_setup_login.status(), StatusCode::UNAUTHORIZED);
 
     let protected = request(&app, "GET", "/api/v1/projects", None, None).await;
     assert_eq!(protected.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(json(protected).await["code"], "UNAUTHORIZED");
 
     let agent = request(&app, "POST", "/api/v1/agent/register", Some("{}"), None).await;
-    assert_eq!(agent.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(json(agent).await["code"], "VALIDATION_FAILED");
+    assert_eq!(agent.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(json(agent).await["code"], "UNAUTHORIZED");
 
     let missing = request(&app, "GET", "/api/v1/contract-does-not-exist", None, None).await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
@@ -1367,7 +1396,7 @@ async fn run_contract_suite(app: ContractApp) {
     let agent_token = exchanged["token"].as_str().expect("Agent token");
     assert!(agent_token.starts_with("sisa_"));
     transfer::run(&app, &cookie, &viewer_cookie, agent_token).await;
-    instance_settings::run(&app, &cookie, &viewer_cookie, agent_token).await;
+    instance_settings::run(&mut app, &cookie, &viewer_cookie, agent_token).await;
 
     let backup_admin = request(
         &app,

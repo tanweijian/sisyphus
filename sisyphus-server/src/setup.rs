@@ -305,14 +305,28 @@ impl Application {
 
         let state = if self.database_ready().await {
             Phase::DatabaseReady
-        } else if self.preparation_failed.load(Ordering::Acquire) {
+        } else if self.preparation_failed.load(Ordering::Acquire)
+            || matches!(self.config.database, DatabaseConfig::Postgres(_))
+        {
             Phase::PreparationFailed
         } else {
             Phase::Unselected
         };
-        let mut database = database_view(config, &file);
+        let mut prepared_config = config.as_ref().clone();
+        if matches!(state, Phase::DatabaseReady) {
+            prepared_config.database = self.prepared_choice.read().await.clone();
+        }
+        let mut database = database_view(&prepared_config, &file);
         if matches!(state, Phase::DatabaseReady) {
             database.backend.editable = false;
+            let pg = &mut database.postgres;
+            pg.host.editable = false;
+            pg.port.editable = false;
+            pg.database.editable = false;
+            pg.username.editable = false;
+            pg.password.editable = false;
+            pg.tls.editable = false;
+            pg.ca_path.editable = false;
         }
         Ok(ConfigView {
             state,
@@ -511,18 +525,17 @@ impl Application {
                 crate::security::ensure_master_key(&self.config.master_key_path)
                     .map_err(|error| internal("master key", &error))?;
                 let identity_path = self.config.data_dir.join("installation.id");
-                let store = open_postgres(settings, &identity_path, false)
+                let (store, lock) = open_postgres(
+                    settings,
+                    &identity_path,
+                    self.config.data_dir.join("installation.prepared").is_file(),
+                )
+                .await
+                .map_err(pg_error)?;
+                persist_database(&self.config, &choice)?;
+                bind_installation(&store, &identity_path)
                     .await
                     .map_err(pg_error)?;
-                let lock = store.acquire_instance_lock().await.map_err(pg_error)?;
-                persist_database(&self.config, &choice)?;
-                if !identity_path.is_file() {
-                    crate::database_config::write_private_file_new(
-                        &identity_path,
-                        crate::auth::generate_session_id().as_bytes(),
-                    )
-                    .map_err(|error| internal("write installation id", &error))?;
-                }
                 *database_lock.lock().await = Some(lock);
                 *self.prepared_choice.write().await = choice;
                 *persistence.write().await = Some(store);
@@ -542,24 +555,25 @@ impl Application {
             .await?;
         validate_account(&input.username, &input.password)?;
         let ready = self.database_ready().await;
-        let choice = if ready && input.database_backend.is_none() && input.postgres.is_none() {
+        if !ready {
+            return Err(validation("请先初始化数据库", vec![]));
+        }
+        let choice = if input.database_backend.is_none() && input.postgres.is_none() {
             self.prepared_choice.read().await.clone()
         } else {
             self.submitted_database(&input)?
         };
-        if !ready && matches!(choice, DatabaseConfig::Sqlite) {
-            return Err(validation("请先初始化数据库", vec![]));
-        }
         if ready && *self.prepared_choice.read().await != choice {
             return Err(validation("数据库已就绪，不能切换初始化目标", vec![]));
         }
         let (s3_patch, storage_changed) = self.validate_storage(&input).await?;
         let username = input.username.trim().to_owned();
         let hash = crate::auth::hash_password(&input.password).await;
+        let storage_change =
+            persist_storage(&self.config, &input, s3_patch.as_ref(), storage_changed)?;
 
         let restart_required = match (&self.backend, &choice) {
             (Backend::Sqlite(persistence), DatabaseConfig::Sqlite) => {
-                persist_storage(&self.config, &input, s3_patch.as_ref(), storage_changed)?;
                 if !persistence
                     .create_first_admin(&username, &hash)
                     .await
@@ -575,7 +589,6 @@ impl Application {
                     .await
                     .clone()
                     .ok_or_else(|| validation("请先初始化数据库", vec![]))?;
-                persist_storage(&self.config, &input, s3_patch.as_ref(), storage_changed)?;
                 if !persistence
                     .create_first_admin(&username, &hash)
                     .await
@@ -585,59 +598,29 @@ impl Application {
                 }
                 false
             }
-            (
-                Backend::Dynamic {
-                    persistence,
-                    database_lock,
-                    ..
-                },
-                DatabaseConfig::Postgres(settings),
-            ) => {
-                PostgresStore::probe(&connection(settings))
-                    .await
-                    .map_err(pg_error)?;
-                crate::security::ensure_master_key(&self.config.master_key_path)
-                    .map_err(|error| internal("master key", &error))?;
-                persist_storage(&self.config, &input, s3_patch.as_ref(), storage_changed)?;
-                persist_database(&self.config, &choice)?;
-
+            (Backend::Dynamic { persistence, .. }, DatabaseConfig::Postgres(_)) => {
                 let identity_path = self.config.data_dir.join("installation.id");
                 let complete_path = self.config.data_dir.join("installation.complete");
-                let store = match persistence.read().await.clone() {
-                    Some(store) => store,
-                    None => open_postgres(settings, &identity_path, complete_path.is_file())
-                        .await
-                        .map_err(pg_error)?,
-                };
-                let installation_id = if identity_path.is_file() {
-                    std::fs::read_to_string(&identity_path)
-                        .map_err(|error| internal("read installation id", &error))?
-                        .trim()
-                        .to_owned()
-                } else {
-                    let id = crate::auth::generate_session_id();
-                    crate::database_config::write_private_file_new(&identity_path, id.as_bytes())
-                        .map_err(|error| internal("write installation id", &error))?;
-                    id
-                };
-                let mut held_lock = database_lock.lock().await;
-                if held_lock.is_none() {
-                    *held_lock = Some(store.acquire_instance_lock().await.map_err(pg_error)?);
-                }
+                let store = persistence
+                    .read()
+                    .await
+                    .clone()
+                    .ok_or_else(|| validation("请先初始化数据库", vec![]))?;
+                let installation_id = std::fs::read_to_string(&identity_path)
+                    .map_err(|error| internal("read installation id", &error))?;
                 if !store
-                    .create_first_admin(&username, &hash, &installation_id)
+                    .create_first_admin(&username, &hash, installation_id.trim())
                     .await
                     .map_err(pg_error)?
                 {
                     return Err(Error::NotFound);
                 }
-                *persistence.write().await = Some(store);
                 if let Err(error) =
                     crate::database_config::write_private_file_new(&complete_path, b"complete")
                 {
                     tracing::warn!(%error, "首次管理员已创建，但本地完成标记写入失败；下次启动将重试");
                 }
-                storage_changed
+                false
             }
             (Backend::Sqlite(_), _) => {
                 return Err(validation(
@@ -647,6 +630,10 @@ impl Application {
             }
             (_, DatabaseConfig::Unselected) => unreachable!(),
         };
+
+        if let Some(change) = storage_change {
+            change.commit();
+        }
 
         self.completed.store(true, Ordering::Release);
         if let Some(access) = &self.access {
@@ -972,8 +959,19 @@ fn persist_storage(
     input: &CompleteInput,
     s3: Option<&crate::config::S3File>,
     changed: bool,
-) -> Result<(), Error> {
+) -> Result<Option<StorageChange>, Error> {
     if changed {
+        let path = config.config_dir.join(crate::config::CONFIG_FILE_NAME);
+        let backup = config.config_dir.join("config.setup-backup.toml");
+        let original =
+            std::fs::read(&path).map_err(|error| internal("read setup storage", &error))?;
+        crate::database_config::write_private_file_new(&backup, &original)
+            .map_err(|error| internal("stage setup storage", &error))?;
+        let change = StorageChange {
+            path,
+            backup,
+            committed: false,
+        };
         crate::config::persist_setup_settings(
             &config.config_dir.join(crate::config::CONFIG_FILE_NAME),
             input.retention_days,
@@ -982,8 +980,64 @@ fn persist_storage(
             s3,
         )
         .map_err(|error| internal("persist setup storage", &error))?;
+        return Ok(Some(change));
     }
-    Ok(())
+    Ok(None)
+}
+
+// Advanced settings still use the local config until #214/#215 move them
+// into instance_settings. Keep failed completion and interrupted transactions
+// from leaving those settings behind in the meantime.
+struct StorageChange {
+    path: PathBuf,
+    backup: PathBuf,
+    committed: bool,
+}
+
+impl StorageChange {
+    fn commit(mut self) {
+        self.committed = true;
+        if let Err(error) = std::fs::remove_file(&self.backup) {
+            tracing::warn!(%error, "Setup 设置备份清理失败，将在下次启动重试");
+        }
+    }
+}
+
+impl Drop for StorageChange {
+    fn drop(&mut self) {
+        if !self.committed
+            && let Err(error) = crate::config::atomic_replace_config(&self.backup, &self.path)
+        {
+            tracing::error!(%error, "Setup 设置回滚失败，将在下次启动恢复");
+        }
+    }
+}
+
+pub(crate) fn recover_storage(config: &Config, setup_needed: bool) -> Result<Config, PgError> {
+    let backup = config.config_dir.join("config.setup-backup.toml");
+    if !backup.is_file() {
+        return Ok(config.clone());
+    }
+    if setup_needed {
+        crate::config::atomic_replace_config(
+            &backup,
+            &config.config_dir.join(crate::config::CONFIG_FILE_NAME),
+        )
+        .map_err(PgError::Io)?;
+    } else {
+        std::fs::remove_file(&backup).map_err(PgError::Io)?;
+    }
+    Config::load(
+        crate::directories::Directories {
+            config: config.config_dir.clone(),
+            data: config.data_dir.clone(),
+            config_source: config.config_dir_source,
+            data_source: config.data_dir_source,
+        },
+        config.setup_cli.clone(),
+        config.setup_env.clone(),
+    )
+    .map_err(|e| PgError::Query(e.to_string()))
 }
 
 fn persist_database(config: &Config, choice: &DatabaseConfig) -> Result<(), Error> {
@@ -1012,10 +1066,31 @@ async fn open_postgres(
     settings: &PostgresSettings,
     identity: &Path,
     completed: bool,
-) -> Result<PostgresStore, PgError> {
+) -> Result<(PostgresStore, InstanceLock), PgError> {
     let database =
         sisyphus_storage::database::PostgresDatabase::connect(&connection(settings)).await?;
-    PostgresStore::from_database(database, identity, completed).await
+    PostgresStore::from_database_with_lock(database, identity, completed).await
+}
+
+pub(crate) async fn bind_installation(
+    store: &PostgresStore,
+    identity: &Path,
+) -> Result<(), PgError> {
+    if !identity.is_file() {
+        crate::database_config::write_private_file_new(
+            identity,
+            crate::auth::generate_session_id().as_bytes(),
+        )
+        .map_err(PgError::Io)?;
+    }
+    let id = std::fs::read_to_string(identity).map_err(PgError::Io)?;
+    store.bind_installation(id.trim()).await?;
+    let prepared = identity.with_file_name("installation.prepared");
+    if !prepared.is_file() {
+        crate::database_config::write_private_file_new(&prepared, b"prepared")
+            .map_err(PgError::Io)?;
+    }
+    Ok(())
 }
 
 fn pg_error(error: PgError) -> Error {

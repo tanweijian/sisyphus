@@ -77,8 +77,6 @@
       "secret_access_key": "Secret access key"
     },
     "buildDataBackend": "构建产物与日志归档存储位置",
-    "restartTitle": "初始化完成，请重启 Server",
-    "restartDesc": "新存储配置已保存，当前进程仍使用启动时的后端。重启 Server 后，新构建的产物和日志归档会使用共同选择；已有构建和内容保持原位置。重启后可使用新管理员账号登录。",
     "retentionTitle": "保留期",
     "retentionDesc": "本地产物和日志归档的保留期可以写入 config.toml；S3 产物仍按永久保留规则处理。",
     "retentionDays": "本地产物保留期（天）",

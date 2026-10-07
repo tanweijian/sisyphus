@@ -1,6 +1,44 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn postgres_completion_requires_preparation_before_validating_connection_or_storage() {
+    let app = ContractApp::unselected().await;
+    let verified = request(
+        &app,
+        "POST",
+        "/api/v1/auth/setup/verify",
+        Some(&serde_json::json!({"token": app.setup_token}).to_string()),
+        None,
+    )
+    .await;
+    let cookie = response_cookie(&verified);
+    let premature = request(&app, "POST", "/api/v1/auth/setup/complete",
+        Some(r#"{"username":"owner","password":"owner-password","database_backend":"postgresql","postgres":{"host":"127.0.0.1","port":1,"database":"missing","username":"app","password":"secret","tls":"disable"},"retention_days":0}"#), Some(&cookie)).await;
+    assert_eq!(premature.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(json(premature).await["message"], "请先初始化数据库");
+    let view = json(
+        request(
+            &app,
+            "GET",
+            "/api/v1/auth/setup/config",
+            None,
+            Some(&cookie),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(view["state"], "unselected");
+    assert!(
+        !app._postgres_dir
+            .as_ref()
+            .unwrap()
+            .path()
+            .join("sisyphus.db")
+            .exists()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlite_preparation_is_authorized_retryable_and_completion_is_single_winner() {
     let app = ContractApp::unselected().await;
     let data = app._postgres_dir.as_ref().unwrap().path();

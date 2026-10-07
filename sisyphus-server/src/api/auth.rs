@@ -724,7 +724,7 @@ pub struct SetupCompleteResponse {
     pub username: String,
     /// Whether the new user is a global administrator.
     pub is_admin: bool,
-    /// Whether the submitted retention settings require restart.
+    /// Always false: first-run settings are used by same-process activation.
     pub restart_required: bool,
 }
 

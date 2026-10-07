@@ -37,9 +37,6 @@ const s3Values = ref<Record<S3TextKey, string>>({ endpoint: '', region: '', buck
 const s3PathStyle = ref(true)
 const s3AccessKeyId = ref('')
 const s3SecretAccessKey = ref('')
-// SQLite activation needs no restart. Keep the existing PostgreSQL response
-// actionable until its lifecycle is completed in #212.
-const restartRequired = ref(false)
 const submitting = ref(false)
 const errorMessage = ref('')
 
@@ -192,13 +189,12 @@ async function completeSetup(): Promise<void> {
   }
   submitting.value = true
   try {
-    const result = await setupApi.complete(request)
+    await setupApi.complete(request)
     password.value = ''
     s3AccessKeyId.value = ''
     s3SecretAccessKey.value = ''
     auth.dismissSetupFlow()
-    if (result.restart_required) restartRequired.value = true
-    else await router.replace({ name: 'login' })
+    await router.replace({ name: 'login' })
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) {
       auth.dismissSetupFlow()
@@ -219,16 +215,11 @@ async function completeSetup(): Promise<void> {
 </script>
 
 <template>
-  <div class="auth-page setup-page" :class="{ 'setup-page-wide': verified && !restartRequired }">
+  <div class="auth-page setup-page" :class="{ 'setup-page-wide': verified }">
     <AuthCard class="setup-card">
       <n-alert v-if="errorMessage" type="error" :title="errorMessage" role="alert" class="setup-alert" />
 
-      <section v-if="restartRequired" class="setup-step">
-        <h2 class="setup-step-title">{{ t('setup.restartTitle') }}</h2>
-        <p class="setup-desc">{{ t('setup.restartDesc') }}</p>
-        <n-button type="primary" @click="router.replace({ name: 'login' })">{{ t('auth.login') }}</n-button>
-      </section>
-      <section v-else-if="!verified" class="setup-step">
+      <section v-if="!verified" class="setup-step">
         <p class="setup-desc setup-token-desc">{{ t('setup.tokenDesc') }}</p>
         <n-form label-placement="top" class="setup-form">
           <n-form-item :show-label="false">

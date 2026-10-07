@@ -10203,7 +10203,7 @@
           },
           "restart_required": {
             "type": "boolean",
-            "description": "Whether the submitted retention settings require restart."
+            "description": "Always false: first-run settings are used by same-process activation."
           },
           "state": {
             "$ref": "#/components/schemas/SetupState",

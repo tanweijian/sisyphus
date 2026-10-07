@@ -30,6 +30,16 @@ impl PostgresAuth {
             .map_err(|e| PgError::Query(e.to_string()))
     }
 
+    /// Bind a prepared database without marking Setup complete or creating users.
+    pub async fn bind_installation(&self, installation_id: &str) -> Result<(), PgError> {
+        let bound = sqlx::query("INSERT INTO instance_identity (id, installation_id) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET installation_id = EXCLUDED.installation_id WHERE instance_identity.installation_id = EXCLUDED.installation_id")
+            .bind(installation_id).execute(&self.pool).await.map_err(|e| PgError::Identity(e.to_string()))?;
+        if bound.rows_affected() != 1 {
+            return Err(PgError::Identity("本地安装身份与数据库不匹配".into()));
+        }
+        Ok(())
+    }
+
     /// Atomically claim Setup, create its administrator and record the audit event.
     pub async fn create_first_admin(
         &self,
@@ -55,8 +65,11 @@ impl PostgresAuth {
                 .map_err(|e| PgError::Query(e.to_string()))?;
             return Ok(false);
         }
-        sqlx::query("INSERT INTO instance_identity (id, installation_id) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET installation_id = EXCLUDED.installation_id WHERE instance_identity.installation_id = EXCLUDED.installation_id")
+        let bound = sqlx::query("INSERT INTO instance_identity (id, installation_id) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET installation_id = EXCLUDED.installation_id WHERE instance_identity.installation_id = EXCLUDED.installation_id")
             .bind(installation_id).execute(&mut *tx).await.map_err(|e| PgError::Identity(e.to_string()))?;
+        if bound.rows_affected() != 1 {
+            return Err(PgError::Identity("本地安装身份与数据库不匹配".into()));
+        }
         sqlx::query("INSERT INTO users (username, password_hash, is_admin, disabled, created_at, updated_at) VALUES ($1, $2, TRUE, FALSE, $3, $3)")
             .bind(username).bind(hash).bind(now).execute(&mut *tx).await.map_err(|e| PgError::Query(e.to_string()))?;
         let detail = serde_json::json!({"username": username}).to_string();

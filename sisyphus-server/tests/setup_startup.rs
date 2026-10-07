@@ -16,6 +16,31 @@ const TOKEN_LINE: &str = "Sisyphus Setup Token (本次启动有效): ";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlite_database_first_setup_recovers_and_enables_login_without_restart() {
+    database_first_setup_recovers_and_enables_login_without_restart(
+        serde_json::json!({"database_backend":"sqlite"}),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires an empty SISYPHUS_TEST_POSTGRES_* database"]
+async fn postgres_database_first_setup_recovers_and_enables_login_without_restart() {
+    let read = |name: &str| {
+        std::env::var(format!("SISYPHUS_TEST_POSTGRES_{name}")).expect("PostgreSQL fixture")
+    };
+    database_first_setup_recovers_and_enables_login_without_restart(serde_json::json!({
+        "database_backend":"postgresql", "postgres": {
+            "host":read("HOST"), "port":read("PORT").parse::<u16>().unwrap(),
+            "database":read("DATABASE"), "username":read("USERNAME"),
+            "password":read("PASSWORD"), "tls":read("TLS")
+        }
+    }))
+    .await;
+}
+
+async fn database_first_setup_recovers_and_enables_login_without_restart(
+    choice: serde_json::Value,
+) {
     rustls::crypto::ring::default_provider()
         .install_default()
         .ok();
@@ -50,7 +75,7 @@ async fn sqlite_database_first_setup_recovers_and_enables_login_without_restart(
         .header("cookie", &cookie)
         .header("sec-fetch-site", "same-origin")
         .header("content-type", "application/json")
-        .body(r#"{"database_backend":"sqlite"}"#)
+        .body(choice.to_string())
         .send()
         .await
         .unwrap();
@@ -110,7 +135,7 @@ async fn sqlite_database_first_setup_recovers_and_enables_login_without_restart(
         .header("cookie", &cookie)
         .header("sec-fetch-site", "same-origin")
         .header("content-type", "application/json")
-        .body(r#"{"username":"owner","password":"owner-password"}"#)
+        .body(r#"{"username":"owner","password":"owner-password","retention_days":14}"#)
         .send()
         .await
         .unwrap();
@@ -126,6 +151,25 @@ async fn sqlite_database_first_setup_recovers_and_enables_login_without_restart(
         .await
         .unwrap();
     assert_eq!(login.status(), 200, "{}", login.text().await.unwrap());
+    let cookie = login.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    assert_eq!(
+        client
+            .get(format!("{}/api/v1/projects", server.base))
+            .header("cookie", cookie)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    if choice["database_backend"] == "postgresql" {
+        assert!(!dir.path().join("sisyphus.db").exists())
+    }
 }
 
 struct RunningServer {

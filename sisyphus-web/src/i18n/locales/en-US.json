@@ -77,8 +77,6 @@
       "secret_access_key": "Secret access key"
     },
     "buildDataBackend": "Storage for build artifacts and log archives",
-    "restartTitle": "Setup complete; restart Server",
-    "restartDesc": "The storage settings were saved, but this process still uses its startup backend. After restart, new builds use the shared destination for artifacts and log archives. Existing builds and content keep their original location. Sign in with the new administrator account after restart.",
     "retentionTitle": "Retention",
     "retentionDesc": "Local artifacts and log archives can be written to config.toml. S3 artifacts keep their permanent-retention rule.",
     "retentionDays": "Local artifact retention (days)",

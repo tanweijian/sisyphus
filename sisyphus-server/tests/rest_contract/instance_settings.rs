@@ -5,7 +5,7 @@ use super::*;
 const SETTINGS: &str = "/api/v1/config/instance";
 const ENABLED: &str = r#"{"registration_enabled":true,"metrics_auth":false}"#;
 
-pub(super) async fn run(app: &ContractApp, admin: &str, viewer: &str, agent_token: &str) {
+pub(super) async fn run(app: &mut ContractApp, admin: &str, viewer: &str, agent_token: &str) {
     for method in ["GET", "PUT"] {
         let body = (method == "PUT").then_some(ENABLED);
         assert_eq!(
@@ -162,6 +162,7 @@ pub(super) async fn run(app: &ContractApp, admin: &str, viewer: &str, agent_toke
     );
 
     let restarted = app.restarted_router().await;
+    app.router = restarted.clone();
     let reloaded = restarted
         .clone()
         .oneshot(
@@ -275,7 +276,9 @@ pub(super) async fn run(app: &ContractApp, admin: &str, viewer: &str, agent_toke
             .status(),
         StatusCode::OK
     );
+    drop(restarted);
     let reset_router = app.restarted_router().await;
+    app.router = reset_router.clone();
     assert_eq!(
         reset_router
             .clone()

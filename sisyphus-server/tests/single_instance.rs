@@ -193,8 +193,6 @@ async fn two_postgres_server_processes_cannot_share_an_installation() {
     for dir in [&first_dir, &second_dir] {
         std::fs::write(dir.path().join("installation.id"), "same-installation")
             .expect("installation identity");
-        std::fs::write(dir.path().join("installation.complete"), "complete")
-            .expect("completion marker");
     }
     let persistence = sisyphus_store::PostgresStore::open(
         &connection,
@@ -203,24 +201,30 @@ async fn two_postgres_server_processes_cannot_share_an_installation() {
     )
     .await
     .expect("initialize database");
-    assert!(
-        persistence
-            .create_first_admin("owner", "hash", "same-installation")
-            .await
-            .expect("first admin")
-    );
     let store = persistence;
-
-    let mut first = Server::start_postgres(first_dir.path(), &connection);
-    wait_for_database_lock(&mut first, &store).await;
-
-    let mut second = Server::start_postgres(second_dir.path(), &connection);
-    assert_eq!(second.wait_for_exit().code(), Some(2));
-    assert!(
-        first.0.try_wait().expect("poll first Server").is_none(),
-        "first PostgreSQL Server must keep running"
-    );
-    drop(first);
-    let mut restarted = Server::start_postgres(second_dir.path(), &connection);
-    wait_for_database_lock(&mut restarted, &store).await;
+    for initialized in [false, true] {
+        if initialized {
+            assert!(
+                store
+                    .create_first_admin("owner", "hash", "same-installation")
+                    .await
+                    .expect("first admin")
+            );
+            for dir in [&first_dir, &second_dir] {
+                std::fs::write(dir.path().join("installation.complete"), "complete").unwrap();
+            }
+        }
+        let mut first = Server::start_postgres(first_dir.path(), &connection);
+        wait_for_database_lock(&mut first, &store).await;
+        let mut second = Server::start_postgres(second_dir.path(), &connection);
+        assert_eq!(second.wait_for_exit().code(), Some(2));
+        assert!(
+            first.0.try_wait().expect("poll first Server").is_none(),
+            "first PostgreSQL Server must keep running"
+        );
+        drop(first);
+        let mut restarted = Server::start_postgres(second_dir.path(), &connection);
+        wait_for_database_lock(&mut restarted, &store).await;
+        drop(restarted);
+    }
 }

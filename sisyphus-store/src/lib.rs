@@ -221,6 +221,18 @@ impl PostgresStore {
         })
     }
 
+    /// Lock the database before identity validation or business migrations.
+    /// Server keeps this dedicated session across preparation and activation.
+    pub async fn from_database_with_lock(
+        database: PostgresDatabase,
+        identity_path: &Path,
+        completed: bool,
+    ) -> Result<(Self, InstanceLock), PgError> {
+        let lock = Self::lock_database(&database).await?;
+        let store = Self::from_database(database, identity_path, completed).await?;
+        Ok((store, lock))
+    }
+
     /// Whether this installation still needs its first administrator.
     pub async fn setup_needed(&self) -> Result<bool, PgError> {
         self.auth.setup_needed().await
@@ -228,10 +240,19 @@ impl PostgresStore {
 
     /// Hold the single Server advisory lock for this installation.
     pub async fn acquire_instance_lock(&self) -> Result<InstanceLock, PgError> {
-        self.database
+        Self::lock_database(&self.database).await
+    }
+
+    async fn lock_database(database: &PostgresDatabase) -> Result<InstanceLock, PgError> {
+        database
             .try_advisory_lock(1936287078, 1)
             .await?
             .ok_or_else(|| PgError::Identity("另一个 Server 已占用该 PostgreSQL 数据库".into()))
+    }
+
+    /// Persist the installation identity as soon as database preparation succeeds.
+    pub async fn bind_installation(&self, installation_id: &str) -> Result<(), PgError> {
+        self.auth.bind_installation(installation_id).await
     }
 
     /// Atomically create the first administrator and bind this installation ID.

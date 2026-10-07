@@ -141,19 +141,20 @@ describe('database-first Setup', () => {
     await button(wrapper, '上一步').trigger('click')
     expect((wrapper.get('input[name="setup-s3-region"]').element as HTMLInputElement).value).toBe('eu-west-1')
   })
-  it('preserves the existing PostgreSQL restart-required response until its activation slice', async () => {
+  it('completes PostgreSQL setup with advanced settings and goes directly to login', async () => {
     const configured = structuredClone(ready)
     configured.database.backend.value = 'postgresql'
     await verify(configured)
     await wrapper.get('input[name="setup-retention-days"]').setValue('14')
     await button(wrapper, '下一步').trigger('click')
-    fetch.mockResolvedValueOnce(json(201, { state: 'completed', username: 'admin', is_admin: true, restart_required: true }))
+    fetch.mockResolvedValueOnce(json(201, { state: 'completed', username: 'admin', is_admin: true, restart_required: false }))
     await wrapper.get('input[name="admin-password"]').setValue('owner-password')
     await button(wrapper, '创建管理员').trigger('click')
-    await vi.waitFor(() => expect(wrapper.text()).toContain('初始化完成，请重启 Server'))
-    expect(router.currentRoute.value.name).toBe('setup')
-    await button(wrapper, '登录').trigger('click')
     await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('login'))
+    const payload = JSON.parse(fetch.mock.calls.at(-1)?.[1]?.body as string)
+    expect(payload.retention_days).toBe(14)
+    expect(payload).not.toHaveProperty('postgres')
+    expect(payload).not.toHaveProperty('database_backend')
   })
   it('prepares PostgreSQL without copying startup-controlled credentials into the request', async () => {
     const configured = structuredClone(config)
@@ -175,6 +176,11 @@ describe('database-first Setup', () => {
     expect(payload.postgres.database).toBe('sisyphus')
     expect(payload.postgres.username).toBe('app')
     expect(wrapper.find('input[name="setup-retention-days"]').exists()).toBe(false)
+    const prepared = structuredClone(ready)
+    prepared.database.backend.value = 'postgresql'
+    fetch.mockResolvedValueOnce(json(200, prepared))
+    await button(wrapper, '初始化数据库').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('input[name="setup-retention-days"]').exists()).toBe(true))
   })
   it('retains editable optional settings and hides credential values on resumed setup', async () => {
     await verify(ready)

@@ -205,14 +205,18 @@ export function createHandlers(options: MockHandlerOptions) {
   let setupReady = false
   let setupStarted = false
   let setupBackend: 'unselected' | 'sqlite' | 'postgresql' = 'unselected'
+  let setupFailed = false
+  let setupPostgres = { host: '', port: 5432, database: '', username: '', password: '', tls: 'verify-full', ca_path: '' }
   let setupAuthorized = false
   let setupCompleted = false
   const setupValue = <T>(value: T, editable = true) => ({ value, source: 'default', editable })
   const setupConfig = () => ({
-    state: setupReady ? 'database_ready' : 'unselected',
+    state: setupReady ? 'database_ready' : setupFailed ? 'preparation_failed' : 'unselected',
     database: { backend: setupValue(setupBackend, !setupReady), postgres: {
-      host: setupValue(''), port: setupValue(5432), database: setupValue(''), username: setupValue(''),
-      password: { configured: false, source: 'default', editable: true }, tls: setupValue('verify-full'), ca_path: setupValue(''),
+      host: setupValue(setupPostgres.host, !setupReady), port: setupValue(setupPostgres.port, !setupReady),
+      database: setupValue(setupPostgres.database, !setupReady), username: setupValue(setupPostgres.username, !setupReady),
+      password: { configured: !!setupPostgres.password, source: 'default', editable: !setupReady },
+      tls: setupValue(setupPostgres.tls, !setupReady), ca_path: setupValue(setupPostgres.ca_path, !setupReady),
     } },
     config_dir: setupValue('/config', false), data_dir: setupValue('/data', false),
     local_artifacts: setupValue('/data/artifacts', false), master_key_path: setupValue('/data/master.key', false),
@@ -312,11 +316,24 @@ export function createHandlers(options: MockHandlerOptions) {
     setupDatabase: http.post('/api/v1/auth/setup/database', async ({ request }) => {
       if (setupCompleted) return jsonError(404, 'NOT_FOUND', '初始化已完成')
       if (!setupAuthorized) return jsonError(401, 'UNAUTHORIZED', '需要 Setup 授权')
-      const body = await request.json() as { database_backend?: string }
+      const body = await request.json() as { database_backend?: string; postgres?: Partial<typeof setupPostgres> }
       if (body.database_backend !== 'sqlite' && body.database_backend !== 'postgresql') return jsonError(422, 'VALIDATION_FAILED', '请选择数据库')
       if (setupReady && setupBackend !== body.database_backend) return jsonError(422, 'VALIDATION_FAILED', '数据库已就绪，不能切换后端')
+      if (body.database_backend === 'postgresql') {
+        const candidate = { ...setupPostgres, ...body.postgres }
+        if (setupReady && Object.keys(candidate).some(key => candidate[key as keyof typeof candidate] !== setupPostgres[key as keyof typeof candidate])) {
+          return jsonError(422, 'VALIDATION_FAILED', '数据库已就绪，不能切换初始化目标')
+        }
+        if (!candidate.host.trim() || !candidate.database.trim() || !candidate.username.trim() || !candidate.password.trim() ||
+            !Number.isInteger(candidate.port) || candidate.port < 1 || candidate.port > 65535 || !['verify-full', 'disable'].includes(candidate.tls)) {
+          setupFailed = true
+          return jsonError(422, 'VALIDATION_FAILED', 'PostgreSQL 连接参数无效')
+        }
+        setupPostgres = candidate
+      }
       setupBackend = body.database_backend
       setupReady = true
+      setupFailed = false
       return HttpResponse.json(setupConfig())
     }),
     setupComplete: http.post('/api/v1/auth/setup/complete', async ({ request }) => {
@@ -324,7 +341,11 @@ export function createHandlers(options: MockHandlerOptions) {
       if (!setupAuthorized) return jsonError(401, 'UNAUTHORIZED', '需要 Setup 授权')
       if (!setupReady) return jsonError(422, 'VALIDATION_FAILED', '请先初始化数据库')
       await delay(250)
-      const body = (await request.json()) as { username?: string; password?: string }
+      const body = (await request.json()) as { username?: string; password?: string; database_backend?: string; postgres?: Partial<typeof setupPostgres> }
+      if (body.database_backend && body.database_backend !== setupBackend) return jsonError(422, 'VALIDATION_FAILED', '数据库已就绪，不能切换后端')
+      if (body.postgres && Object.keys(body.postgres).some(key => body.postgres![key as keyof typeof setupPostgres] !== setupPostgres[key as keyof typeof setupPostgres])) {
+        return jsonError(422, 'VALIDATION_FAILED', '数据库已就绪，不能切换初始化目标')
+      }
       const username = body.username?.trim() ?? ''
       if (username === '' || !body.password || body.password.length < 8) {
         return jsonError(422, 'VALIDATION_FAILED', '凭据输入校验失败')
