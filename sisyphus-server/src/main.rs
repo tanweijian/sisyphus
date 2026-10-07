@@ -4,13 +4,12 @@
 //! REST（axum）与 gRPC（tonic）并行 serve。
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use clap::Parser;
 
 use sisyphus_server::config::{Config, LogFormat, Overrides};
 use sisyphus_server::database_config::{DatabaseConfig, DatabaseOverrides};
-use sisyphus_server::{Server, api, grpc};
+use sisyphus_server::{Server, api};
 use sisyphus_store::SqliteStore;
 
 /// sisyphus Server
@@ -180,6 +179,14 @@ async fn main() {
             std::process::exit(2);
         }
     };
+    if stores.setup_needed().await.expect("SQLite Setup 状态") {
+        drop(stores);
+        if let Err(error) = sisyphus_server::postgres::serve(config).await {
+            tracing::error!(%error, "初始化引导启动失败");
+            std::process::exit(2);
+        }
+        return;
+    }
     if let Err(error) = stores.builds().pin_legacy_data_backends().await {
         tracing::error!(%error, "旧构建存储后端固定失败");
         std::process::exit(2);
@@ -231,59 +238,10 @@ async fn main() {
     if let Some(token) = server.take_setup_startup_token() {
         eprintln!("\nSisyphus Setup Token (本次启动有效): {token}\n");
     }
-    server.start_multipart_cleanup();
-    let deletion_worker = server.deletion_worker();
-    let deletion_task = tokio::spawn(async move {
-        sisyphus_server::deletion::run(deletion_worker).await;
-    });
     // 静态资源本地覆盖目录（B2a-T5）：数据目录 web/ 子目录，不存在即纯内嵌。
     let web_override_dir = config.data_dir.join(sisyphus_server::config::WEB_DIR);
 
-    // 调度装配（票 B2c-T4，ADR-0008）：会话注册表（grpc 面 + REST 经通道查询
-    // 共享，票 #76）→ 下发端口（真实通道）→ 调度循环（事件驱动，共享 engine
-    // + 事件总线）。会话注册表由 Server 组合根持有（REST 与 gRPC 同源）；
-    // 调度循环与 gRPC 服务同生命周期（server 进程即调度进程，单实例纪律）。
-    let sessions = server.agent_sessions();
-    let dispatcher = Arc::new(grpc::GrpcDispatcher::new(sessions.clone()));
-    let scheduler = server.scheduler(dispatcher, config.orphan_grace_minutes);
-    let scheduler_handle = scheduler.handle();
-    let scheduler_bus = server.event_bus();
-    let sched_task = tokio::spawn(async move {
-        // 启动从库重建（running/queued/unknown 任务、挂起取消与待补发升级指令
-        // 补发）后进入事件驱动循环。
-        if let Err(e) = scheduler.reconstruct().await {
-            tracing::error!(error = %e, "调度状态重建失败");
-        }
-        scheduler.run(scheduler_bus).await;
-    });
-    // 构建终态通知（票 B5-T5，ADR-0006/0014/0015）：终态构建按 pipeline 级
-    // notification 配置经全局 SMTP 配置发邮件（失败必发、成功按 on_success）。
-    // SmtpSender 持主密钥解密 SMTP 密码；未配置 / 收件人空 → 跳过并 trace，
-    // 发送失败不判败不重试。生产 lettre 发送器注入（测试缝 trait 在 notify 模块）。
-    let _notifier = sisyphus_server::notify::spawn_notifier(
-        server.event_bus(),
-        server.notifier(),
-        server.smtp_sender(),
-    );
-
-    // 触发器装配（票 B2c-T6，ADR-0016）：触发引擎共享 engine + 事件总线，
-    // 后台周期扫表（cron 按表达式命中触发、poll 按节奏轮询）。探测经 scm
-    // trait 缝隔离——B5-T3 换入 [`scm::SystemScmProbe`]（真实 `git ls-remote` /
-    // `svn info`，凭据解密后经 ASKPASS/递送、缺二进制清晰报错、错误不回显
-    // 凭据），cron 不经探测照常工作。与 server 进程同生命周期（单实例纪律）。
-    let trigger_engine = server.trigger_engine();
-    let trigger_task = tokio::spawn(async move {
-        trigger_engine
-            .run(sisyphus_server::trigger::TRIGGER_LOOP_INTERVAL)
-            .await;
-    });
-
-    // 保留策略每日清理（票 #78，ADR-0013）：日志与产物共享 per-build 保留期
-    // （config `[retention] retention_days`，默认 30 天），低频后台任务清理
-    // 过期构建的日志 chunk 与产物文件 + 元数据（空目录回收）；构建记录永久
-    // 保留。删产物不碰 backups/（与迁移备份协同，ADR-0010）。与 trigger/心跳
-    // 扫描同生命周期（server 进程即清理进程，单实例纪律）。
-    let cleanup_task = server.spawn_daily_cleanup(&config);
+    // 后台任务与 Agent 通道由 Server::serve_grpc 统一装配，首建启用复用此路径。
 
     // 双端口先绑定再 serve（ADR-0005 端口合并策略推迟，各自独立监听）：
     // 任一端口被占即启动失败，不带病运行半个服务。
@@ -309,10 +267,6 @@ async fn main() {
     // 键取直连地址，票 B2b-T2）。状态克隆给 gRPC/扫描共用（同一组合根，
     // 共享同一池）。
     let state = server.http_state();
-    let grpc_state = server.grpc_runtime();
-    let sweep_state = grpc_state.clone();
-    let grpc_sessions = sessions.clone();
-    let grpc_scheduler = scheduler_handle.clone();
     let rest = async {
         axum::serve(
             rest_listener,
@@ -323,26 +277,15 @@ async fn main() {
         .expect("REST serve");
     };
     let grpc = async {
-        tonic::transport::Server::builder()
-            .add_service(grpc::service(grpc_state, grpc_sessions, grpc_scheduler))
-            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(
-                grpc_listener,
-            ))
+        server
+            .serve_grpc(config, grpc_listener)
             .await
             .expect("gRPC serve");
     };
-    // 心跳超时扫描（票 B2c-T3，ADR-0007/0008）：45s 无心跳判离线。与
-    // gRPC 服务同生命周期（server 进程即扫描进程，单实例调度纪律）。
-    let sweep = tokio::spawn(grpc::heartbeat_sweep(sweep_state));
     tokio::select! {
         _ = rest => {}
         _ = grpc => {}
     }
-    sweep.abort();
-    sched_task.abort();
-    trigger_task.abort();
-    cleanup_task.abort();
-    deletion_task.abort();
 }
 
 /// tracing 基础初始化（ADR-0019）：RUST_LOG 整体胜出，否则用配置级别

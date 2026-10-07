@@ -179,6 +179,7 @@ where
         .route("/auth/setup-status", get(setup_status))
         .route("/auth/setup/verify", post(setup_verify))
         .route("/auth/setup/config", get(setup_config))
+        .route("/auth/setup/database", post(setup_database))
         .route("/auth/setup/complete", post(setup_complete))
         .with_state(app)
 }
@@ -317,6 +318,8 @@ pub(crate) async fn setup_config(
 /// Active startup paths; all are display-only until Server restart.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SetupConfigResponse {
+    /// Authorized preparation phase; public setup-status remains boolean-only.
+    pub state: SetupState,
     /// Database choice is present while the installation can still select or repair a backend.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub database: Option<SetupDatabaseResponse>,
@@ -343,6 +346,11 @@ pub struct SetupConfigResponse {
 impl From<crate::setup::ConfigView> for SetupConfigResponse {
     fn from(view: crate::setup::ConfigView) -> Self {
         Self {
+            state: match view.state {
+                crate::setup::Phase::Unselected => SetupState::Unselected,
+                crate::setup::Phase::PreparationFailed => SetupState::PreparationFailed,
+                crate::setup::Phase::DatabaseReady => SetupState::DatabaseReady,
+            },
             database: view.database.map(Into::into),
             config_dir: SetupPathResponse::from_value(view.config_dir),
             data_dir: SetupPathResponse::from_value(view.data_dir),
@@ -362,7 +370,7 @@ impl From<crate::setup::ConfigView> for SetupConfigResponse {
                 access_key_id: SetupSecretResponse::from_value(view.s3.access_key_id),
                 secret_access_key: SetupSecretResponse::from_value(view.s3.secret_access_key),
             },
-            restart_required: true,
+            restart_required: false,
         }
     }
 }
@@ -561,9 +569,71 @@ impl SetupRetentionResponse {
             value: value.value,
             source: value.source.as_str().into(),
             editable: value.editable,
-            restart_required: true,
+            restart_required: false,
         }
     }
+}
+
+/// Authorized Setup lifecycle state; never included in public setup-status.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupState {
+    /// No database is ready.
+    Unselected,
+    /// The previous preparation failed and may be retried.
+    PreparationFailed,
+    /// Database prepared, first administrator still required.
+    DatabaseReady,
+    /// First administrator, audit and initialization marker committed.
+    Completed,
+}
+
+/// Database selection is separate from first-administrator creation.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetupDatabaseRequest {
+    /// Selected relational backend.
+    pub database_backend: Option<String>,
+    /// Setup-owned PostgreSQL connection parameters.
+    pub postgres: Option<SetupPostgresRequest>,
+}
+
+#[utoipa::path(post, path = "/api/v1/auth/setup/database", tag = "auth",
+    request_body = SetupDatabaseRequest,
+    responses((status = 200, description = "数据库已就绪", body = SetupConfigResponse),
+        (status = 401, description = "Setup 授权缺失或过期", body = ErrorBody)))]
+pub(crate) async fn setup_database(
+    State(app): State<SetupApplication>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<SetupConfigResponse>, ApiError> {
+    let grant = cookie_value(&headers, SETUP_COOKIE_NAME).unwrap_or_default();
+    app.authorize(&grant, now_ms())
+        .await
+        .map_err(map_setup_error)?;
+    require_setup_origin(&headers)?;
+    let req: SetupDatabaseRequest = parse_body(&body)?;
+    app.initialize_database(
+        &grant,
+        req.database_backend,
+        req.postgres.map(|pg| crate::setup::PostgresInput {
+            host: pg.host,
+            port: pg.port,
+            database: pg.database,
+            username: pg.username,
+            password: pg.password,
+            tls: pg.tls,
+            ca_path: pg.ca_path,
+        }),
+    )
+    .await
+    .map_err(map_setup_error)?;
+    Ok(Json(
+        app.config(&grant, now_ms())
+            .await
+            .map_err(map_setup_error)?
+            .into(),
+    ))
 }
 
 /// Create the first Super Administrator and finish Setup atomically.
@@ -597,6 +667,7 @@ pub(crate) async fn setup_complete(
     let mut response = (
         StatusCode::CREATED,
         Json(SetupCompleteResponse {
+            state: SetupState::Completed,
             username: completed.username,
             is_admin: completed.is_admin,
             restart_required: completed.restart_required,
@@ -647,6 +718,8 @@ fn setup_complete_input(req: SetupCompleteRequest) -> crate::setup::CompleteInpu
 /// Setup completion response makes the restart boundary explicit to API clients.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SetupCompleteResponse {
+    /// Final lifecycle state. Further Setup authorization is invalid.
+    pub state: SetupState,
     /// Newly created administrator username.
     pub username: String,
     /// Whether the new user is a global administrator.

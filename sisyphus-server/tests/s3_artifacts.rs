@@ -449,7 +449,7 @@ async fn harness_with_setup_mode(
         }
         let result = common::setup_complete(&initial_app, &setup_body.to_string()).await;
         assert_eq!(result.status(), 201, "Setup 应保存 S3 配置");
-        assert_eq!(common::body_json(result).await["restart_required"], true);
+        assert_eq!(common::body_json(result).await["restart_required"], false);
         drop(initial_app);
     }
     let restarted_config = if via_setup {

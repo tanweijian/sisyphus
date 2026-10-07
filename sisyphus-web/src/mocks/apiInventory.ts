@@ -82,6 +82,7 @@ export const sharedApiEndpoints: readonly ApiEndpoint[] = [
   'POST /api/v1/auth/login',
   'POST /api/v1/auth/logout',
   'POST /api/v1/auth/setup/complete',
+  'POST /api/v1/auth/setup/database',
   'POST /api/v1/auth/setup/verify',
   'POST /api/v1/auth/tokens',
   'POST /api/v1/config/s3/test-connection',

@@ -2181,6 +2181,46 @@
         }
       }
     },
+    "/api/v1/auth/setup/database": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "setup_database",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupDatabaseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "数据库已就绪",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupConfigResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Setup 授权缺失或过期",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/setup/verify": {
       "post": {
         "tags": [
@@ -10151,6 +10191,7 @@
         "type": "object",
         "description": "Setup completion response makes the restart boundary explicit to API clients.",
         "required": [
+          "state",
           "username",
           "is_admin",
           "restart_required"
@@ -10164,6 +10205,10 @@
             "type": "boolean",
             "description": "Whether the submitted retention settings require restart."
           },
+          "state": {
+            "$ref": "#/components/schemas/SetupState",
+            "description": "Final lifecycle state. Further Setup authorization is invalid."
+          },
           "username": {
             "type": "string",
             "description": "Newly created administrator username."
@@ -10174,6 +10219,7 @@
         "type": "object",
         "description": "Active startup paths; all are display-only until Server restart.",
         "required": [
+          "state",
           "config_dir",
           "data_dir",
           "local_artifacts",
@@ -10231,8 +10277,37 @@
           "s3": {
             "$ref": "#/components/schemas/SetupS3Response",
             "description": "Effective S3 fields; credentials are represented only by presence."
+          },
+          "state": {
+            "$ref": "#/components/schemas/SetupState",
+            "description": "Authorized preparation phase; public setup-status remains boolean-only."
           }
         }
+      },
+      "SetupDatabaseRequest": {
+        "type": "object",
+        "description": "Database selection is separate from first-administrator creation.",
+        "properties": {
+          "database_backend": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Selected relational backend."
+          },
+          "postgres": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SetupPostgresRequest",
+                "description": "Setup-owned PostgreSQL connection parameters."
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "SetupDatabaseResponse": {
         "type": "object",
@@ -10566,6 +10641,16 @@
             "description": "Configuration source."
           }
         }
+      },
+      "SetupState": {
+        "type": "string",
+        "description": "Authorized Setup lifecycle state; never included in public setup-status.",
+        "enum": [
+          "unselected",
+          "preparation_failed",
+          "database_ready",
+          "completed"
+        ]
       },
       "SetupStatusResponse": {
         "type": "object",

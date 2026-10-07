@@ -2,6 +2,7 @@
 
 mod common;
 
+#[cfg(windows)]
 use common::test_tempdir;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

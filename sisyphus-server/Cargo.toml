@@ -37,6 +37,7 @@ serde_json.workspace = true
 futures.workspace = true
 async-trait.workspace = true
 axum.workspace = true
+tower.workspace = true
 utoipa.workspace = true
 utoipa-swagger-ui = { workspace = true, optional = true }
 rust-embed.workspace = true
@@ -66,7 +67,6 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 [dev-dependencies]
 sqlx.workspace = true
 tempfile = "3"
-tower.workspace = true
 http-body-util.workspace = true
 flate2.workspace = true
 reqwest.workspace = true

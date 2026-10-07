@@ -224,7 +224,7 @@ async fn setup_retention_is_validated_persisted_and_loaded_after_restart() {
     assert_eq!(config_body["retention_days"]["source"], "default");
     assert_eq!(config_body["retention_days"]["editable"], true);
     assert_eq!(config_body["log_retention_days"]["editable"], true);
-    assert_eq!(config_body["restart_required"], true);
+    assert_eq!(config_body["restart_required"], false);
 
     let invalid = req_with_cookie(
         &app,
@@ -249,7 +249,7 @@ async fn setup_retention_is_validated_persisted_and_loaded_after_restart() {
     )
     .await;
     assert_eq!(complete.status(), StatusCode::CREATED);
-    assert_eq!(body_json(complete).await["restart_required"], true);
+    assert_eq!(body_json(complete).await["restart_required"], false);
     let persisted = sisyphus_server::config::parse_toml(
         &std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
     )

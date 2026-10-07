@@ -189,7 +189,6 @@ pub fn merge(
         ));
     }
     match backend.as_deref() {
-        None if legacy_sqlite => return Ok(DatabaseConfig::Sqlite),
         None => return Ok(DatabaseConfig::Unselected),
         Some("sqlite") => return Ok(DatabaseConfig::Sqlite),
         Some("postgresql") => {}
@@ -272,6 +271,10 @@ pub fn persist(
     cli: &DatabaseOverrides,
     env: &DatabaseOverrides,
 ) -> Result<(), ConfigError> {
+    if matches!(choice, DatabaseConfig::Sqlite) && (cli.backend.is_some() || env.backend.is_some())
+    {
+        return Ok(());
+    }
     let mut doc = if path.is_file() {
         toml::from_str::<toml::Value>(&std::fs::read_to_string(path)?)
             .map_err(|e| ConfigError::InvalidToml(e.to_string()))?
@@ -294,7 +297,9 @@ pub fn persist(
             db.insert("backend".into(), toml::Value::String("sqlite".into()));
         }
         DatabaseConfig::Postgres(pg) => {
-            db.insert("backend".into(), toml::Value::String("postgresql".into()));
+            if cli.backend.is_none() && env.backend.is_none() {
+                db.insert("backend".into(), toml::Value::String("postgresql".into()));
+            }
             let target = db
                 .entry("postgres")
                 .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
@@ -472,7 +477,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fresh_installation_is_unselected_and_existing_sqlite_stays_sqlite() {
+    fn unselected_installation_does_not_infer_readiness_from_a_sqlite_file() {
         let dir = crate::test_tempdir::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("tempdir");
         let empty = DatabaseOverrides::default();
         assert_eq!(
@@ -483,7 +488,7 @@ mod tests {
             .expect("legacy file");
         assert_eq!(
             merge(dir.path(), &empty, &empty, &DatabaseFile::default()).expect("legacy"),
-            DatabaseConfig::Sqlite
+            DatabaseConfig::Unselected
         );
         let postgres = DatabaseFile {
             backend: Some("postgresql".into()),

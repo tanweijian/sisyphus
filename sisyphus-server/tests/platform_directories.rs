@@ -216,6 +216,26 @@ async fn setup_reports_independent_directories_and_saves_database_choice_to_conf
     assert_eq!(response["config_dir"]["source"], "environment");
     assert_eq!(response["config_dir"]["editable"], false);
     assert_eq!(response["data_dir"]["value"], data.display().to_string());
+    let prepare = client
+        .post(format!(
+            "http://{}/api/v1/auth/setup/database",
+            server.address
+        ))
+        .header("cookie", &cookie)
+        .header("sec-fetch-site", "same-origin")
+        .header("content-type", "application/json")
+        .body(r#"{"database_backend":"sqlite"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(prepare.status(), reqwest::StatusCode::OK);
+    let ready: serde_json::Value = serde_json::from_str(&prepare.text().await.unwrap()).unwrap();
+    assert_eq!(ready["state"], "database_ready");
+    assert!(
+        std::fs::read_to_string(config.join("config.toml"))
+            .unwrap()
+            .contains("backend = \"sqlite\"")
+    );
     let complete = client
         .post(format!("http://{}/api/v1/auth/setup/complete", server.address))
         .header("cookie", &cookie).header("sec-fetch-site", "same-origin")

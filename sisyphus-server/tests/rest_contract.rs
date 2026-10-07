@@ -39,6 +39,10 @@ mod execution;
 mod instance_settings;
 #[path = "rest_contract/platform.rs"]
 mod platform;
+#[path = "rest_contract/setup.rs"]
+mod setup;
+#[path = "rest_contract/setup_persistence.rs"]
+mod setup_persistence;
 #[path = "rest_contract/transfer.rs"]
 mod transfer;
 
@@ -361,7 +365,26 @@ async fn unselected_sqlite_setup_completes_once_and_cannot_reopen() {
     )
     .await;
     let setup_cookie = response_cookie(&verified);
-    let body = r#"{"username":"admin","password":"admin-password-1","database_backend":"sqlite"}"#;
+    let body = r#"{"username":"admin","password":"admin-password-1"}"#;
+    let before_ready = request(
+        &app,
+        "POST",
+        "/api/v1/auth/setup/complete",
+        Some(body),
+        Some(&setup_cookie),
+    )
+    .await;
+    assert_eq!(before_ready.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let prepared = request(
+        &app,
+        "POST",
+        "/api/v1/auth/setup/database",
+        Some(r#"{"database_backend":"sqlite"}"#),
+        Some(&setup_cookie),
+    )
+    .await;
+    assert_eq!(prepared.status(), StatusCode::OK);
+    assert_eq!(json(prepared).await["state"], "database_ready");
 
     let completed = request(
         &app,
@@ -576,7 +599,7 @@ async fn setup_and_login(app: &ContractApp) -> (String, String) {
     assert!(config["data_dir"]["value"].is_string());
     assert_eq!(config["s3"]["configured"], false);
     match app.backend {
-        Backend::Sqlite => assert!(config.get("database").is_none()),
+        Backend::Sqlite => assert_eq!(config["state"], "database_ready"),
         Backend::Postgres => assert_eq!(config["database"]["backend"]["value"], "postgresql"),
     }
 
@@ -685,6 +708,15 @@ async fn failed_postgres_connection_keeps_setup_open_for_a_sqlite_retry() {
     let status = request(&app, "GET", "/api/v1/auth/setup-status", None, None).await;
     assert_eq!(json(status).await["setup_needed"], true);
 
+    let prepared = request(
+        &app,
+        "POST",
+        "/api/v1/auth/setup/database",
+        Some(r#"{"database_backend":"sqlite"}"#),
+        Some(&setup_cookie),
+    )
+    .await;
+    assert_eq!(prepared.status(), StatusCode::OK);
     let retried = request(
         &app,
         "POST",

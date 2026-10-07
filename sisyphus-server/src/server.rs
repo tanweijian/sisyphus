@@ -1,5 +1,7 @@
 //! Server 进程级组合根，拥有运行能力并为各传输与后台任务派生窄状态。
 
+mod runtime;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -356,6 +358,16 @@ impl Server {
         .await?
         .with_artifact_transfer_limits(config.artifact_transfer_limits)
         .with_setup_paths(config))
+    }
+
+    /// 启用 SQLite 后台任务和 Agent 通道。完成引导与正常启动共用同一装配，
+    /// 调用方持有监听入口和实例锁，且只调用一次。
+    pub async fn serve_grpc(
+        self,
+        config: Config,
+        listener: tokio::net::TcpListener,
+    ) -> Result<(), tonic::transport::Error> {
+        runtime::run(self, Arc::new(config), listener).await
     }
 
     /// 为唯一 HTTP Router 装配传输所需的应用能力。

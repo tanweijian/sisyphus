@@ -14,6 +14,120 @@ use std::time::{Duration, Instant};
 
 const TOKEN_LINE: &str = "Sisyphus Setup Token (本次启动有效): ";
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sqlite_database_first_setup_recovers_and_enables_login_without_restart() {
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .ok();
+    let dir = test_tempdir::tempdir().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let server = start_runtime(dir.path(), "", "").await;
+    assert!(!dir.path().join("sisyphus.db").exists());
+    let token = std::fs::read_to_string(dir.path().join("process-test.log"))
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix(TOKEN_LINE))
+        .unwrap()
+        .to_owned();
+    let verify = client
+        .post(format!("{}/api/v1/auth/setup/verify", server.base))
+        .header("sec-fetch-site", "same-origin")
+        .header("content-type", "application/json")
+        .body(serde_json::json!({"token": token}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(verify.status(), 204);
+    let cookie = verify.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let prepare = client
+        .post(format!("{}/api/v1/auth/setup/database", server.base))
+        .header("cookie", &cookie)
+        .header("sec-fetch-site", "same-origin")
+        .header("content-type", "application/json")
+        .body(r#"{"database_backend":"sqlite"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(prepare.status(), 200, "{}", prepare.text().await.unwrap());
+    drop(server);
+    let server = start_runtime(dir.path(), "", "").await;
+    let old_token = token;
+    let old_grant = cookie;
+    let token = std::fs::read_to_string(dir.path().join("process-test.log"))
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix(TOKEN_LINE))
+        .unwrap()
+        .to_owned();
+    assert_ne!(old_token, token);
+    let invalid = client
+        .post(format!("{}/api/v1/auth/setup/verify", server.base))
+        .header("sec-fetch-site", "same-origin")
+        .header("content-type", "application/json")
+        .body(serde_json::json!({"token": old_token}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), 401);
+    let invalid_grant = client
+        .get(format!("{}/api/v1/auth/setup/config", server.base))
+        .header("cookie", old_grant)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid_grant.status(), 401);
+    let verify = client
+        .post(format!("{}/api/v1/auth/setup/verify", server.base))
+        .header("sec-fetch-site", "same-origin")
+        .header("content-type", "application/json")
+        .body(serde_json::json!({"token": token}).to_string())
+        .send()
+        .await
+        .unwrap();
+    let cookie = verify.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let config = client
+        .get(format!("{}/api/v1/auth/setup/config", server.base))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    let config: serde_json::Value = serde_json::from_str(&config.text().await.unwrap()).unwrap();
+    assert_eq!(config["state"], "database_ready");
+    let complete = client
+        .post(format!("{}/api/v1/auth/setup/complete", server.base))
+        .header("cookie", &cookie)
+        .header("sec-fetch-site", "same-origin")
+        .header("content-type", "application/json")
+        .body(r#"{"username":"owner","password":"owner-password"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(complete.status(), 201);
+    let completed: serde_json::Value =
+        serde_json::from_str(&complete.text().await.unwrap()).unwrap();
+    assert_eq!(completed["restart_required"], false);
+    let login = client
+        .post(format!("{}/api/v1/auth/login", server.base))
+        .header("content-type", "application/json")
+        .body(r#"{"username":"owner","password":"owner-password"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login.status(), 200, "{}", login.text().await.unwrap());
+}
+
 struct RunningServer {
     child: std::process::Child,
     base: String,
@@ -314,6 +428,13 @@ async fn startup_prints_one_rotating_token_only_until_setup_completes() {
         .unwrap();
     assert!(created.is_some());
     pool.close().await;
+    // A completed fresh installation has an explicit saved database choice;
+    // a database file alone is not evidence that preparation was saved.
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[database]\nbackend = 'sqlite'\n",
+    )
+    .unwrap();
 
     let (initialized_log, initialized_output) = launch_once(dir.path());
     assert!(!initialized_log.contains(TOKEN_LINE));

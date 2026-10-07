@@ -28,7 +28,8 @@
   },
   "setup": {
     "databaseTitle": "Relational database",
-    "databaseDesc": "Choose embedded SQLite or a pre-created PostgreSQL database. The backend type is fixed after setup.",
+    "databaseDesc": "Initialize the selected database before optional settings and administrator creation. No restart is needed after setup.",
+    "initializeDatabase": "Initialize database",
     "databaseBackend": "Database backend",
     "databaseInvalid": "Enter a valid PostgreSQL host, port, database, application account and password.",
     "postgresFields": { "host": "Host", "port": "Port", "database": "Database", "username": "Application account", "password": "Password", "tls": "TLS", "ca_path": "Trusted CA path (optional)" },

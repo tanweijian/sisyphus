@@ -119,6 +119,7 @@ export interface SetupS3 {
 }
 
 export interface SetupConfig {
+  state: 'unselected' | 'preparation_failed' | 'database_ready' | 'completed'
   database?: {
     backend: SetupValue<'unselected' | 'sqlite' | 'postgresql'>
     postgres: {
@@ -154,6 +155,7 @@ export interface SetupCompleteRequest {
 }
 
 export interface SetupCompleteResponse {
+  state: 'completed'
   username: string
   is_admin: boolean
   restart_required: boolean
@@ -163,6 +165,8 @@ export const setupApi = {
   status: () => http.get<{ setup_needed: boolean }>('auth/setup-status'),
   verify: (token: string) => http.post<void>('auth/setup/verify', { json: { token }, bearer: false }),
   config: () => http.get<SetupConfig>('auth/setup/config', { bearer: false }),
+  initializeDatabase: (req: Pick<SetupCompleteRequest, 'database_backend' | 'postgres'>) =>
+    http.post<SetupConfig>('auth/setup/database', { json: req, bearer: false }),
   complete: (req: SetupCompleteRequest) =>
     http.post<SetupCompleteResponse>('auth/setup/complete', { json: req, bearer: false }),
 }

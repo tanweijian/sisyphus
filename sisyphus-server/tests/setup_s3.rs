@@ -82,7 +82,7 @@ async fn build_data_backend_requires_s3_and_can_be_corrected_before_setup_comple
     )
     .await;
     assert_eq!(corrected.status(), StatusCode::CREATED);
-    assert_eq!(body_json(corrected).await["restart_required"], true);
+    assert_eq!(body_json(corrected).await["restart_required"], false);
     drop(app);
 
     let restarted = Config::load(
@@ -256,7 +256,7 @@ async fn invalid_s3_can_be_retried_then_activates_after_restart() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::CREATED);
-    assert_eq!(body_json(response).await["restart_required"], true);
+    assert_eq!(body_json(response).await["restart_required"], false);
     let saved = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
     assert!(saved.contains("private-secret"));
     assert!(saved.contains("build_data_backend = \"local\""));

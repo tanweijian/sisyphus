@@ -40,6 +40,7 @@ pub(crate) enum Error {
 enum Backend {
     Sqlite(SqliteStore),
     Dynamic {
+        sqlite: Arc<tokio::sync::RwLock<Option<SqliteStore>>>,
         persistence: Arc<tokio::sync::RwLock<Option<PostgresStore>>>,
         database_lock: Arc<tokio::sync::Mutex<Option<InstanceLock>>>,
     },
@@ -53,6 +54,8 @@ pub(crate) struct Application {
     config: Arc<Config>,
     completion: Arc<tokio::sync::Mutex<()>>,
     completed: Arc<AtomicBool>,
+    preparation_failed: Arc<AtomicBool>,
+    prepared_choice: Arc<tokio::sync::RwLock<DatabaseConfig>>,
 }
 
 impl std::fmt::Debug for Application {
@@ -108,7 +111,15 @@ pub(crate) struct S3View {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) enum Phase {
+    Unselected,
+    PreparationFailed,
+    DatabaseReady,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct ConfigView {
+    pub state: Phase,
     pub database: Option<DatabaseView>,
     pub config_dir: Value<PathBuf>,
     pub data_dir: Value<PathBuf>,
@@ -172,21 +183,25 @@ impl Application {
     pub(crate) fn sqlite(
         persistence: SqliteStore,
         access: Option<SetupAccess>,
-        config: Config,
+        mut config: Config,
         completion: Arc<tokio::sync::Mutex<()>>,
         setup_needed: bool,
     ) -> Self {
+        config.database = DatabaseConfig::Sqlite;
         Self {
+            prepared_choice: Arc::new(tokio::sync::RwLock::new(DatabaseConfig::Sqlite)),
             backend: Backend::Sqlite(persistence),
             access,
             config: Arc::new(config),
             completion,
             completed: Arc::new(AtomicBool::new(!setup_needed)),
+            preparation_failed: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub(crate) fn dynamic(
         persistence: Arc<tokio::sync::RwLock<Option<PostgresStore>>>,
+        sqlite: Arc<tokio::sync::RwLock<Option<SqliteStore>>>,
         database_lock: Arc<tokio::sync::Mutex<Option<InstanceLock>>>,
         access: Option<SetupAccess>,
         config: Arc<Config>,
@@ -194,18 +209,24 @@ impl Application {
         setup_needed: bool,
     ) -> Self {
         Self {
+            prepared_choice: Arc::new(tokio::sync::RwLock::new(config.database.clone())),
             backend: Backend::Dynamic {
                 persistence,
+                sqlite,
                 database_lock,
             },
             access,
             config,
             completion,
             completed: Arc::new(AtomicBool::new(!setup_needed)),
+            preparation_failed: Arc::new(AtomicBool::new(false)),
         }
     }
 
-    pub(crate) fn with_config(mut self, config: Config) -> Self {
+    pub(crate) fn with_config(mut self, mut config: Config) -> Self {
+        if matches!(self.backend, Backend::Sqlite(_)) {
+            config.database = DatabaseConfig::Sqlite;
+        }
         self.config = Arc::new(config);
         self
     }
@@ -219,6 +240,14 @@ impl Application {
                 tracing::error!(%error, "SQLite Setup 状态读取失败");
                 Error::Storage
             }),
+            Backend::Dynamic { sqlite, .. } if sqlite.read().await.is_some() => sqlite
+                .read()
+                .await
+                .as_ref()
+                .unwrap()
+                .setup_needed()
+                .await
+                .map_err(storage_error),
             Backend::Dynamic { persistence, .. } => match persistence.read().await.as_ref() {
                 Some(store) => store.setup_needed().await.map_err(|error| {
                     tracing::error!(%error, "PostgreSQL Setup 状态读取失败");
@@ -274,9 +303,20 @@ impl Application {
             editable: editable(source),
         };
 
+        let state = if self.database_ready().await {
+            Phase::DatabaseReady
+        } else if self.preparation_failed.load(Ordering::Acquire) {
+            Phase::PreparationFailed
+        } else {
+            Phase::Unselected
+        };
+        let mut database = database_view(config, &file);
+        if matches!(state, Phase::DatabaseReady) {
+            database.backend.editable = false;
+        }
         Ok(ConfigView {
-            database: matches!(self.backend, Backend::Dynamic { .. })
-                .then(|| database_view(config, &file)),
+            state,
+            database: Some(database),
             config_dir: Value {
                 value: config.config_dir.clone(),
                 source: config.config_dir_source,
@@ -384,6 +424,114 @@ impl Application {
         })
     }
 
+    async fn database_ready(&self) -> bool {
+        match &self.backend {
+            Backend::Sqlite(_) => true,
+            Backend::Dynamic {
+                sqlite,
+                persistence,
+                ..
+            } => sqlite.read().await.is_some() || persistence.read().await.is_some(),
+        }
+    }
+
+    pub(crate) async fn initialize_database(
+        &self,
+        grant: &str,
+        backend: Option<String>,
+        postgres: Option<PostgresInput>,
+    ) -> Result<(), Error> {
+        let _guard = self.completion.lock().await;
+        self.require_grant(grant, sisyphus_store::database::now_ms())
+            .await?;
+        let input = CompleteInput {
+            username: String::new(),
+            password: String::new(),
+            database_backend: backend,
+            postgres,
+            retention_days: None,
+            log_retention_days: None,
+            build_data_backend: None,
+            s3: None,
+        };
+        let result = self.prepare_database(&input).await;
+        self.preparation_failed
+            .store(result.is_err(), Ordering::Release);
+        result
+    }
+
+    async fn prepare_database(&self, input: &CompleteInput) -> Result<(), Error> {
+        let choice = self.submitted_database(input)?;
+        if self.database_ready().await && *self.prepared_choice.read().await != choice {
+            return Err(validation("数据库已就绪，不能切换初始化目标", vec![]));
+        }
+        match (&self.backend, &choice) {
+            (Backend::Sqlite(_), DatabaseConfig::Sqlite) => Ok(()),
+            (
+                Backend::Dynamic {
+                    sqlite,
+                    persistence,
+                    ..
+                },
+                DatabaseConfig::Sqlite,
+            ) => {
+                if persistence.read().await.is_some() {
+                    return Err(validation("数据库已就绪，不能切换后端", vec![]));
+                }
+                if sqlite.read().await.is_some() {
+                    return Ok(());
+                }
+                let store = SqliteStore::open(&self.config.data_dir)
+                    .await
+                    .map_err(storage_error)?;
+                crate::security::ensure_master_key(&self.config.master_key_path)
+                    .map_err(|error| internal("master key", &error))?;
+                persist_database(&self.config, &choice)?;
+                *self.prepared_choice.write().await = choice;
+                *sqlite.write().await = Some(store);
+                Ok(())
+            }
+            (
+                Backend::Dynamic {
+                    sqlite,
+                    persistence,
+                    database_lock,
+                },
+                DatabaseConfig::Postgres(settings),
+            ) => {
+                if sqlite.read().await.is_some() {
+                    return Err(validation("数据库已就绪，不能切换后端", vec![]));
+                }
+                if persistence.read().await.is_some() {
+                    return Ok(());
+                }
+                PostgresStore::probe(&connection(settings))
+                    .await
+                    .map_err(pg_error)?;
+                crate::security::ensure_master_key(&self.config.master_key_path)
+                    .map_err(|error| internal("master key", &error))?;
+                let identity_path = self.config.data_dir.join("installation.id");
+                let store = open_postgres(settings, &identity_path, false)
+                    .await
+                    .map_err(pg_error)?;
+                let lock = store.acquire_instance_lock().await.map_err(pg_error)?;
+                persist_database(&self.config, &choice)?;
+                if !identity_path.is_file() {
+                    crate::database_config::write_private_file_new(
+                        &identity_path,
+                        crate::auth::generate_session_id().as_bytes(),
+                    )
+                    .map_err(|error| internal("write installation id", &error))?;
+                }
+                *database_lock.lock().await = Some(lock);
+                *self.prepared_choice.write().await = choice;
+                *persistence.write().await = Some(store);
+                Ok(())
+            }
+            _ => Err(validation("已有 SQLite 安装不能切换数据库后端", vec![])),
+        }
+    }
+
     pub(crate) async fn complete(
         &self,
         grant: &str,
@@ -393,7 +541,18 @@ impl Application {
         self.require_grant(grant, sisyphus_store::database::now_ms())
             .await?;
         validate_account(&input.username, &input.password)?;
-        let choice = self.submitted_database(&input)?;
+        let ready = self.database_ready().await;
+        let choice = if ready && input.database_backend.is_none() && input.postgres.is_none() {
+            self.prepared_choice.read().await.clone()
+        } else {
+            self.submitted_database(&input)?
+        };
+        if !ready && matches!(choice, DatabaseConfig::Sqlite) {
+            return Err(validation("请先初始化数据库", vec![]));
+        }
+        if ready && *self.prepared_choice.read().await != choice {
+            return Err(validation("数据库已就绪，不能切换初始化目标", vec![]));
+        }
         let (s3_patch, storage_changed) = self.validate_storage(&input).await?;
         let username = input.username.trim().to_owned();
         let hash = crate::auth::hash_password(&input.password).await;
@@ -408,12 +567,14 @@ impl Application {
                 {
                     return Err(Error::NotFound);
                 }
-                storage_changed
+                false
             }
-            (Backend::Dynamic { .. }, DatabaseConfig::Sqlite) => {
-                let persistence = SqliteStore::open(&self.config.data_dir)
+            (Backend::Dynamic { sqlite, .. }, DatabaseConfig::Sqlite) => {
+                let persistence = sqlite
+                    .read()
                     .await
-                    .map_err(storage_error)?;
+                    .clone()
+                    .ok_or_else(|| validation("请先初始化数据库", vec![]))?;
                 persist_storage(&self.config, &input, s3_patch.as_ref(), storage_changed)?;
                 if !persistence
                     .create_first_admin(&username, &hash)
@@ -422,13 +583,13 @@ impl Application {
                 {
                     return Err(Error::NotFound);
                 }
-                persist_database(&self.config, &choice)?;
-                true
+                false
             }
             (
                 Backend::Dynamic {
                     persistence,
                     database_lock,
+                    ..
                 },
                 DatabaseConfig::Postgres(settings),
             ) => {
@@ -442,9 +603,12 @@ impl Application {
 
                 let identity_path = self.config.data_dir.join("installation.id");
                 let complete_path = self.config.data_dir.join("installation.complete");
-                let store = open_postgres(settings, &identity_path, complete_path.is_file())
-                    .await
-                    .map_err(pg_error)?;
+                let store = match persistence.read().await.clone() {
+                    Some(store) => store,
+                    None => open_postgres(settings, &identity_path, complete_path.is_file())
+                        .await
+                        .map_err(pg_error)?,
+                };
                 let installation_id = if identity_path.is_file() {
                     std::fs::read_to_string(&identity_path)
                         .map_err(|error| internal("read installation id", &error))?
@@ -456,7 +620,10 @@ impl Application {
                         .map_err(|error| internal("write installation id", &error))?;
                     id
                 };
-                let lock = store.acquire_instance_lock().await.map_err(pg_error)?;
+                let mut held_lock = database_lock.lock().await;
+                if held_lock.is_none() {
+                    *held_lock = Some(store.acquire_instance_lock().await.map_err(pg_error)?);
+                }
                 if !store
                     .create_first_admin(&username, &hash, &installation_id)
                     .await
@@ -464,7 +631,6 @@ impl Application {
                 {
                     return Err(Error::NotFound);
                 }
-                *database_lock.lock().await = Some(lock);
                 *persistence.write().await = Some(store);
                 if let Err(error) =
                     crate::database_config::write_private_file_new(&complete_path, b"complete")
@@ -568,11 +734,13 @@ fn submitted_database(config: &Config, input: &CompleteInput) -> Result<Database
     let current = &config.database;
     let cli = &config.setup_cli.database;
     let env = &config.setup_env.database;
+    let saved = read_file(config)?;
     let requested = input
         .database_backend
         .as_deref()
         .or(cli.backend.as_deref())
         .or(env.backend.as_deref())
+        .or(saved.database.backend.as_deref())
         .unwrap_or(match current {
             DatabaseConfig::Unselected => "",
             DatabaseConfig::Sqlite => "sqlite",
@@ -1085,7 +1253,7 @@ mod tests {
             Default::default(),
         )
         .expect("config");
-        assert!(matches!(config.database, DatabaseConfig::Sqlite));
+        assert!(matches!(config.database, DatabaseConfig::Unselected));
         let access = SetupAccess::new();
         let token = access.take_startup_token().expect("setup token");
         let application = Application::sqlite(

@@ -28,7 +28,8 @@
   },
   "setup": {
     "databaseTitle": "关系数据库",
-    "databaseDesc": "新安装可选择内置 SQLite 或预先创建的 PostgreSQL 数据库。初始化后后端类型固定。",
+    "databaseDesc": "先选择并初始化数据库，成功后继续高级设置和管理员创建。完成后无需重启。",
+    "initializeDatabase": "初始化数据库",
     "databaseBackend": "数据库后端",
     "databaseInvalid": "请填写有效的 PostgreSQL 主机、端口、数据库、应用账号和密码。",
     "postgresFields": { "host": "主机", "port": "端口", "database": "数据库", "username": "应用账号", "password": "密码", "tls": "TLS", "ca_path": "受信任 CA 路径（可选）" },

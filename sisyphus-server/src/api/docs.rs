@@ -46,6 +46,7 @@ use super::users;
         auth::setup_status,
         auth::setup_verify,
         auth::setup_config,
+        auth::setup_database,
         auth::setup_complete,
         auth::login,
         auth::register,

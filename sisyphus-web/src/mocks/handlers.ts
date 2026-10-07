@@ -202,6 +202,27 @@ function mergedProjectSummaries(project: string): BuildSummaryResponse[] {
 }
 
 export function createHandlers(options: MockHandlerOptions) {
+  let setupReady = false
+  let setupStarted = false
+  let setupBackend: 'unselected' | 'sqlite' | 'postgresql' = 'unselected'
+  let setupAuthorized = false
+  let setupCompleted = false
+  const setupValue = <T>(value: T, editable = true) => ({ value, source: 'default', editable })
+  const setupConfig = () => ({
+    state: setupReady ? 'database_ready' : 'unselected',
+    database: { backend: setupValue(setupBackend, !setupReady), postgres: {
+      host: setupValue(''), port: setupValue(5432), database: setupValue(''), username: setupValue(''),
+      password: { configured: false, source: 'default', editable: true }, tls: setupValue('verify-full'), ca_path: setupValue(''),
+    } },
+    config_dir: setupValue('/config', false), data_dir: setupValue('/data', false),
+    local_artifacts: setupValue('/data/artifacts', false), master_key_path: setupValue('/data/master.key', false),
+    retention_days: { ...setupValue(30), restart_required: false }, log_retention_days: { ...setupValue(30), restart_required: false },
+    build_data_backend: setupValue('local'),
+    s3: { configured: false, endpoint: setupValue(''), region: setupValue(''), bucket: setupValue(''), prefix: setupValue(''),
+      ca_path: setupValue(''), path_style: setupValue(true),
+      access_key_id: { configured: false, source: 'default', editable: true }, secret_access_key: { configured: false, source: 'default', editable: true },
+    }, restart_required: false,
+  })
   const h = {
     instanceSettingsGet: http.get('/api/v1/config/instance', ({ request }) => {
       const denied = guard(options, request) ?? globalAdminGuard(request)
@@ -277,40 +298,44 @@ export function createHandlers(options: MockHandlerOptions) {
 
     // Demo fixture has an initialized instance.
     setupStatus: http.get('/api/v1/auth/setup-status', () =>
-      HttpResponse.json({ setup_needed: false })),
+      HttpResponse.json({ setup_needed: setupStarted && !setupCompleted })),
 
-    setupVerify: http.post('/api/v1/auth/setup/verify', async () =>
-      new HttpResponse(null, { status: 204 })),
-    setupConfig: http.get('/api/v1/auth/setup/config', () => HttpResponse.json({
-      config_dir: { value: '/config', source: 'environment', editable: false },
-      data_dir: { value: '/data', source: 'environment', editable: false },
-      local_artifacts: { value: '/data/artifacts', source: 'environment', editable: false },
-      master_key_path: { value: '/data/master.key', source: 'default', editable: false },
-      retention_days: { value: 30, source: 'default', editable: true, restart_required: true },
-      log_retention_days: { value: 30, source: 'default', editable: true, restart_required: true },
-      build_data_backend: { value: 'local', source: 'default', editable: true },
-      s3: {
-        configured: false,
-        endpoint: { value: '', source: 'default', editable: true },
-        region: { value: '', source: 'default', editable: true },
-        bucket: { value: '', source: 'default', editable: true },
-        prefix: { value: '', source: 'default', editable: true },
-        ca_path: { value: '', source: 'default', editable: true },
-        path_style: { value: true, source: 'default', editable: true },
-        access_key_id: { configured: false, source: 'default', editable: true },
-        secret_access_key: { configured: false, source: 'default', editable: true },
-      },
-      restart_required: true,
-    })),
+    setupVerify: http.post('/api/v1/auth/setup/verify', async () => {
+      if (setupCompleted) return jsonError(404, 'NOT_FOUND', '初始化已完成')
+      setupAuthorized = true
+      setupStarted = true
+      return new HttpResponse(null, { status: 204 })
+    }),
+    setupConfig: http.get('/api/v1/auth/setup/config', () => setupCompleted
+      ? jsonError(404, 'NOT_FOUND', '初始化已完成') : !setupAuthorized
+        ? jsonError(401, 'UNAUTHORIZED', '需要 Setup 授权') : HttpResponse.json(setupConfig())),
+    setupDatabase: http.post('/api/v1/auth/setup/database', async ({ request }) => {
+      if (setupCompleted) return jsonError(404, 'NOT_FOUND', '初始化已完成')
+      if (!setupAuthorized) return jsonError(401, 'UNAUTHORIZED', '需要 Setup 授权')
+      const body = await request.json() as { database_backend?: string }
+      if (body.database_backend !== 'sqlite' && body.database_backend !== 'postgresql') return jsonError(422, 'VALIDATION_FAILED', '请选择数据库')
+      if (setupReady && setupBackend !== body.database_backend) return jsonError(422, 'VALIDATION_FAILED', '数据库已就绪，不能切换后端')
+      setupBackend = body.database_backend
+      setupReady = true
+      return HttpResponse.json(setupConfig())
+    }),
     setupComplete: http.post('/api/v1/auth/setup/complete', async ({ request }) => {
+      if (setupCompleted) return jsonError(404, 'NOT_FOUND', '初始化已完成')
+      if (!setupAuthorized) return jsonError(401, 'UNAUTHORIZED', '需要 Setup 授权')
+      if (!setupReady) return jsonError(422, 'VALIDATION_FAILED', '请先初始化数据库')
       await delay(250)
       const body = (await request.json()) as { username?: string; password?: string }
       const username = body.username?.trim() ?? ''
-      if (username === '' || !body.password) {
-        return jsonError(404, 'NOT_FOUND', '初始化已完成')
+      if (username === '' || !body.password || body.password.length < 8) {
+        return jsonError(422, 'VALIDATION_FAILED', '凭据输入校验失败')
       }
+      // Recheck after asynchronous parsing/delay so concurrent completions
+      // still have one winner, like the real initialization transaction.
+      if (setupCompleted) return jsonError(404, 'NOT_FOUND', '初始化已完成')
+      setupAuthorized = false
+      setupCompleted = true
       return HttpResponse.json(
-        { username, is_admin: true } satisfies MeResponse,
+        { state: 'completed', username, is_admin: true, restart_required: false },
         { status: 201 },
       )
     }),

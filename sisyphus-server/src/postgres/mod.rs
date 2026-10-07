@@ -45,11 +45,20 @@ async fn open_persistence(
 }
 
 #[derive(Clone)]
+struct ActivatedSqlite {
+    server: crate::Server,
+    router: Router,
+    config: Arc<Config>,
+}
+
+#[derive(Clone)]
 struct Runtime {
     config: Arc<Config>,
     persistence: Arc<tokio::sync::RwLock<Option<PostgresStore>>>,
     database_lock: Arc<tokio::sync::Mutex<Option<InstanceLock>>>,
     setup_app: SetupApplication,
+    sqlite: Arc<tokio::sync::RwLock<Option<sisyphus_store::SqliteStore>>>,
+    sqlite_server: Arc<tokio::sync::OnceCell<ActivatedSqlite>>,
     identity_app: IdentityApplication,
     effective_settings: sisyphus_store::instance_settings::InstanceSettings,
     management_app: ManagementApplication,
@@ -126,15 +135,31 @@ impl Runtime {
                 .await
                 .map_err(|error| PgError::Query(format!("旧构建存储后端固定失败：{error}")))?;
         }
-        let setup_needed = match &persistence {
-            Some(persistence) => persistence.setup_needed().await?,
-            None => true,
+        let sqlite = if matches!(config.database, DatabaseConfig::Sqlite) {
+            Some(
+                sisyphus_store::SqliteStore::open(&config.data_dir)
+                    .await
+                    .map_err(|error| PgError::Query(error.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let setup_needed = if let Some(store) = &sqlite {
+            store
+                .setup_needed()
+                .await
+                .map_err(|error| PgError::Query(error.to_string()))?
+        } else {
+            match &persistence {
+                Some(persistence) => persistence.setup_needed().await?,
+                None => true,
+            }
         };
         // SQLite validates the local master key before assembling the normal
         // service surface. Keep PostgreSQL startup fail-fast as well: a
         // missing or corrupt key must stop the instance before it can accept
         // requests that would later fail while reading or writing secrets.
-        if persistence.is_some() && !setup_needed {
+        if sqlite.is_some() || (persistence.is_some() && !setup_needed) {
             ensure_master_key(&config).map_err(|error| match error {
                 crate::security::SecretsError::Io(error) => PgError::Io(error),
                 error => PgError::Query(format!("主密钥初始化失败：{error}")),
@@ -173,8 +198,10 @@ impl Runtime {
         let database_lock = Arc::new(tokio::sync::Mutex::new(None));
         let completion = Arc::new(tokio::sync::Mutex::new(()));
         let config = Arc::new(config);
+        let sqlite = Arc::new(tokio::sync::RwLock::new(sqlite));
         let setup_app = SetupApplication::dynamic(
             persistence.clone(),
+            sqlite.clone(),
             database_lock.clone(),
             setup_access.clone(),
             config.clone(),
@@ -200,6 +227,8 @@ impl Runtime {
             persistence: persistence.clone(),
             database_lock,
             setup_app,
+            sqlite,
+            sqlite_server: Arc::new(tokio::sync::OnceCell::new()),
             identity_app,
             effective_settings,
             management_app,
@@ -209,6 +238,61 @@ impl Runtime {
             s3,
             object_app: ObjectApplication::postgres(persistence.clone(), config.retention_days),
         })
+    }
+
+    async fn activated_sqlite(&self) -> Result<Option<ActivatedSqlite>, PgError> {
+        if let Some(active) = self.sqlite_server.get() {
+            return Ok(Some(active.clone()));
+        }
+        let Some(store) = self.sqlite.read().await.clone() else {
+            return Ok(None);
+        };
+        if store
+            .setup_needed()
+            .await
+            .map_err(|e| PgError::Query(e.to_string()))?
+        {
+            return Ok(None);
+        }
+        let server = self
+            .sqlite_server
+            .get_or_try_init(|| async {
+                let config = self.reload_config()?;
+                let key = crate::security::ensure_master_key(&config.master_key_path)
+                    .map_err(|e| PgError::Query(e.to_string()))?;
+                let server = crate::Server::from_config(store, &config, key)
+                    .await
+                    .map_err(|e| PgError::Query(e.to_string()))?;
+                let s3 = server
+                    .prepare_s3(config.s3.as_ref())
+                    .await
+                    .map_err(|e| PgError::Query(e.to_string()))?;
+                let server = server
+                    .with_s3(s3)
+                    .with_log_archive_backend(config.build_data_backend);
+                let router = crate::api::router(server.http_state(), config.data_dir.join(WEB_DIR));
+                Ok::<_, PgError>(ActivatedSqlite {
+                    server,
+                    router,
+                    config: Arc::new(config),
+                })
+            })
+            .await?;
+        Ok(Some(server.clone()))
+    }
+
+    fn reload_config(&self) -> Result<Config, PgError> {
+        Config::load(
+            crate::directories::Directories {
+                config: self.config.config_dir.clone(),
+                data: self.config.data_dir.clone(),
+                config_source: self.config.config_dir_source,
+                data_source: self.config.data_dir_source,
+            },
+            self.config.setup_cli.clone(),
+            self.config.setup_env.clone(),
+        )
+        .map_err(|e| PgError::Query(e.to_string()))
     }
 
     #[cfg(test)]
@@ -235,7 +319,36 @@ impl From<&PostgresSettings> for Connection {
     }
 }
 
-/// Run Setup before selection, then PostgreSQL authentication and management.
+async fn dispatch_runtime(
+    axum::extract::State(runtime): axum::extract::State<Runtime>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    use tower::ServiceExt;
+    match runtime.activated_sqlite().await {
+        Ok(Some(active)) => active.router.oneshot(request).await.unwrap(),
+        Ok(None) => {
+            let path = request.uri().path();
+            if runtime.setup_app.setup_needed().await.unwrap_or(true)
+                && (path.starts_with("/api/") || path == "/metrics")
+                && !path.starts_with("/api/v1/auth/setup")
+                && request
+                    .extensions()
+                    .get::<axum::extract::MatchedPath>()
+                    .is_some()
+            {
+                return crate::api::error::ApiError::unauthorized().into_response();
+            }
+            next.run(request).await
+        }
+        Err(error) => {
+            crate::api::error::ApiError::internal("SQLite activation", &error).into_response()
+        }
+    }
+}
+
+/// Run Setup before selection, then activate the selected business runtime.
 pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let addr: SocketAddr = config.rest_addr.parse()?;
     let web_dir = config.data_dir.join(WEB_DIR);
@@ -255,44 +368,68 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Sen
     }
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let grpc_addr: SocketAddr = runtime.config.grpc_addr.parse()?;
+    let grpc_listener = tokio::net::TcpListener::bind(grpc_addr).await?;
     let sessions = runtime.sessions.clone();
-    tokio::spawn(grpc::scheduler_loop(runtime.clone(), sessions.clone()));
-    tokio::spawn(trigger::run(runtime.clone()));
-    tokio::spawn(maintenance::run(runtime.clone()));
-    let retention_runtime = runtime.clone();
-    tokio::spawn(async move {
-        let mut ticker =
-            tokio::time::interval(sisyphus_store::maintenance::postgres_cleanup::CLEANUP_INTERVAL);
-        loop {
-            ticker.tick().await;
-            let Some(persistence) = retention_runtime.persistence.read().await.clone() else {
-                continue;
-            };
-            if persistence.setup_needed().await.unwrap_or(true) {
-                continue;
-            }
-            if let Err(error) = persistence
-                .sweep_cleanup(
-                    &retention_runtime.config.data_dir.join("artifacts"),
-                    now_ms(),
-                    retention_runtime.config.retention_days,
-                    retention_runtime.config.log_retention_days,
-                    retention_runtime.s3.as_deref(),
-                )
-                .await
-            {
-                tracing::warn!(%error, "PostgreSQL 保留清理失败");
-            }
-        }
-    });
     let rest = axum::serve(
         listener,
         crate::api::router(runtime.http_state(), web_dir)
+            .layer(axum::middleware::from_fn_with_state(
+                runtime.clone(),
+                dispatch_runtime,
+            ))
             .into_make_service_with_connect_info::<SocketAddr>(),
     );
-    let grpc = tonic::transport::Server::builder()
-        .add_service(grpc::PgAgentChannel::service(runtime, sessions))
-        .serve(grpc_addr);
+    let grpc = async move {
+        loop {
+            if let Some(active) = runtime.activated_sqlite().await? {
+                return active
+                    .server
+                    .serve_grpc((*active.config).clone(), grpc_listener)
+                    .await
+                    .map_err(|error| PgError::Query(error.to_string()));
+            }
+            if runtime.persistence.read().await.is_some()
+                && !runtime.setup_app.setup_needed().await.unwrap_or(true)
+            {
+                tokio::spawn(grpc::scheduler_loop(runtime.clone(), sessions.clone()));
+                tokio::spawn(trigger::run(runtime.clone()));
+                tokio::spawn(maintenance::run(runtime.clone()));
+                let retention_runtime = runtime.clone();
+                tokio::spawn(async move {
+                    let mut ticker = tokio::time::interval(
+                        sisyphus_store::maintenance::postgres_cleanup::CLEANUP_INTERVAL,
+                    );
+                    loop {
+                        ticker.tick().await;
+                        let Some(persistence) = retention_runtime.persistence.read().await.clone()
+                        else {
+                            continue;
+                        };
+                        if let Err(error) = persistence
+                            .sweep_cleanup(
+                                &retention_runtime.config.data_dir.join("artifacts"),
+                                now_ms(),
+                                retention_runtime.config.retention_days,
+                                retention_runtime.config.log_retention_days,
+                                retention_runtime.s3.as_deref(),
+                            )
+                            .await
+                        {
+                            tracing::warn!(%error, "PostgreSQL 保留清理失败");
+                        }
+                    }
+                });
+                return tonic::transport::Server::builder()
+                    .add_service(grpc::PgAgentChannel::service(runtime, sessions))
+                    .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(
+                        grpc_listener,
+                    ))
+                    .await
+                    .map_err(|error| PgError::Query(error.to_string()));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    };
     let result: Result<(), Box<dyn std::error::Error + Send + Sync>> = tokio::select! {
         result = rest => result.map_err(Into::into),
         result = grpc => result.map_err(Into::into),
@@ -331,7 +468,9 @@ pub async fn test_router_with_s3(
     let setup_token = runtime.setup_app.take_startup_token();
     let web_dir = runtime.config.data_dir.join(WEB_DIR);
     Ok((
-        crate::api::router(runtime.http_state(), web_dir),
+        crate::api::router(runtime.http_state(), web_dir).layer(
+            axum::middleware::from_fn_with_state(runtime, dispatch_runtime),
+        ),
         setup_token,
     ))
 }
@@ -487,12 +626,22 @@ mod tests {
         let runtime = Runtime::new(config).await.expect("runtime");
         let db = dir.path().join(crate::config::DB_FILE_NAME);
         assert!(!db.exists());
+        let headers = authorized_headers(&runtime).await;
+        let prepared = management_request(
+            &runtime,
+            &headers,
+            axum::http::Method::POST,
+            "/auth/setup/database",
+            r#"{"database_backend":"sqlite"}"#,
+        )
+        .await;
+        assert_eq!(prepared.status(), StatusCode::OK);
         let response = management_request(
             &runtime,
-            &authorized_headers(&runtime).await,
+            &headers,
             axum::http::Method::POST,
             "/auth/setup/complete",
-            r#"{"username":"admin","password":"admin-password","database_backend":"sqlite"}"#,
+            r#"{"username":"admin","password":"admin-password"}"#,
         )
         .await;
         assert_eq!(response.status(), StatusCode::CREATED);

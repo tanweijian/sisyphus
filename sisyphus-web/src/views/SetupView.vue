@@ -17,7 +17,7 @@ const token = ref('')
 const username = ref('admin')
 const password = ref('')
 const verified = ref(false)
-const currentStep = ref<'paths' | 'storage' | 'admin'>('paths')
+const currentStep = ref<'database' | 'storage' | 'admin'>('database')
 const setupConfig = ref<SetupConfig | null>(null)
 const retentionDays = ref('')
 const logRetentionDays = ref('')
@@ -37,8 +37,9 @@ const s3Values = ref<Record<S3TextKey, string>>({ endpoint: '', region: '', buck
 const s3PathStyle = ref(true)
 const s3AccessKeyId = ref('')
 const s3SecretAccessKey = ref('')
+// SQLite activation needs no restart. Keep the existing PostgreSQL response
+// actionable until its lifecycle is completed in #212.
 const restartRequired = ref(false)
-const pathKeys = ['config_dir', 'data_dir', 'local_artifacts', 'master_key_path'] as const
 const submitting = ref(false)
 const errorMessage = ref('')
 
@@ -70,7 +71,7 @@ async function verifyToken(): Promise<void> {
     s3Enabled.value = setupConfig.value.s3.configured
     for (const key of s3TextKeys) s3Values.value[key] = setupConfig.value.s3[key].value
     s3PathStyle.value = setupConfig.value.s3.path_style.value
-    currentStep.value = 'paths'
+    currentStep.value = setupConfig.value.state === 'database_ready' ? 'storage' : 'database'
     verified.value = true
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) {
@@ -88,10 +89,6 @@ function sourceLabel(path: Pick<SetupPath, 'source'>): string {
   return t(`setup.sources.${path.source}`)
 }
 
-function displayPath(path: string): string {
-  return path.replaceAll('\\', '/')
-}
-
 function resetOptionalSettings(): void {
   const config = setupConfig.value
   if (!config) return
@@ -105,7 +102,7 @@ function resetOptionalSettings(): void {
   s3SecretAccessKey.value = ''
 }
 
-function goToStep(step: 'paths' | 'storage' | 'admin'): void {
+function goToStep(step: 'database' | 'storage' | 'admin'): void {
   errorMessage.value = ''
   currentStep.value = step
 }
@@ -115,16 +112,43 @@ function skipOptionalSettings(): void {
   continueFromStorage()
 }
 
+async function initializeDatabase(): Promise<void> {
+  errorMessage.value = ''
+  submitting.value = true
+  const config = setupConfig.value
+  try {
+    const postgres: NonNullable<SetupCompleteRequest['postgres']> = {}
+    if (databaseBackend.value === 'postgresql' && config?.database) {
+      const fields = config.database.postgres
+      if (fields.host.editable) postgres.host = postgresHost.value.trim()
+      if (fields.port.editable) postgres.port = Number(postgresPort.value)
+      if (fields.database.editable) postgres.database = postgresDatabase.value.trim()
+      if (fields.username.editable) postgres.username = postgresUsername.value.trim()
+      if (fields.password.editable && postgresPassword.value) postgres.password = postgresPassword.value
+      if (fields.tls.editable) postgres.tls = postgresTls.value
+      if (fields.ca_path.editable) postgres.ca_path = postgresCaPath.value.trim()
+    }
+    setupConfig.value = await setupApi.initializeDatabase({ database_backend: databaseBackend.value,
+      ...(databaseBackend.value === 'postgresql' ? { postgres } : {}) })
+    postgresPassword.value = ''
+    goToStep('storage')
+  } catch (error) {
+    postgresPassword.value = ''
+    if (error instanceof ApiError && error.status === 404) {
+      auth.dismissSetupFlow()
+      await router.replace({ name: 'login' })
+      return
+    }
+    if (error instanceof ApiError && error.status === 401) {
+      verified.value = false
+      currentStep.value = 'database'
+      errorMessage.value = t('setup.authorizationExpired')
+    } else errorMessage.value = describeSubmitError(error)
+  } finally { submitting.value = false }
+}
+
 function continueFromStorage(): void {
   const config = setupConfig.value
-  if (databaseBackend.value === 'postgresql' && (
-    !postgresHost.value.trim() || !postgresDatabase.value.trim() || !postgresUsername.value.trim()
-    || (!postgresPassword.value && !config?.database?.postgres.password.configured)
-    || !Number.isInteger(Number(postgresPort.value)) || Number(postgresPort.value) < 1 || Number(postgresPort.value) > 65535
-  )) {
-    errorMessage.value = t('setup.databaseInvalid')
-    return
-  }
   if ((config?.retention_days.editable && (!Number.isInteger(Number(retentionDays.value)) || Number(retentionDays.value) < 1)) ||
       (config?.log_retention_days.editable && (!Number.isInteger(Number(logRetentionDays.value)) || Number(logRetentionDays.value) < 1))) {
     errorMessage.value = t('setup.retentionInvalid')
@@ -149,23 +173,10 @@ async function completeSetup(): Promise<void> {
   const request: SetupCompleteRequest = {
     username: username.value.trim(),
     password: password.value,
-    ...(setupConfig.value?.database ? { database_backend: databaseBackend.value } : {}),
     ...(retention != null ? { retention_days: retention } : {}),
     ...(logRetention != null ? { log_retention_days: logRetention } : {}),
   }
   const config = setupConfig.value
-  if (databaseBackend.value === 'postgresql' && config?.database) {
-    const fields = config.database.postgres
-    const postgres: NonNullable<SetupCompleteRequest['postgres']> = {}
-    if (fields.host.editable && postgresHost.value !== fields.host.value) postgres.host = postgresHost.value.trim()
-    if (fields.port.editable && Number(postgresPort.value) !== fields.port.value) postgres.port = Number(postgresPort.value)
-    if (fields.database.editable && postgresDatabase.value !== fields.database.value) postgres.database = postgresDatabase.value.trim()
-    if (fields.username.editable && postgresUsername.value !== fields.username.value) postgres.username = postgresUsername.value.trim()
-    if (fields.password.editable && postgresPassword.value) postgres.password = postgresPassword.value
-    if (fields.tls.editable && postgresTls.value !== fields.tls.value) postgres.tls = postgresTls.value
-    if (fields.ca_path.editable && postgresCaPath.value !== fields.ca_path.value) postgres.ca_path = postgresCaPath.value.trim()
-    request.postgres = postgres
-  }
   if (config?.build_data_backend.editable && (buildDataBackend.value !== config.build_data_backend.value || (s3Enabled.value && !config.s3.configured))) {
     request.build_data_backend = buildDataBackend.value
   }
@@ -196,7 +207,7 @@ async function completeSetup(): Promise<void> {
     }
     if (err instanceof ApiError && err.status === 401) {
       verified.value = false
-      currentStep.value = 'paths'
+      currentStep.value = 'database'
       errorMessage.value = t('setup.authorizationExpired')
       return
     }
@@ -217,7 +228,6 @@ async function completeSetup(): Promise<void> {
         <p class="setup-desc">{{ t('setup.restartDesc') }}</p>
         <n-button type="primary" @click="router.replace({ name: 'login' })">{{ t('auth.login') }}</n-button>
       </section>
-
       <section v-else-if="!verified" class="setup-step">
         <p class="setup-desc setup-token-desc">{{ t('setup.tokenDesc') }}</p>
         <n-form label-placement="top" class="setup-form">
@@ -236,31 +246,7 @@ async function completeSetup(): Promise<void> {
       </section>
 
       <template v-else>
-        <section v-if="currentStep === 'paths' && setupConfig" class="setup-step">
-          <div class="setup-storage setup-storage-paths">
-            <div class="setup-storage-heading">
-              <h2 class="setup-step-title">{{ t('setup.storageTitle') }}</h2>
-              <p class="setup-desc">{{ t('setup.storageDesc') }}</p>
-            </div>
-            <dl class="setup-paths">
-              <div v-for="key in pathKeys" :key="key" class="setup-path-card">
-                <div class="setup-path-card-heading">
-                  <dt>{{ t(`setup.paths.${key}`) }}</dt>
-                  <span class="setup-path-source">{{ sourceLabel(setupConfig[key]) }} · {{ t('setup.readOnly') }}</span>
-                </div>
-                <dd>
-                  <code>{{ displayPath(setupConfig[key].value) }}</code>
-                </dd>
-              </div>
-            </dl>
-            <p class="setup-path-help">{{ t('setup.changePaths') }}</p>
-          </div>
-          <div class="setup-actions setup-path-actions">
-            <n-button type="primary" @click="goToStep('storage')">{{ t('setup.next') }}</n-button>
-          </div>
-        </section>
-
-        <section v-else-if="currentStep === 'storage' && setupConfig" class="setup-step">
+        <section v-if="currentStep === 'database' && setupConfig" class="setup-step">
           <section v-if="setupConfig.database" class="setup-config-card setup-database-card">
             <h2 class="setup-step-title">{{ t('setup.databaseTitle') }}</h2>
             <p class="setup-desc">{{ t('setup.databaseDesc') }}</p>
@@ -293,6 +279,9 @@ async function completeSetup(): Promise<void> {
               </n-form-item>
             </n-form>
           </section>
+          <n-button type="primary" :disabled="submitting" :loading="submitting" @click="initializeDatabase">{{ t('setup.initializeDatabase') }}</n-button>
+        </section>
+        <section v-else-if="currentStep === 'storage' && setupConfig" class="setup-step">
           <div class="setup-storage-heading setup-config-heading">
             <h2 class="setup-step-title">{{ t('setup.optionalTitle') }}</h2>
             <p class="setup-desc">{{ t('setup.optionalDesc') }}</p>
@@ -372,13 +361,9 @@ async function completeSetup(): Promise<void> {
                 </span>
               </n-form-item>
             </n-form>
-            <p v-if="setupConfig.restart_required" class="setup-desc">
-              {{ t('setup.retentionRestart') }}
-            </p>
           </section>
         </div>
         <div class="setup-actions">
-          <n-button @click="goToStep('paths')">{{ t('setup.back') }}</n-button>
           <n-button @click="skipOptionalSettings">{{ t('setup.skip') }}</n-button>
           <n-button type="primary" @click="continueFromStorage">{{ t('setup.next') }}</n-button>
         </div>
