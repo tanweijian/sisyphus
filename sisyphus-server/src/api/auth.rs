@@ -111,7 +111,7 @@ pub struct SetupCompleteRequest {
     /// Shared destination for new build artifacts and log archives.
     pub build_data_backend: Option<String>,
     #[serde(default)]
-    /// Optional S3 field updates.
+    /// Optional complete S3 connection; defaults for prefix and path style may be omitted.
     pub s3: Option<SetupS3Request>,
 }
 
@@ -134,7 +134,7 @@ pub struct SetupPostgresRequest {
     pub ca_path: Option<String>,
 }
 
-/// Only supplied fields are persisted. Clients omit unchanged credentials.
+/// Initial S3 connection. Both credentials are required when configuring it.
 #[derive(Default, Deserialize, ToSchema)]
 pub struct SetupS3Request {
     /// S3-compatible endpoint.
@@ -507,7 +507,7 @@ impl SetupSecretResponse {
 /// Effective S3 settings available to an authorized deployer.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SetupS3Response {
-    /// Whether the startup process has a complete S3 backend.
+    /// Whether S3 has been configured for first activation.
     pub configured: bool,
     /// Endpoint.
     pub endpoint: SetupTextResponse,
@@ -657,7 +657,7 @@ pub(crate) async fn setup_complete(
         .await
         .map_err(map_setup_error)?;
     require_setup_origin(&headers)?;
-    let req: SetupCompleteRequest = parse_body(&body)?;
+    let req: SetupCompleteRequest = super::error::parse_secret_body(&body)?;
     let completed = app
         .complete(&grant, setup_complete_input(req))
         .await
@@ -971,6 +971,7 @@ pub(crate) fn map_identity_error(error: IdentityError) -> ApiError {
                 ValidationKind::Password => "密码输入校验失败",
                 ValidationKind::Smtp => "SMTP 配置校验失败",
                 ValidationKind::InstanceSettings => "实例设置校验失败",
+                ValidationKind::BuildStorage => "构建存储配置校验失败",
             };
             ApiError::validation(
                 message,

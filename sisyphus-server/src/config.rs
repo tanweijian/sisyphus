@@ -186,166 +186,12 @@ pub struct Overrides {
     pub log_format: Option<String>,
     /// 主密钥文件路径覆盖（文本形态；相对路径按相对数据目录解析）。
     pub master_key_path: Option<String>,
-    /// S3 endpoint 覆盖。
-    pub s3_endpoint: Option<String>,
-    /// S3 region 覆盖。
-    pub s3_region: Option<String>,
-    /// S3 bucket 覆盖。
-    pub s3_bucket: Option<String>,
-    /// S3 根前缀覆盖。
-    pub s3_prefix: Option<String>,
-    /// S3 access key 覆盖。
-    pub s3_access_key_id: Option<String>,
-    /// S3 secret key 覆盖。
-    pub s3_secret_access_key: Option<String>,
-    /// S3 path-style 开关覆盖。
-    pub s3_path_style: Option<String>,
-    /// S3 TLS CA 路径覆盖。
-    pub s3_ca_path: Option<String>,
-    /// Common destination override (local/s3).
-    pub build_data_backend: Option<String>,
-    /// Deprecated log-only override, accepted only when it agrees with artifact placement.
-    pub log_archive_backend: Option<String>,
 }
 
 impl std::fmt::Debug for Overrides {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Overrides")
-            .field(
-                "s3_access_key_id",
-                &self.s3_access_key_id.as_ref().map(|_| "***"),
-            )
-            .field(
-                "s3_secret_access_key",
-                &self.s3_secret_access_key.as_ref().map(|_| "***"),
-            )
-            .finish_non_exhaustive()
+        f.debug_struct("Overrides").finish_non_exhaustive()
     }
-}
-
-/// Atomically persist only the storage fields submitted by Setup.
-pub fn persist_setup_settings(
-    path: &Path,
-    build_data_backend: Option<&str>,
-    s3: Option<&S3File>,
-) -> Result<(), ConfigError> {
-    if build_data_backend.is_none() && s3.is_none() {
-        return Ok(());
-    }
-    let mut document = if path.is_file() {
-        let text = std::fs::read_to_string(path)?;
-        toml::from_str::<toml::Value>(&text).map_err(|e| ConfigError::InvalidToml(e.to_string()))?
-    } else {
-        toml::Value::Table(toml::map::Map::new())
-    };
-    let root = document
-        .as_table_mut()
-        .ok_or_else(|| ConfigError::InvalidToml("config.toml 根必须是表".into()))?;
-    if build_data_backend.is_some() || s3.is_some() {
-        let storage = root
-            .entry("storage".to_string())
-            .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
-            .as_table_mut()
-            .ok_or_else(|| ConfigError::InvalidToml("[storage] 必须是表".into()))?;
-        if let Some(backend) = build_data_backend {
-            storage.insert(
-                "build_data_backend".into(),
-                toml::Value::String(backend.into()),
-            );
-            storage.remove("log_archive_backend");
-        }
-        if let Some(s3) = s3 {
-            let target = storage
-                .entry("s3".to_string())
-                .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
-                .as_table_mut()
-                .ok_or_else(|| ConfigError::InvalidToml("[storage.s3] 必须是表".into()))?;
-            for (key, value) in [
-                ("endpoint", s3.endpoint.as_ref()),
-                ("region", s3.region.as_ref()),
-                ("bucket", s3.bucket.as_ref()),
-                ("prefix", s3.prefix.as_ref()),
-                ("access_key_id", s3.access_key_id.as_ref()),
-                ("secret_access_key", s3.secret_access_key.as_ref()),
-            ] {
-                if let Some(value) = value {
-                    target.insert(key.into(), toml::Value::String(value.clone()));
-                }
-            }
-            if let Some(value) = s3.path_style {
-                target.insert("path_style".into(), toml::Value::Boolean(value));
-            }
-            if let Some(value) = s3.ca_path.as_ref() {
-                if value.as_os_str().is_empty() {
-                    target.remove("ca_path");
-                } else {
-                    target.insert(
-                        "ca_path".into(),
-                        toml::Value::String(value.display().to_string()),
-                    );
-                }
-            }
-        }
-    }
-    let contents =
-        toml::to_string_pretty(&document).map_err(|e| ConfigError::InvalidToml(e.to_string()))?;
-
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)?;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    let mut temp = None;
-    let mut file = None;
-    for attempt in 0..8u8 {
-        let candidate = parent.join(format!(
-            ".{}.tmp-{}-{}-{}",
-            CONFIG_FILE_NAME,
-            std::process::id(),
-            nonce,
-            attempt
-        ));
-        match std::fs::OpenOptions::new()
-            .create(true)
-            .create_new(true)
-            .truncate(false)
-            .write(true)
-            .open(&candidate)
-        {
-            Ok(handle) => {
-                temp = Some(candidate);
-                file = Some(handle);
-                break;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(ConfigError::Io(error)),
-        }
-    }
-    let temp = temp.ok_or_else(|| {
-        ConfigError::Io(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "无法分配 config.toml 临时文件",
-        ))
-    })?;
-    let mut file = file.expect("temporary file handle follows path");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    }
-    #[cfg(windows)]
-    crate::database_config::restrict_file(&temp)?;
-    use std::io::Write;
-    file.write_all(contents.as_bytes())?;
-    file.sync_all()?;
-    drop(file);
-
-    let replace_result = atomic_replace_config(&temp, path);
-    if replace_result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    replace_result.map_err(ConfigError::Io)
 }
 
 #[cfg(not(windows))]
@@ -369,18 +215,27 @@ pub(crate) fn atomic_replace_config(temp: &Path, destination: &Path) -> std::io:
         .collect();
     // MoveFileExW with REPLACE_EXISTING is the Windows atomic replacement
     // primitive; WRITE_THROUGH closes the durability gap after the rename.
-    let result = unsafe {
-        MoveFileExW(
-            temp.as_ptr(),
-            destination.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    if result == 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(())
+    // Windows can briefly deny replacement while a private file is being
+    // inspected. Retry the same atomic operation; never weaken the ACL or
+    // replace it with delete+rename. Permanent permission failures still fail.
+    for attempt in 0..=10 {
+        let result = unsafe {
+            MoveFileExW(
+                temp.as_ptr(),
+                destination.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if result != 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if attempt == 10 || !matches!(error.raw_os_error(), Some(5 | 32 | 33)) {
+            return Err(error);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    unreachable!("last retry always returns")
 }
 
 /// config.toml 文件层。
@@ -399,7 +254,7 @@ pub struct FileConfig {
     /// `[auth]` 段。
     #[serde(default)]
     pub auth: AuthFile,
-    /// `[storage]` 段（ADR-0026：可选 S3 兼容后端）。
+    /// `[storage]` 段，仅保留部署级产物传输限额。
     #[serde(default)]
     pub storage: StorageFile,
 }
@@ -437,10 +292,6 @@ pub struct AuthFile {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StorageFile {
-    /// Common destination for artifacts and terminal log archives.
-    pub build_data_backend: Option<String>,
-    /// Deprecated log-only selection, validated against legacy artifact placement.
-    pub log_archive_backend: Option<String>,
     /// 单文件产物上限（GiB）。
     pub artifact_single_file_limit_gib: Option<u64>,
     /// 单任务一次发布合计上限（GiB）。
@@ -453,31 +304,6 @@ pub struct StorageFile {
     pub copy_object_limit_mib: Option<u64>,
     /// multipart copy 分片大小（MiB）。
     pub copy_part_size_mib: Option<u64>,
-    /// `[storage.s3]` 段。缺省或全空 = 未配置。
-    #[serde(default)]
-    pub s3: Option<S3File>,
-}
-
-/// `[storage.s3]` 段：任一必填字段出现则必须配齐，否则启动失败。
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct S3File {
-    /// S3 兼容 endpoint（http/https，须同时可达 Server / Agent / 浏览器）。
-    pub endpoint: Option<String>,
-    /// 签名用 region。
-    pub region: Option<String>,
-    /// bucket 名（不自动创建）。
-    pub bucket: Option<String>,
-    /// 可选根前缀。
-    pub prefix: Option<String>,
-    /// Access key。
-    pub access_key_id: Option<String>,
-    /// Secret key（不进普通 API / Debug / 日志）。
-    pub secret_access_key: Option<String>,
-    /// 是否使用 path-style（自托管默认 true）。
-    pub path_style: Option<bool>,
-    /// 可选 TLS CA 路径（相对路径按相对数据目录解析）。
-    pub ca_path: Option<PathBuf>,
 }
 
 /// 配置加载/合并错误。
@@ -576,21 +402,8 @@ multipart_threshold_mib = 100
 multipart_part_size_mib = 64
 copy_object_limit_mib = 5120
 copy_part_size_mib = 512
-# 已配置 S3 时新构建的产物与日志归档默认写入 S3；如需两者写本地，取消注释下一行。
-# build_data_backend = "local" # local or s3, applies to artifacts and log archives
-
-# 可选自托管 S3 兼容后端（ADR-0026）。整段注释 = 未配置：Server 与既有本地产物
-# 照常工作，一级制品库入口提示不可用。任一必填字段生效则必须配齐，错误配置
-# 启动失败。凭据不进普通 API 或日志。
-# [storage.s3]
-# endpoint = "https://s3.example.internal:9000"
-# region = "us-east-1"
-# bucket = "sisyphus"
-# prefix = "prod"
-# access_key_id = "minio"
-# secret_access_key = "change-me"
-# path_style = true
-# ca_path = "/etc/sisyphus/s3-ca.pem"
+# S3 连接与共同构建后端由数据库保存，通过 Setup 高级设置或实例设置页面管理。
+# 默认选择本地；管理保存后重启生效，首次 Setup 完成后直接生效。
 "#
 }
 
@@ -649,17 +462,6 @@ impl Overrides {
             log_format: get("SISYPHUS_LOG_FORMAT"),
 
             master_key_path: get("SISYPHUS_MASTER_KEY_PATH"),
-
-            s3_endpoint: get("SISYPHUS_S3_ENDPOINT"),
-            s3_region: get("SISYPHUS_S3_REGION"),
-            s3_bucket: get("SISYPHUS_S3_BUCKET"),
-            s3_prefix: get("SISYPHUS_S3_PREFIX"),
-            s3_access_key_id: get("SISYPHUS_S3_ACCESS_KEY_ID"),
-            s3_secret_access_key: get("SISYPHUS_S3_SECRET_ACCESS_KEY"),
-            s3_path_style: get("SISYPHUS_S3_PATH_STYLE"),
-            s3_ca_path: get("SISYPHUS_S3_CA_PATH"),
-            build_data_backend: get("SISYPHUS_BUILD_DATA_BACKEND"),
-            log_archive_backend: get("SISYPHUS_LOG_ARCHIVE_BACKEND"),
         }
     }
 }
@@ -735,47 +537,8 @@ pub fn merge(
         return Err(ConfigError::InvalidLogValue(log_level));
     }
 
-    let s3 = merge_s3(&data_dir, cli, env, file)?;
-    let selected = pick(
-        &cli.build_data_backend,
-        &env.build_data_backend,
-        file.storage.build_data_backend.as_deref(),
-    );
-    let legacy = pick(
-        &cli.log_archive_backend,
-        &env.log_archive_backend,
-        file.storage.log_archive_backend.as_deref(),
-    );
-    let default_backend = if s3.is_some() {
-        BuildDataBackend::S3
-    } else {
-        BuildDataBackend::Local
-    };
-    let parse_backend = |name: &str, value: &str| match value {
-        "local" => Ok(BuildDataBackend::Local),
-        "s3" => Ok(BuildDataBackend::S3),
-        other => Err(ConfigError::InvalidLogValue(format!(
-            "{name}={other}，期望 local/s3"
-        ))),
-    };
-    let build_data_backend = selected
-        .as_deref()
-        .map(|value| parse_backend("build_data_backend", value))
-        .transpose()?
-        .unwrap_or(default_backend);
-    if let Some(value) = legacy.as_deref() {
-        let legacy_backend = parse_backend("log_archive_backend", value)?;
-        if legacy_backend != build_data_backend {
-            return Err(ConfigError::InvalidLogValue(
-                "旧 log_archive_backend 与产物存储位置冲突；请移除旧字段并设置 build_data_backend=local 或 s3".into(),
-            ));
-        }
-    }
-    if build_data_backend == BuildDataBackend::S3 && s3.is_none() {
-        return Err(ConfigError::InvalidLogValue(
-            "build_data_backend=s3 需要配置 S3".into(),
-        ));
-    }
+    let s3 = None;
+    let build_data_backend = BuildDataBackend::Local;
     let artifact_transfer_limits = merge_artifact_transfer_limits(&file.storage)?;
     let database =
         crate::database_config::merge(&data_dir, &cli.database, &env.database, &file.database)?;
@@ -906,168 +669,6 @@ fn resolve_master_key_path(data_dir: &Path, path: &str) -> PathBuf {
     }
 }
 
-/// 覆盖层文本的布尔解析（注册开关等）：true/false 大小写不敏感，另收
-/// 1/0、yes/no、on/off 常见拼写；其余取值报错（不静默当 false——开关类
-/// 配置拼错必须启动失败）。
-fn parse_bool(value: &str) -> Result<bool, ConfigError> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "true" | "1" | "yes" | "on" => Ok(true),
-        "false" | "0" | "no" | "off" => Ok(false),
-        other => Err(ConfigError::InvalidBool(other.to_string())),
-    }
-}
-
-/// 合并可选 S3 配置：CLI > env > 文件，逐字段覆盖；部分必填缺失则失败。
-fn merge_s3(
-    data_dir: &Path,
-    cli: &Overrides,
-    env: &Overrides,
-    file: &FileConfig,
-) -> Result<Option<S3Config>, ConfigError> {
-    let file_s3 = file.storage.s3.clone().unwrap_or_default();
-    let pick_text = |cli_val: &Option<String>,
-                     env_val: &Option<String>,
-                     file_val: Option<&str>|
-     -> Option<String> {
-        cli_val
-            .as_deref()
-            .into_iter()
-            .chain(env_val.as_deref())
-            .chain(file_val)
-            .map(str::trim)
-            .find(|s| !s.is_empty())
-            .map(str::to_string)
-    };
-
-    let endpoint = pick_text(
-        &cli.s3_endpoint,
-        &env.s3_endpoint,
-        file_s3.endpoint.as_deref(),
-    );
-    let region = pick_text(&cli.s3_region, &env.s3_region, file_s3.region.as_deref());
-    let bucket = pick_text(&cli.s3_bucket, &env.s3_bucket, file_s3.bucket.as_deref());
-    let prefix_raw = pick_text(&cli.s3_prefix, &env.s3_prefix, file_s3.prefix.as_deref());
-    let access_key_id = pick_text(
-        &cli.s3_access_key_id,
-        &env.s3_access_key_id,
-        file_s3.access_key_id.as_deref(),
-    );
-    let secret_access_key = pick_text(
-        &cli.s3_secret_access_key,
-        &env.s3_secret_access_key,
-        file_s3.secret_access_key.as_deref(),
-    );
-    let path_style = match pick_text(&cli.s3_path_style, &env.s3_path_style, None) {
-        Some(value) => Some(parse_bool(&value)?),
-        None => file_s3.path_style,
-    };
-    let ca_path = match pick_text(&cli.s3_ca_path, &env.s3_ca_path, None) {
-        Some(path) => Some(resolve_master_key_path(data_dir, &path)),
-        None => file_s3.ca_path.as_ref().map(|path| {
-            if path.is_absolute() {
-                path.clone()
-            } else {
-                data_dir.join(path)
-            }
-        }),
-    };
-
-    let any_set = endpoint.is_some()
-        || region.is_some()
-        || bucket.is_some()
-        || prefix_raw.is_some()
-        || access_key_id.is_some()
-        || secret_access_key.is_some()
-        || path_style.is_some()
-        || ca_path.is_some();
-    if !any_set {
-        return Ok(None);
-    }
-
-    let mut missing = Vec::new();
-    if endpoint.is_none() {
-        missing.push("endpoint");
-    }
-    if region.is_none() {
-        missing.push("region");
-    }
-    if bucket.is_none() {
-        missing.push("bucket");
-    }
-    if access_key_id.is_none() {
-        missing.push("access_key_id");
-    }
-    if secret_access_key.is_none() {
-        missing.push("secret_access_key");
-    }
-    if !missing.is_empty() {
-        return Err(ConfigError::InvalidS3(format!(
-            "已部分配置，缺：{}",
-            missing.join("、")
-        )));
-    }
-
-    let endpoint = normalize_s3_endpoint(endpoint.as_deref().expect("已校验"))?;
-    let bucket = bucket.expect("已校验");
-    validate_s3_bucket(&bucket)?;
-    let prefix = normalize_s3_prefix(prefix_raw.as_deref().unwrap_or(""))?;
-    if let Some(path) = &ca_path
-        && !path.is_file()
-    {
-        return Err(ConfigError::InvalidS3(format!(
-            "CA 文件不存在：{}",
-            path.display()
-        )));
-    }
-
-    Ok(Some(S3Config {
-        endpoint,
-        region: region.expect("已校验"),
-        bucket,
-        prefix,
-        access_key_id: access_key_id.expect("已校验"),
-        secret_access_key: secret_access_key.expect("已校验"),
-        path_style: path_style.unwrap_or(true),
-        ca_path,
-    }))
-}
-
-fn normalize_s3_endpoint(raw: &str) -> Result<String, ConfigError> {
-    let raw = raw.trim().trim_end_matches('/');
-    let Some(rest) = raw
-        .strip_prefix("https://")
-        .or_else(|| raw.strip_prefix("http://"))
-    else {
-        return Err(ConfigError::InvalidS3(format!(
-            "endpoint 须为 http(s) URL，得到：{raw}"
-        )));
-    };
-    if rest.is_empty() || rest.starts_with('/') || rest.contains(' ') {
-        return Err(ConfigError::InvalidS3(format!("endpoint 非法：{raw}")));
-    }
-    Ok(raw.to_string())
-}
-
-fn validate_s3_bucket(bucket: &str) -> Result<(), ConfigError> {
-    if bucket.is_empty()
-        || bucket.contains('/')
-        || bucket.contains('\\')
-        || bucket.contains(' ')
-        || bucket.contains("..")
-    {
-        return Err(ConfigError::InvalidS3(format!("bucket 非法：{bucket}")));
-    }
-    Ok(())
-}
-
-fn normalize_s3_prefix(raw: &str) -> Result<String, ConfigError> {
-    let prefix = raw.trim().trim_matches('/').to_string();
-    if prefix.contains('\\') || prefix.contains("..") {
-        return Err(ConfigError::InvalidS3(format!("prefix 非法：{raw}")));
-    }
-    Ok(prefix)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1179,7 +780,6 @@ mod tests {
                 multipart_part_size_mib: Some(6),
                 copy_object_limit_mib: Some(9),
                 copy_part_size_mib: Some(5),
-                ..StorageFile::default()
             },
             ..FileConfig::default()
         };
@@ -1560,225 +1160,5 @@ mod tests {
 
         assert_eq!(cfg.grpc_addr, "127.0.0.1:60010");
         assert_eq!(cfg.rest_addr, DEFAULT_REST_ADDR);
-    }
-
-    fn complete_s3_file() -> S3File {
-        S3File {
-            endpoint: Some("https://s3.example.internal:9000/".into()),
-            region: Some("us-east-1".into()),
-            bucket: Some("sisyphus".into()),
-            prefix: Some("/prod/".into()),
-            access_key_id: Some("minio".into()),
-            secret_access_key: Some("super-secret-key".into()),
-            path_style: Some(true),
-            ca_path: None,
-        }
-    }
-
-    /// 票 #122：完整 S3 配置可加载，前缀/endpoint 规范化，凭据不进 Debug。
-    #[test]
-    fn complete_s3_config_loads_and_redacts_secret_in_debug() {
-        let file = FileConfig {
-            storage: StorageFile {
-                s3: Some(complete_s3_file()),
-                ..StorageFile::default()
-            },
-            ..FileConfig::default()
-        };
-        let cfg = merge(
-            crate::directories::Directories {
-                config: PathBuf::from("/tmp/data"),
-                data: PathBuf::from("/tmp/data"),
-                config_source: crate::config::ConfigSource::Default,
-                data_source: crate::config::ConfigSource::Default,
-            },
-            &Overrides::default(),
-            &Overrides::default(),
-            &file,
-        )
-        .expect("完整 S3 配置应成功");
-        let s3 = cfg.s3.as_ref().expect("应已配置");
-        assert_eq!(s3.endpoint, "https://s3.example.internal:9000");
-        assert_eq!(s3.region, "us-east-1");
-        assert_eq!(s3.bucket, "sisyphus");
-        assert_eq!(s3.prefix, "prod");
-        assert_eq!(s3.access_key_id, "minio");
-        assert_eq!(s3.secret_access_key, "super-secret-key");
-        assert!(s3.path_style);
-        let debug = format!("{cfg:?}");
-        assert!(
-            !debug.contains("super-secret-key"),
-            "凭据不得出现在 Debug：{debug}"
-        );
-        assert!(debug.contains("***"), "Debug 应以 *** 脱敏：{debug}");
-    }
-
-    #[test]
-    fn shared_build_backend_defaults_to_s3_but_can_be_local_with_s3_configured() {
-        let mut file = FileConfig::default();
-        file.storage.s3 = Some(complete_s3_file());
-        let defaults = merge(
-            crate::directories::Directories {
-                config: PathBuf::from("data"),
-                data: PathBuf::from("data"),
-                config_source: crate::config::ConfigSource::Default,
-                data_source: crate::config::ConfigSource::Default,
-            },
-            &Overrides::default(),
-            &Overrides::default(),
-            &file,
-        )
-        .unwrap();
-        assert_eq!(defaults.build_data_backend, BuildDataBackend::S3);
-        file.storage.build_data_backend = Some("local".into());
-        let local = merge(
-            crate::directories::Directories {
-                config: PathBuf::from("data"),
-                data: PathBuf::from("data"),
-                config_source: crate::config::ConfigSource::Default,
-                data_source: crate::config::ConfigSource::Default,
-            },
-            &Overrides::default(),
-            &Overrides::default(),
-            &file,
-        )
-        .unwrap();
-        assert_eq!(local.build_data_backend, BuildDataBackend::Local);
-        file.storage.build_data_backend = None;
-        file.storage.log_archive_backend = Some("local".into());
-        assert!(
-            merge(
-                crate::directories::Directories {
-                    config: PathBuf::from("data"),
-                    data: PathBuf::from("data"),
-                    config_source: crate::config::ConfigSource::Default,
-                    data_source: crate::config::ConfigSource::Default,
-                },
-                &Overrides::default(),
-                &Overrides::default(),
-                &file
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("旧 log_archive_backend 与产物存储位置冲突")
-        );
-    }
-
-    /// 票 #122：部分配置必须启动失败，不能静默当未配置。
-    #[test]
-    fn partial_s3_config_is_rejected() {
-        let file = FileConfig {
-            storage: StorageFile {
-                s3: Some(S3File {
-                    endpoint: Some("https://s3.example.internal:9000".into()),
-                    ..S3File::default()
-                }),
-                ..StorageFile::default()
-            },
-            ..FileConfig::default()
-        };
-        let err = merge(
-            crate::directories::Directories {
-                config: PathBuf::from("/tmp/data"),
-                data: PathBuf::from("/tmp/data"),
-                config_source: crate::config::ConfigSource::Default,
-                data_source: crate::config::ConfigSource::Default,
-            },
-            &Overrides::default(),
-            &Overrides::default(),
-            &file,
-        )
-        .expect_err("缺必填项应失败");
-        assert!(
-            matches!(err, ConfigError::InvalidS3(_)),
-            "应为 InvalidS3：{err}"
-        );
-        let msg = err.to_string();
-        assert!(msg.contains("access_key_id"), "{msg}");
-        assert!(msg.contains("bucket"), "{msg}");
-    }
-
-    /// 票 #122：env 压过文件；未知字段拒绝；非法 endpoint/bucket 拒绝。
-    #[test]
-    fn s3_env_overrides_file_and_rejects_invalid_values() {
-        let file = FileConfig {
-            storage: StorageFile {
-                s3: Some(complete_s3_file()),
-                ..StorageFile::default()
-            },
-            ..FileConfig::default()
-        };
-        let env = Overrides {
-            s3_bucket: Some("from-env".into()),
-            s3_secret_access_key: Some("env-secret".into()),
-            ..Overrides::default()
-        };
-        let cfg = merge(
-            crate::directories::Directories {
-                config: PathBuf::from("/tmp/data"),
-                data: PathBuf::from("/tmp/data"),
-                config_source: crate::config::ConfigSource::Default,
-                data_source: crate::config::ConfigSource::Default,
-            },
-            &Overrides::default(),
-            &env,
-            &file,
-        )
-        .expect("env 覆盖应成功");
-        let s3 = cfg.s3.as_ref().expect("应已配置");
-        assert_eq!(s3.bucket, "from-env");
-        assert_eq!(s3.secret_access_key, "env-secret");
-        assert!(!format!("{cfg:?}").contains("env-secret"));
-        let cli = Overrides {
-            s3_bucket: Some("from-cli".into()),
-            s3_secret_access_key: Some("cli-secret".into()),
-            ..Overrides::default()
-        };
-        let cfg = merge(
-            crate::directories::Directories {
-                config: PathBuf::from("/tmp/data"),
-                data: PathBuf::from("/tmp/data"),
-                config_source: crate::config::ConfigSource::Default,
-                data_source: crate::config::ConfigSource::Default,
-            },
-            &cli,
-            &env,
-            &file,
-        )
-        .unwrap();
-        let s3 = cfg.s3.as_ref().unwrap();
-        assert_eq!(s3.bucket, "from-cli");
-        assert_eq!(s3.secret_access_key, "cli-secret");
-        assert!(!format!("{cfg:?}").contains("cli-secret"));
-
-        assert!(matches!(
-            parse_toml("[storage.s3]\nendpointx = \"https://x\"\n"),
-            Err(ConfigError::InvalidToml(_))
-        ));
-
-        let bad_ep = FileConfig {
-            storage: StorageFile {
-                s3: Some(S3File {
-                    endpoint: Some("s3.example.internal".into()),
-                    ..complete_s3_file()
-                }),
-                ..StorageFile::default()
-            },
-            ..FileConfig::default()
-        };
-        assert!(matches!(
-            merge(
-                crate::directories::Directories {
-                    config: PathBuf::from("/tmp/data"),
-                    data: PathBuf::from("/tmp/data"),
-                    config_source: crate::config::ConfigSource::Default,
-                    data_source: crate::config::ConfigSource::Default,
-                },
-                &Overrides::default(),
-                &Overrides::default(),
-                &bad_ep
-            ),
-            Err(ConfigError::InvalidS3(_))
-        ));
     }
 }

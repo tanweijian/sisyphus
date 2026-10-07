@@ -59,6 +59,31 @@ impl PostgresAuth {
         installation_id: &str,
         runtime: Option<crate::instance_settings::RuntimePolicy>,
     ) -> Result<bool, PgError> {
+        self.create_first_admin_with_settings(username, hash, installation_id, runtime, None)
+            .await
+    }
+
+    /// Complete Setup with storage in the same administrator transaction.
+    pub async fn create_first_admin_with_storage(
+        &self,
+        username: &str,
+        hash: &str,
+        installation_id: &str,
+        storage: Option<&crate::instance_settings::BuildStorageSettings>,
+    ) -> Result<bool, PgError> {
+        self.create_first_admin_with_settings(username, hash, installation_id, None, storage)
+            .await
+    }
+
+    /// Persist both initial groups and the first administrator atomically.
+    pub async fn create_first_admin_with_settings(
+        &self,
+        username: &str,
+        hash: &str,
+        installation_id: &str,
+        runtime: Option<crate::instance_settings::RuntimePolicy>,
+        storage: Option<&crate::instance_settings::BuildStorageSettings>,
+    ) -> Result<bool, PgError> {
         let now = now_ms();
         let mut tx = self
             .pool
@@ -93,6 +118,11 @@ impl PostgresAuth {
         let detail = serde_json::json!({"username": username}).to_string();
         sqlx::query("INSERT INTO audit_log (ts, actor, event_type, detail) VALUES ($1, $2, 'user_created', $3)")
             .bind(now).bind(username).bind(detail).execute(&mut *tx).await.map_err(|e| PgError::Query(e.to_string()))?;
+        if let Some(storage) = storage {
+            crate::instance_settings::build_storage::postgres_write(&mut tx, storage)
+                .await
+                .map_err(|_| PgError::Query("存储设置保存失败".into()))?;
+        }
         tx.commit()
             .await
             .map_err(|e| PgError::Query(e.to_string()))?;

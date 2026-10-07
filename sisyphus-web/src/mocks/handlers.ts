@@ -33,6 +33,8 @@ import type { MeResponse } from '@/api/http'
 import type { Pipeline as ModelPipelineDef } from '@/model/pipeline'
 import { validatePipeline } from '@/model/validate'
 import * as db from './db'
+import { storageCandidate } from './buildStorage'
+import type { BuildStorageView } from '@/api/types'
 import {
   allDynamicSummaries,
   cancelBuild,
@@ -203,6 +205,16 @@ function mergedProjectSummaries(project: string): BuildSummaryResponse[] {
 }
 
 export function createHandlers(options: MockHandlerOptions) {
+  let effectiveStorage: BuildStorageView = { build_data_backend: options.demo ? 's3' : 'local', s3: options.demo ? { ...db.DEMO_S3_BACKEND, ca_path: null, credentials_configured: true } : null }
+  let savedStorage = structuredClone(effectiveStorage)
+  let savedCredentialsChanged = false
+  const storageState = () => {
+    const pending_restart: string[] = []
+    if (savedStorage.build_data_backend !== effectiveStorage.build_data_backend) pending_restart.push('build_data_backend')
+    if (JSON.stringify(savedStorage.s3) !== JSON.stringify(effectiveStorage.s3) || savedCredentialsChanged) pending_restart.push('s3')
+    const connection = effectiveStorage.s3
+    return { configured: connection != null, ...(connection ? { config: { endpoint: connection.endpoint, region: connection.region, bucket: connection.bucket, prefix: connection.prefix, path_style: connection.path_style } } : {}), saved: savedStorage, effective: effectiveStorage, pending_restart, restart_required: pending_restart.length > 0 }
+  }
   let setupReady = false
   let setupStarted = false
   let setupBackend: 'unselected' | 'sqlite' | 'postgresql' = 'unselected'
@@ -345,7 +357,7 @@ export function createHandlers(options: MockHandlerOptions) {
     setupDatabase: http.post('/api/v1/auth/setup/database', async ({ request }) => {
       if (setupCompleted) return jsonError(404, 'NOT_FOUND', '初始化已完成')
       if (!setupAuthorized) return jsonError(401, 'UNAUTHORIZED', '需要 Setup 授权')
-      const body = await request.json() as { database_backend?: string; postgres?: Partial<typeof setupPostgres> }
+      const body = await request.json() as { database_backend?: string; postgres?: Partial<typeof setupPostgres>; build_data_backend?: string; s3?: Record<string, unknown> }
       if (body.database_backend !== 'sqlite' && body.database_backend !== 'postgresql') return jsonError(422, 'VALIDATION_FAILED', '请选择数据库')
       if (setupReady && setupBackend !== body.database_backend) return jsonError(422, 'VALIDATION_FAILED', '数据库已就绪，不能切换后端')
       if (body.database_backend === 'postgresql') {
@@ -370,7 +382,7 @@ export function createHandlers(options: MockHandlerOptions) {
       if (!setupAuthorized) return jsonError(401, 'UNAUTHORIZED', '需要 Setup 授权')
       if (!setupReady) return jsonError(422, 'VALIDATION_FAILED', '请先初始化数据库')
       await delay(250)
-      const body = (await request.json()) as { username?: string; password?: string; database_backend?: string; postgres?: Partial<typeof setupPostgres>; retention_days?: number; log_retention_days?: number }
+      const body = (await request.json()) as { username?: string; password?: string; database_backend?: string; postgres?: Partial<typeof setupPostgres>; retention_days?: number; log_retention_days?: number; build_data_backend?: string; s3?: Record<string, unknown> }
       if (body.database_backend && body.database_backend !== setupBackend) return jsonError(422, 'VALIDATION_FAILED', '数据库已就绪，不能切换后端')
       if (body.postgres && Object.keys(body.postgres).some(key => body.postgres![key as keyof typeof setupPostgres] !== setupPostgres[key as keyof typeof setupPostgres])) {
         return jsonError(422, 'VALIDATION_FAILED', '数据库已就绪，不能切换初始化目标')
@@ -382,9 +394,14 @@ export function createHandlers(options: MockHandlerOptions) {
       if (username === '' || !body.password || body.password.length < 8) {
         return jsonError(422, 'VALIDATION_FAILED', '凭据输入校验失败')
       }
+      const candidate = storageCandidate({ build_data_backend: body.build_data_backend ?? 'local', s3: body.s3 ? { prefix: '', path_style: true, ca_path: null, ...body.s3 } : null }, savedStorage)
+      if (!candidate) return jsonError(422, 'VALIDATION_FAILED', '构建存储配置校验失败')
       // Recheck after asynchronous parsing/delay so concurrent completions
       // still have one winner, like the real initialization transaction.
       if (setupCompleted) return jsonError(404, 'NOT_FOUND', '初始化已完成')
+      savedStorage = candidate.view
+      effectiveStorage = structuredClone(candidate.view)
+      savedCredentialsChanged = false
       setupAuthorized = false
       db.activateInitialRuntimePolicy({ ...runtimeDefaults, retention_days: body.retention_days ?? 30, log_retention_days: body.log_retention_days ?? 30 })
       setupCompleted = true
@@ -1295,15 +1312,36 @@ export function createHandlers(options: MockHandlerOptions) {
       if (denied != null) return denied
       const adminDenied = globalAdminGuard(request)
       if (adminDenied != null) return adminDenied
-      if (!options.demo) return HttpResponse.json({ configured: false })
-      return HttpResponse.json({ configured: true, config: db.DEMO_S3_BACKEND })
+      return HttpResponse.json(storageState())
     }),
-    s3TestConnection: http.post('/api/v1/config/s3/test-connection', ({ request }) => {
+    s3ConfigPut: http.put('/api/v1/config/s3', async ({ request }) => {
+      const denied = guard(options, request) ?? globalAdminGuard(request)
+      if (denied) return denied
+      let body: unknown
+      try { body = await request.json() } catch { return jsonError(422, 'VALIDATION_FAILED', '构建存储配置校验失败') }
+      const candidate = storageCandidate(body, savedStorage)
+      if (!candidate) return jsonError(422, 'VALIDATION_FAILED', '构建存储配置校验失败')
+      if (effectiveStorage.build_data_backend === 's3' && (['endpoint', 'region', 'bucket', 'prefix'] as const).some(field => candidate.view.s3?.[field] !== effectiveStorage.s3?.[field])) {
+        return jsonError(409, 'CONFLICT', '当前 S3 快照仍可创建构建；请先保存本地共同后端并重启，再修改或清除 S3 身份')
+      }
+      const changed = JSON.stringify(candidate.view) !== JSON.stringify(savedStorage) || candidate.credentialsChanged
+      const before = savedStorage
+      savedStorage = candidate.view
+      savedCredentialsChanged = savedStorage.s3 != null && (savedCredentialsChanged || candidate.credentialsChanged)
+      if (changed) db.insertAudit(sessionUser(request) ?? 'admin', 'instance_settings_changed', null, { group: 'build_storage', before, after: savedStorage, credentials_changed: candidate.credentialsChanged })
+      return HttpResponse.json(storageState())
+    }),
+    s3TestConnection: http.post('/api/v1/config/s3/test-connection', async ({ request }) => {
       const denied = guard(options, request)
       if (denied != null) return denied
       const adminDenied = globalAdminGuard(request)
       if (adminDenied != null) return adminDenied
-      if (!options.demo) return jsonError(409, 'CONFLICT', '未配置 S3 后端，无法测试连接')
+      const body = await request.text()
+      if (body.trim()) {
+        let input: unknown
+        try { input = JSON.parse(body) } catch { return jsonError(422, 'VALIDATION_FAILED', '构建存储配置校验失败') }
+        if (!storageCandidate(input, savedStorage)?.view.s3) return jsonError(422, 'VALIDATION_FAILED', '构建存储配置校验失败')
+      } else if (!effectiveStorage.s3) return jsonError(409, 'CONFLICT', '未配置 S3 后端，无法测试连接')
       return HttpResponse.json({
         ok: true,
         checks: [

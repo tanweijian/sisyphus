@@ -284,3 +284,17 @@ pub(crate) fn parse_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError
         )
     })
 }
+
+/// Credential-bearing requests must not repeat values or unknown keys from
+/// serde's diagnostics, which can contain pasted secrets.
+pub(crate) fn parse_secret_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
+    serde_json::from_slice(body).map_err(|_| {
+        ApiError::validation(
+            "请求体不是合法 JSON 或形态不符",
+            vec![ValidationIssue {
+                path: "$".into(),
+                message: "请检查字段名称和输入类型".into(),
+            }],
+        )
+    })
+}

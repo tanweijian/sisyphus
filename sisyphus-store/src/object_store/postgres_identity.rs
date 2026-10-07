@@ -33,10 +33,11 @@ impl S3IdentityRepository {
         }))
     }
 
-    /// Whether metadata still references objects in the configured backend.
+    /// Whether builds or objects still reference the configured backend.
     pub async fn has_object_refs(&self) -> Result<bool, StoreError> {
         let n: i64 = sqlx::query_scalar(
-            "SELECT (SELECT COUNT(*) FROM artifacts WHERE backend='s3')+
+            "SELECT (SELECT COUNT(*) FROM builds WHERE data_backend='s3')+
+            (SELECT COUNT(*) FROM artifacts WHERE backend='s3')+
             (SELECT COUNT(*) FROM log_archives WHERE backend='s3')+
             (SELECT COUNT(*) FROM log_archive_publish_candidates)",
         )

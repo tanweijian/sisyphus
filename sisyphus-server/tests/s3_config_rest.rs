@@ -2,6 +2,33 @@
 
 mod common;
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn storage_settings_default_to_local_and_reject_incomplete_s3_without_partial_save() {
+    let app = common::test_app().await;
+    let cookie = common::setup_and_login(&app).await;
+    let initial = common::body_json(
+        common::req_with_cookie(&app, "GET", "/api/v1/config/s3", None, Some(&cookie)).await,
+    )
+    .await;
+    assert_eq!(initial["saved"]["build_data_backend"], "local");
+    assert_eq!(initial["saved"]["s3"], serde_json::Value::Null);
+    assert_eq!(initial["restart_required"], false);
+    let response = common::req_with_cookie(
+        &app,
+        "PUT",
+        "/api/v1/config/s3",
+        Some(r#"{"build_data_backend":"s3","s3":null}"#.into()),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(response.status(), 422);
+    let after = common::body_json(
+        common::req_with_cookie(&app, "GET", "/api/v1/config/s3", None, Some(&cookie)).await,
+    )
+    .await;
+    assert_eq!(after, initial);
+}
+
 use common::{body_json, req_with_cookie, setup_and_login, test_app};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

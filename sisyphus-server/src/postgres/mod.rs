@@ -201,7 +201,7 @@ impl Runtime {
     }
 
     async fn assemble(
-        config: Config,
+        mut config: Config,
         persistence: Option<PostgresStore>,
         sqlite: Option<sisyphus_store::SqliteStore>,
         database_lock: Arc<tokio::sync::Mutex<Option<InstanceLock>>>,
@@ -235,6 +235,13 @@ impl Runtime {
                 .map_err(PgError::Io)?;
         }
         let postgres = persistence.clone();
+        let effective_storage = if let Some(store) = &postgres {
+            crate::build_storage::load(&mut config, &store.instance_settings())
+                .await
+                .map_err(PgError::Query)?
+        } else {
+            crate::build_storage::default_storage()
+        };
         let effective_settings = match &persistence {
             Some(store) => store
                 .instance_settings()
@@ -277,7 +284,8 @@ impl Runtime {
             config.master_key_path.clone(),
             effective_settings,
             s3.clone(),
-        );
+        )
+        .with_storage(effective_storage, config.data_dir.clone());
         let management_app =
             ManagementApplication::postgres(persistence.clone(), config.master_key_path.clone());
         let agent_app = AgentApplication::postgres(
@@ -330,13 +338,13 @@ impl Runtime {
                 let server = crate::Server::from_config(store, &config, key)
                     .await
                     .map_err(|e| PgError::Query(e.to_string()))?;
-                let s3 = server
-                    .prepare_s3(config.s3.as_ref())
-                    .await
-                    .map_err(|e| PgError::Query(e.to_string()))?;
-                let server = server
-                    .with_s3(s3.or_else(|| self.s3.as_deref().cloned()))
-                    .with_log_archive_backend(config.build_data_backend);
+                let server = if server.s3.is_none() && self.s3.is_some() {
+                    server
+                        .with_s3(self.s3.as_deref().cloned())
+                        .with_log_archive_backend(crate::config::BuildDataBackend::Local)
+                } else {
+                    server
+                };
                 let router = crate::api::router(server.http_state(), config.data_dir.join(WEB_DIR));
                 Ok::<_, PgError>(ActivatedSqlite {
                     server,

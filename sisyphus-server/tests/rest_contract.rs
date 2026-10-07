@@ -31,6 +31,8 @@ use sisyphus_server::{
 use sisyphus_store::object_store::{S3Client, S3Config};
 use tower::ServiceExt;
 
+#[path = "rest_contract/build_storage.rs"]
+mod build_storage;
 mod common;
 #[path = "rest_contract/execution.rs"]
 mod execution;
@@ -147,12 +149,12 @@ impl ContractApp {
         // A restart releases the old process's database lock before reopening.
         self.router = Router::new();
         match self.backend {
-            Backend::Sqlite => {
+            Backend::Sqlite if self._sqlite.is_some() => {
                 common::test_app_at(&self._sqlite.as_ref().unwrap().state.data_dir)
                     .await
                     .router
             }
-            Backend::Postgres => {
+            _ => {
                 let dir = self._postgres_dir.as_ref().unwrap().path();
                 let config = Config::load(
                     sisyphus_server::directories::Directories {

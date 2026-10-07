@@ -751,6 +751,23 @@ export interface ArtifactRepositoryResponse {
 export interface S3ConfigState {
   configured: boolean
   config?: S3BackendDto
+  saved: BuildStorageView
+  effective: BuildStorageView
+  restart_required: boolean
+  pending_restart: string[]
+}
+
+export interface S3SettingsView extends S3BackendDto {
+  ca_path: string | null
+  credentials_configured: boolean
+}
+export interface BuildStorageView {
+  build_data_backend: 'local' | 's3'
+  s3: S3SettingsView | null
+}
+export interface BuildStorageInput {
+  build_data_backend: 'local' | 's3'
+  s3: (Omit<S3SettingsView, 'credentials_configured'> & { access_key_id?: string; secret_access_key?: string }) | null
 }
 
 /** 管理员连接自检单步结果。 */

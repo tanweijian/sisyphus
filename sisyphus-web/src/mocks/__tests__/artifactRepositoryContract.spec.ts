@@ -40,7 +40,7 @@ describe('制品库 / S3 配置 mock 契约（票 #122）', () => {
     const admin = await json('/config/s3', 'GET', 'admin')
     expect(admin.status).toBe(200)
     const body = await admin.json()
-    expect(body).toEqual({ configured: false })
+    expect(body).toEqual({ configured: false, saved: { build_data_backend: 'local', s3: null }, effective: { build_data_backend: 'local', s3: null }, pending_restart: [], restart_required: false })
     expect(JSON.stringify(body)).not.toContain('secret')
 
     const member = await json('/config/s3', 'GET', 'alice')

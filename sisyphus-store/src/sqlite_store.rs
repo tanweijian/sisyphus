@@ -277,6 +277,35 @@ impl SqliteStore {
             .await?
             .is_some())
     }
+    /// Complete Setup with its validated, encrypted storage group atomically.
+    pub async fn create_first_admin_with_storage(
+        &self,
+        username: &str,
+        password_hash: &str,
+        storage: &crate::instance_settings::BuildStorageSettings,
+    ) -> Result<bool, StoreError> {
+        Ok(self
+            .users
+            .create_first_admin_with_storage(username, password_hash, Some(storage))
+            .await?
+            .is_some())
+    }
+
+    /// Complete Setup with both initial settings groups in one transaction.
+    pub async fn create_first_admin_with_settings(
+        &self,
+        username: &str,
+        password_hash: &str,
+        runtime: crate::instance_settings::RuntimePolicy,
+        storage: &crate::instance_settings::BuildStorageSettings,
+    ) -> Result<bool, StoreError> {
+        Ok(self
+            .users
+            .create_first_admin_with_settings(username, password_hash, Some(runtime), Some(storage))
+            .await?
+            .is_some())
+    }
+
     /// Agent registration and dispatch eligibility.
     pub fn agents(&self) -> agents::AgentRepo {
         agents::AgentRepo::new(self.pool().clone())

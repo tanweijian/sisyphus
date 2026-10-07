@@ -268,6 +268,26 @@ impl PostgresStore {
             .await
     }
 
+    /// Complete Setup with both initial settings groups in one transaction.
+    pub async fn create_first_admin_with_settings(
+        &self,
+        username: &str,
+        hash: &str,
+        installation_id: &str,
+        runtime: crate::instance_settings::RuntimePolicy,
+        storage: &crate::instance_settings::BuildStorageSettings,
+    ) -> Result<bool, PgError> {
+        self.auth
+            .create_first_admin_with_settings(
+                username,
+                hash,
+                installation_id,
+                Some(runtime),
+                Some(storage),
+            )
+            .await
+    }
+
     /// Atomically create the first administrator and bind this installation ID.
     pub async fn create_first_admin(
         &self,
@@ -282,6 +302,24 @@ impl PostgresStore {
 }
 
 impl PostgresStore {
+    /// Complete Setup with its validated storage settings atomically.
+    pub async fn create_first_admin_with_storage(
+        &self,
+        username: &str,
+        password_hash: &str,
+        installation_id: &str,
+        storage: &crate::instance_settings::BuildStorageSettings,
+    ) -> Result<bool, PgError> {
+        self.auth
+            .create_first_admin_with_storage(
+                username,
+                password_hash,
+                installation_id,
+                Some(storage),
+            )
+            .await
+    }
+
     /// Authentication operations on this installation.
     pub fn auth(&self) -> security::postgres_auth::PostgresAuth {
         self.auth.clone()

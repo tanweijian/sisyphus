@@ -1,3 +1,6 @@
+
+> 构建存储配置来源与默认值已由 [#208 父规格](server-directories-database-first-setup-and-instance-settings.md) / #215 修订：数据库保存，默认始终 local，管理保存后重启生效，Setup 首次启用立即生效。下文旧配置入口与自动 S3 默认值不再适用。
+
 # 制品库与日志归档实施规划
 
 状态：设计已确认，分阶段实施中。决策依据：[ADR-0026](../adr/0026-optional-s3-build-artifact-spaces.md)、[ADR-0027](../adr/0027-agent-local-live-logs-and-terminal-archive.md)、[ADR-0033](../adr/0033-bind-artifacts-and-log-archives-to-build-backend.md)。本文件描述目标行为与分阶段交付。

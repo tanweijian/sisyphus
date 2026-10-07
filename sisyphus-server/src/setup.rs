@@ -15,7 +15,6 @@ use std::{
 use sisyphus_store::{
     PostgresStore, SqliteStore,
     instance_settings::RuntimePolicy,
-    object_store::{S3BackendIdentity, S3Client},
     postgres::{Connection, InstanceLock, PgError},
 };
 
@@ -149,7 +148,7 @@ pub(crate) struct PostgresInput {
     pub ca_path: Option<String>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct S3Input {
     pub endpoint: Option<String>,
     pub region: Option<String>,
@@ -161,7 +160,7 @@ pub(crate) struct S3Input {
     pub ca_path: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct CompleteInput {
     pub username: String,
     pub password: String,
@@ -294,10 +293,7 @@ impl Application {
         self.require_grant(grant, now).await?;
         let file = read_file(&self.config)?;
         let config = &self.config;
-        let env = &config.setup_env;
-        let cli = &config.setup_cli;
-        let file_s3 = file.storage.s3.as_ref();
-        let s3 = config.s3.as_ref();
+
         let secret = |configured, source| Secret {
             configured,
             source,
@@ -360,87 +356,17 @@ impl Application {
                 RuntimePolicy::default().log_retention_days,
                 ConfigSource::Default,
             ),
-            build_data_backend: value(
-                config.build_data_backend.as_str().to_owned(),
-                source(
-                    cli.build_data_backend.is_some() || cli.log_archive_backend.is_some(),
-                    env.build_data_backend.is_some() || env.log_archive_backend.is_some(),
-                    file.storage.build_data_backend.is_some()
-                        || file.storage.log_archive_backend.is_some(),
-                ),
-            ),
+            build_data_backend: value("local".into(), ConfigSource::Default),
             s3: S3View {
-                configured: s3.is_some(),
-                endpoint: value(
-                    s3.map(|value| value.endpoint.clone()).unwrap_or_default(),
-                    source(
-                        cli.s3_endpoint.is_some(),
-                        env.s3_endpoint.is_some(),
-                        file_s3.and_then(|value| value.endpoint.as_ref()).is_some(),
-                    ),
-                ),
-                region: value(
-                    s3.map(|value| value.region.clone()).unwrap_or_default(),
-                    source(
-                        cli.s3_region.is_some(),
-                        env.s3_region.is_some(),
-                        file_s3.and_then(|value| value.region.as_ref()).is_some(),
-                    ),
-                ),
-                bucket: value(
-                    s3.map(|value| value.bucket.clone()).unwrap_or_default(),
-                    source(
-                        cli.s3_bucket.is_some(),
-                        env.s3_bucket.is_some(),
-                        file_s3.and_then(|value| value.bucket.as_ref()).is_some(),
-                    ),
-                ),
-                prefix: value(
-                    s3.map(|value| value.prefix.clone()).unwrap_or_default(),
-                    source(
-                        cli.s3_prefix.is_some(),
-                        env.s3_prefix.is_some(),
-                        file_s3.and_then(|value| value.prefix.as_ref()).is_some(),
-                    ),
-                ),
-                path_style: value(
-                    s3.is_none_or(|value| value.path_style),
-                    source(
-                        cli.s3_path_style.is_some(),
-                        env.s3_path_style.is_some(),
-                        file_s3.and_then(|value| value.path_style).is_some(),
-                    ),
-                ),
-                ca_path: value(
-                    s3.and_then(|value| value.ca_path.as_ref())
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_default(),
-                    source(
-                        cli.s3_ca_path.is_some(),
-                        env.s3_ca_path.is_some(),
-                        file_s3.and_then(|value| value.ca_path.as_ref()).is_some(),
-                    ),
-                ),
-                access_key_id: secret(
-                    s3.is_some(),
-                    source(
-                        cli.s3_access_key_id.is_some(),
-                        env.s3_access_key_id.is_some(),
-                        file_s3
-                            .and_then(|value| value.access_key_id.as_ref())
-                            .is_some(),
-                    ),
-                ),
-                secret_access_key: secret(
-                    s3.is_some(),
-                    source(
-                        cli.s3_secret_access_key.is_some(),
-                        env.s3_secret_access_key.is_some(),
-                        file_s3
-                            .and_then(|value| value.secret_access_key.as_ref())
-                            .is_some(),
-                    ),
-                ),
+                configured: false,
+                endpoint: value(String::new(), ConfigSource::Default),
+                region: value(String::new(), ConfigSource::Default),
+                bucket: value(String::new(), ConfigSource::Default),
+                prefix: value(String::new(), ConfigSource::Default),
+                path_style: value(true, ConfigSource::Default),
+                ca_path: value(String::new(), ConfigSource::Default),
+                access_key_id: secret(false, ConfigSource::Default),
+                secret_access_key: secret(false, ConfigSource::Default),
             },
         })
     }
@@ -595,16 +521,14 @@ impl Application {
                     .collect(),
             ));
         }
-        let (s3_patch, storage_changed) = self.validate_storage(&input).await?;
+        let storage = self.validate_storage(&input).await?;
         let username = input.username.trim().to_owned();
         let hash = crate::auth::hash_password(&input.password).await;
-        let storage_change =
-            persist_storage(&self.config, &input, s3_patch.as_ref(), storage_changed)?;
 
         let restart_required = match (&self.backend, &choice) {
             (Backend::Sqlite(persistence), DatabaseConfig::Sqlite) => {
                 if !persistence
-                    .create_first_admin_with_policy(&username, &hash, runtime)
+                    .create_first_admin_with_settings(&username, &hash, runtime, &storage)
                     .await
                     .map_err(storage_error)?
                 {
@@ -619,7 +543,7 @@ impl Application {
                     .clone()
                     .ok_or_else(|| validation("请先初始化数据库", vec![]))?;
                 if !persistence
-                    .create_first_admin_with_policy(&username, &hash, runtime)
+                    .create_first_admin_with_settings(&username, &hash, runtime, &storage)
                     .await
                     .map_err(storage_error)?
                 {
@@ -638,11 +562,12 @@ impl Application {
                 let installation_id = std::fs::read_to_string(&identity_path)
                     .map_err(|error| internal("read installation id", &error))?;
                 if !store
-                    .create_first_admin_with_policy(
+                    .create_first_admin_with_settings(
                         &username,
                         &hash,
                         installation_id.trim(),
                         runtime,
+                        &storage,
                     )
                     .await
                     .map_err(pg_error)?
@@ -664,10 +589,6 @@ impl Application {
             }
             (_, DatabaseConfig::Unselected) => unreachable!(),
         };
-
-        if let Some(change) = storage_change {
-            change.commit();
-        }
 
         self.completed.store(true, Ordering::Release);
         if let Some(access) = &self.access {
@@ -701,8 +622,8 @@ impl Application {
     async fn validate_storage(
         &self,
         input: &CompleteInput,
-    ) -> Result<(Option<crate::config::S3File>, bool), Error> {
-        validate_storage(&self.backend, &self.config, input).await
+    ) -> Result<sisyphus_store::instance_settings::BuildStorageSettings, Error> {
+        validate_storage(&self.config, input).await
     }
 
     async fn require_grant(&self, grant: &str, now: i64) -> Result<(), Error> {
@@ -843,176 +764,47 @@ fn submitted_database(config: &Config, input: &CompleteInput) -> Result<Database
 }
 
 async fn validate_storage(
-    backend: &Backend,
     config: &Config,
     input: &CompleteInput,
-) -> Result<(Option<crate::config::S3File>, bool), Error> {
-    let mut issues = Vec::new();
-    if input.build_data_backend.is_some()
-        && (config.setup_cli.build_data_backend.is_some()
-            || config.setup_env.build_data_backend.is_some()
-            || config.setup_cli.log_archive_backend.is_some()
-            || config.setup_env.log_archive_backend.is_some())
-    {
-        issues.push(ValidationIssue {
-            path: "build_data_backend".into(),
-            message: "该值由命令行或环境变量控制，只读且不能由 Setup 覆盖".into(),
-        });
-    }
-
-    let mut file = read_file(config)?;
-    if let Some(backend) = &input.build_data_backend {
-        file.storage.build_data_backend = Some(backend.clone());
-        file.storage.log_archive_backend = None;
-    }
-    let mut patch = None;
-    if let Some(input) = &input.s3 {
-        let mut submitted = crate::config::S3File::default();
-        let mut candidate = file.storage.s3.clone().unwrap_or_default();
-        macro_rules! text_field {
-            ($field:ident, $override:ident) => {
-                if let Some(value) = &input.$field {
-                    if config.setup_cli.$override.is_some() || config.setup_env.$override.is_some() {
-                        issues.push(ValidationIssue { path: concat!("s3.", stringify!($field)).into(), message: "该值由命令行或环境变量控制，只读且不能由 Setup 覆盖".into() });
-                    } else {
-                        submitted.$field = Some(value.clone());
-                        candidate.$field = Some(value.clone());
-                    }
-                }
-            };
-        }
-        text_field!(endpoint, s3_endpoint);
-        text_field!(region, s3_region);
-        text_field!(bucket, s3_bucket);
-        text_field!(prefix, s3_prefix);
-        text_field!(access_key_id, s3_access_key_id);
-        text_field!(secret_access_key, s3_secret_access_key);
-        if let Some(value) = input.path_style {
-            if config.setup_cli.s3_path_style.is_some() || config.setup_env.s3_path_style.is_some()
-            {
-                issues.push(ValidationIssue {
-                    path: "s3.path_style".into(),
-                    message: "该值由命令行或环境变量控制，只读且不能由 Setup 覆盖".into(),
-                });
-            } else {
-                submitted.path_style = Some(value);
-                candidate.path_style = Some(value);
-            }
-        }
-        if let Some(value) = &input.ca_path {
-            if config.setup_cli.s3_ca_path.is_some() || config.setup_env.s3_ca_path.is_some() {
-                issues.push(ValidationIssue {
-                    path: "s3.ca_path".into(),
-                    message: "该值由命令行或环境变量控制，只读且不能由 Setup 覆盖".into(),
-                });
-            } else {
-                submitted.ca_path = Some(value.into());
-                candidate.ca_path = if value.trim().is_empty() {
-                    None
-                } else {
-                    Some(value.into())
-                };
-            }
-        }
-        file.storage.s3 = Some(candidate);
-        patch = Some(submitted);
-    }
-    if !issues.is_empty() {
-        return Err(validation("Setup 设置包含非法或只读字段", issues));
-    }
-
-    let merged = crate::config::merge(
-        crate::directories::Directories {
-            config: config.config_dir.clone(),
-            data: config.data_dir.clone(),
-            config_source: config.config_dir_source,
-            data_source: config.data_dir_source,
-        },
-        &config.setup_cli,
-        &config.setup_env,
-        &file,
+) -> Result<sisyphus_store::instance_settings::BuildStorageSettings, Error> {
+    let storage = crate::build_storage::StorageInput {
+        build_data_backend: input
+            .build_data_backend
+            .clone()
+            .unwrap_or_else(|| "local".into()),
+        s3: input.s3.as_ref().map(|s3| crate::build_storage::S3Input {
+            endpoint: s3.endpoint.clone().unwrap_or_default(),
+            region: s3.region.clone().unwrap_or_default(),
+            bucket: s3.bucket.clone().unwrap_or_default(),
+            prefix: s3.prefix.clone().unwrap_or_default(),
+            path_style: s3.path_style.unwrap_or(true),
+            ca_path: s3.ca_path.clone(),
+            access_key_id: s3.access_key_id.clone(),
+            secret_access_key: s3.secret_access_key.clone(),
+        }),
+    };
+    let key =
+        crate::security::ensure_master_key(&config.master_key_path).map_err(|_| Error::Storage)?;
+    crate::build_storage::validate(
+        storage,
+        &crate::build_storage::default_storage(),
+        &key,
+        &config.data_dir,
     )
-    .map_err(|error| validation(format!("存储配置校验失败：{error}"), vec![]))?;
-    if input.s3.is_some() && merged.s3.is_none() {
-        return Err(validation("S3 必填字段未配置", vec![]));
-    }
-    if let Some(s3) = merged.s3.as_ref() {
-        let client = S3Client::new(s3)
-            .map_err(|_| validation("S3 后端不可用，请检查配置和 CA 文件", vec![]))?;
-        client
-            .head_bucket()
-            .await
-            .map_err(|_| validation("S3 后端不可用，请检查连接、凭据和 bucket", vec![]))?;
-        if let Backend::Sqlite(persistence) = backend {
-            let identity = S3BackendIdentity::from_config(s3);
-            if persistence
-                .s3_identity_conflicts(&identity)
-                .await
-                .map_err(storage_error)?
-            {
-                return Err(validation("S3 后端身份与已有对象引用不一致", vec![]));
-            }
-        }
-    }
-    let changed = input.build_data_backend.is_some() || patch.is_some();
-    Ok((patch, changed))
-}
-
-fn persist_storage(
-    config: &Config,
-    input: &CompleteInput,
-    s3: Option<&crate::config::S3File>,
-    changed: bool,
-) -> Result<Option<StorageChange>, Error> {
-    if changed {
-        let path = config.config_dir.join(crate::config::CONFIG_FILE_NAME);
-        let backup = config.config_dir.join("config.setup-backup.toml");
-        let original =
-            std::fs::read(&path).map_err(|error| internal("read setup storage", &error))?;
-        crate::database_config::write_private_file_new(&backup, &original)
-            .map_err(|error| internal("stage setup storage", &error))?;
-        let change = StorageChange {
-            path,
-            backup,
-            committed: false,
-        };
-        crate::config::persist_setup_settings(
-            &config.config_dir.join(crate::config::CONFIG_FILE_NAME),
-            input.build_data_backend.as_deref(),
-            s3,
-        )
-        .map_err(|error| internal("persist setup storage", &error))?;
-        return Ok(Some(change));
-    }
-    Ok(None)
-}
-
-// Advanced settings still use the local config until #215 moves them
-// into instance_settings. Keep failed completion and interrupted transactions
-// from leaving those settings behind in the meantime.
-struct StorageChange {
-    path: PathBuf,
-    backup: PathBuf,
-    committed: bool,
-}
-
-impl StorageChange {
-    fn commit(mut self) {
-        self.committed = true;
-        if let Err(error) = std::fs::remove_file(&self.backup) {
-            tracing::warn!(%error, "Setup 设置备份清理失败，将在下次启动重试");
-        }
-    }
-}
-
-impl Drop for StorageChange {
-    fn drop(&mut self) {
-        if !self.committed
-            && let Err(error) = crate::config::atomic_replace_config(&self.backup, &self.path)
-        {
-            tracing::error!(%error, "Setup 设置回滚失败，将在下次启动恢复");
-        }
-    }
+    .await
+    .map_err(|error| match error {
+        crate::identity::Error::Validation(_, issues) => validation(
+            "构建存储配置校验失败",
+            issues
+                .into_iter()
+                .map(|issue| ValidationIssue {
+                    path: issue.path,
+                    message: issue.message,
+                })
+                .collect(),
+        ),
+        _ => Error::Storage,
+    })
 }
 
 pub(crate) fn recover_storage(config: &Config, setup_needed: bool) -> Result<Config, PgError> {

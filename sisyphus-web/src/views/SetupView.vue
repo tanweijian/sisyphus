@@ -42,9 +42,7 @@ const submitting = ref(false)
 const errorMessage = ref('')
 
 function onS3Toggle(): void {
-  if (!setupConfig.value?.s3.configured && setupConfig.value?.build_data_backend.editable) {
-    buildDataBackend.value = s3Enabled.value ? 's3' : 'local'
-  }
+  if (!s3Enabled.value) buildDataBackend.value = 'local'
 }
 
 async function verifyToken(): Promise<void> {

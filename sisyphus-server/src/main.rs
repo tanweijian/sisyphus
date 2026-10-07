@@ -68,12 +68,6 @@ struct Args {
     /// 可改到独立卷；相对路径按相对数据目录解析）
     #[arg(long)]
     master_key_path: Option<String>,
-    /// 构建产物与终态日志归档共同使用的后端 local/s3。
-    #[arg(long)]
-    build_data_backend: Option<String>,
-    /// Deprecated log-only setting; accepted only when it agrees with artifacts.
-    #[arg(long, hide = true)]
-    log_archive_backend: Option<String>,
 }
 
 impl From<&Args> for Overrides {
@@ -94,16 +88,6 @@ impl From<&Args> for Overrides {
             log_level: args.log_level.clone(),
             log_format: args.log_format.clone(),
             master_key_path: args.master_key_path.clone(),
-            s3_endpoint: None,
-            s3_region: None,
-            s3_bucket: None,
-            s3_prefix: None,
-            s3_access_key_id: None,
-            s3_secret_access_key: None,
-            s3_path_style: None,
-            s3_ca_path: None,
-            build_data_backend: args.build_data_backend.clone(),
-            log_archive_backend: args.log_archive_backend.clone(),
         }
     }
 }
@@ -201,27 +185,6 @@ async fn main() {
         Ok(server) => server,
         Err(e) => {
             tracing::error!(error = %e, "组合根装配失败（日志读池）");
-            std::process::exit(2);
-        }
-    };
-    let server = match server.prepare_s3(config.s3.as_ref()).await {
-        Ok(s3) => {
-            if let Some(client) = s3.as_ref() {
-                let view = client.public_view();
-                tracing::info!(
-                    endpoint = %view.endpoint,
-                    region = %view.region,
-                    bucket = %view.bucket,
-                    prefix = %view.prefix,
-                    "S3 后端已启用"
-                );
-            }
-            server
-                .with_s3(s3)
-                .with_log_archive_backend(config.build_data_backend)
-        }
-        Err(e) => {
-            tracing::error!(error = %e, "S3 后端启动校验失败");
             std::process::exit(2);
         }
     };

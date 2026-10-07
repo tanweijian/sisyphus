@@ -44,6 +44,7 @@ export const sharedApiEndpoints: readonly ApiEndpoint[] = [
   'GET /api/v1/auth/setup-status',
   'GET /api/v1/auth/tokens',
   'GET /api/v1/config/s3',
+    'PUT /api/v1/config/s3',
   'GET /api/v1/config/smtp',
   'GET /api/v1/config/instance',
   'GET /api/v1/log-archives',

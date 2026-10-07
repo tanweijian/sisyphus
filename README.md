@@ -60,7 +60,7 @@ sisyphus-agent --server-url http://<server>:50051 --api-url http://<server>:8080
 注册成功后 token 落盘，Agent 常驻领取任务。
 
 日志归档失败恢复、缓冲容量保护、永久丢失审计与独立保留期配置见 [日志归档运维](docs/operations/log-archive-operations.md)。
-存储备份、恢复前检查和自托管 S3 生命周期约束见 [存储备份与一致性检查](docs/operations/storage-operations.md)。
+S3 连接和新构建共同后端在 Setup 高级设置或管理员实例设置中管理，保存在数据库中；默认本地，凭据加密且不回显。Setup 首次启用立即生效，日常保存重启后生效。升级时需重新录入旧文件或环境中的 S3 设置。配置、备份、恢复前检查和自托管 S3 生命周期约束见 [存储备份与一致性检查](docs/operations/storage-operations.md)。
 
 ### 前端开发
 

@@ -177,6 +177,18 @@ fn default_instance_survives_a_change_of_working_directory() {
     assert!(!data.join("config.toml").exists());
 }
 
+#[cfg(windows)]
+#[test]
+fn private_configuration_files_allow_repeated_server_restarts() {
+    let dir = root();
+    let (config, _) = default_dirs(dir.path());
+    for _ in 0..100 {
+        let server = Server::start(Server::command(dir.path(), dir.path()));
+        assert!(config.join("config.toml").is_file());
+        drop(server);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_reports_independent_directories_and_saves_database_choice_to_config() {
     let dir = root();

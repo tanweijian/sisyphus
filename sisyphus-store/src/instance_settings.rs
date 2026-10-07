@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, SqlitePool};
 use utoipa::ToSchema;
 
+pub(crate) mod build_storage;
+pub use build_storage::BuildStorageSettings;
+
 /// An encrypted credential update; retention is resolved under the row lock.
 pub enum SmtpPasswordUpdate {
     /// Keep the latest saved password, even when another writer replaced it.

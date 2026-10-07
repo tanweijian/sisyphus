@@ -81,10 +81,11 @@ impl S3IdentityRepo {
         Ok(())
     }
 
-    /// 是否已有 S3 对象引用（产物、终态日志或仍可能迟到的归档候选）。
+    /// 是否已有 S3 构建或对象引用（包括尚未发布正文的构建）。
     pub async fn has_object_refs(&self) -> Result<bool, StoreError> {
         let n: i64 = sqlx::query_scalar(
-            "SELECT (SELECT COUNT(*) FROM artifacts WHERE backend = 's3') +
+            "SELECT (SELECT COUNT(*) FROM builds WHERE data_backend = 's3') +
+                    (SELECT COUNT(*) FROM artifacts WHERE backend = 's3') +
                     (SELECT COUNT(*) FROM log_archives WHERE backend = 's3') +
                     (SELECT COUNT(*) FROM log_archive_publish_candidates)",
         )

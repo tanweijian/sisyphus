@@ -1029,9 +1029,19 @@
     "clearPassword": "清除已保存的密码",
     "saved": "SMTP 设置已保存并立即生效。"
   },
+  "storageSettings": {
+    "title": "构建数据存储",
+    "local": "本地",
+    "description": "连接与共同后端保存在数据库，保存后重启生效。构建保持固定后端，已有对象不搬迁。更换 S3 身份前须先切换本地并重启，且清除所有旧引用。",
+    "saved": "存储设置已保存，重启 Server 后生效。",
+    "keepCredentials": "凭据已配置；留空保留，填写替换。",
+    "requireCredentials": "首次配置须填写两项凭据，保存后不能回读。",
+    "testOk": "S3 连接验证成功。",
+    "testFailed": "S3 连接验证失败，请检查连接、凭据和 bucket。"
+  },
   "instanceSettings": {
     "title": "实例设置",
-    "description": "设置保存在数据库中；注册、Metrics、运行策略与保留期修改需重启，SMTP 修改立即生效。",
+    "description": "设置保存在数据库中；注册、Metrics、运行策略、保留期和构建存储修改需重启，SMTP 修改立即生效。",
     "adminOnly": "仅全局管理员可管理实例设置。",
     "retry": "重试",
     "restartRequired": "已保存设置与当前生效值不同，需要重启 Server。",

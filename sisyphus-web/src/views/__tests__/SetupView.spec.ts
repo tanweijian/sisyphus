@@ -104,7 +104,7 @@ describe('database-first Setup', () => {
     await vi.waitFor(() => expect(wrapper.find('input[name="setup-token"]').exists()).toBe(true))
     expect(wrapper.get('[role="alert"]').text()).toContain('授权已过期')
   })
-  it('submits a new S3 backend and goes directly to login after completion', async () => {
+  it('saves an S3 connection while keeping the default local destination', async () => {
     await verify(ready)
     await wrapper.get('input[name="setup-s3-enabled"]').setValue(true)
     for (const [key, value] of Object.entries({ endpoint: 'https://s3.example.test', region: 'us-east-1', bucket: 'artifacts', 'access-key-id': 'key', 'secret-access-key': 'secret' })) {
@@ -117,18 +117,18 @@ describe('database-first Setup', () => {
     await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('login'))
     const payload = JSON.parse(fetch.mock.calls[2]?.[1].body)
     expect(payload.s3).toEqual({ endpoint: 'https://s3.example.test', region: 'us-east-1', bucket: 'artifacts', access_key_id: 'key', secret_access_key: 'secret' })
-    expect(payload.build_data_backend).toBe('s3')
+    expect(payload.build_data_backend).toBe('local')
   })
-  it('keeps deployment-controlled S3 credentials read only and retains an editable draft on failure', async () => {
+  it('retains the editable S3 draft after a validation failure', async () => {
     const configured = structuredClone(ready)
-    configured.s3.configured = true
-    configured.s3.endpoint = { value: 'https://s3.example.test', source: 'environment', editable: false }
-    configured.s3.secret_access_key = { configured: true, source: 'environment', editable: false }
-    configured.build_data_backend = { value: 'local', source: 'environment', editable: false }
     await verify(configured)
-    expect((wrapper.get('input[name="setup-s3-secret-access-key"]').element as HTMLInputElement).disabled).toBe(true)
-    expect((wrapper.get('select[name="setup-build-data-backend"]').element as HTMLSelectElement).disabled).toBe(true)
-    expect((wrapper.get('input[name="setup-s3-secret-access-key"]').element as HTMLInputElement).value).toBe('')
+    await wrapper.get('input[name="setup-s3-enabled"]').setValue(true)
+    for (const [key, value] of Object.entries({ endpoint: 'https://s3.example.test', bucket: 'artifacts', 'access-key-id': 'key', 'secret-access-key': 'secret' })) {
+      await wrapper.get(`input[name="setup-s3-${key}"]`).setValue(value)
+    }
+    expect((wrapper.get('input[name="setup-s3-secret-access-key"]').element as HTMLInputElement).disabled).toBe(false)
+    expect((wrapper.get('select[name="setup-build-data-backend"]').element as HTMLSelectElement).disabled).toBe(false)
+    expect((wrapper.get('input[name="setup-s3-secret-access-key"]').element as HTMLInputElement).value).toBe('secret')
     await wrapper.get('input[name="setup-s3-region"]').setValue('eu-west-1')
     await button(wrapper, '下一步').trigger('click')
     fetch.mockResolvedValueOnce(json(422, { code: 'VALIDATION_FAILED', message: '连接失败' }))
@@ -136,8 +136,8 @@ describe('database-first Setup', () => {
     await button(wrapper, '创建管理员').trigger('click')
     await vi.waitFor(() => expect(wrapper.get('[role="alert"]').text()).toContain('连接失败'))
     const payload = JSON.parse(fetch.mock.calls[2]?.[1].body)
-    expect(payload.s3).toEqual({ region: 'eu-west-1' })
-    expect(payload).not.toHaveProperty('build_data_backend')
+    expect(payload.s3).toMatchObject({ region: 'eu-west-1', access_key_id: 'key', secret_access_key: 'secret' })
+    expect(payload.build_data_backend).toBe('local')
     await button(wrapper, '上一步').trigger('click')
     expect((wrapper.get('input[name="setup-s3-region"]').element as HTMLInputElement).value).toBe('eu-west-1')
   })

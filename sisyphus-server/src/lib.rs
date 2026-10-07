@@ -12,6 +12,7 @@ mod agent_protocol;
 mod agents;
 pub mod api;
 pub mod auth;
+mod build_storage;
 pub(crate) mod build_transition;
 pub mod config;
 pub mod credentials;

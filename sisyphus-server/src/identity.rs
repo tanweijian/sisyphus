@@ -52,6 +52,7 @@ pub(crate) enum ValidationKind {
     Password,
     Smtp,
     InstanceSettings,
+    BuildStorage,
 }
 
 /// 应用错误，不暴露 HTTP 或数据库驱动类型。
@@ -199,6 +200,8 @@ pub(crate) struct Application {
     effective_settings: InstanceSettings,
     login_limiter: LoginRateLimiter,
     s3: Option<Arc<S3Client>>,
+    effective_storage: sisyphus_store::instance_settings::BuildStorageSettings,
+    storage_data_dir: PathBuf,
 }
 
 impl std::fmt::Debug for Application {
@@ -230,6 +233,8 @@ impl Application {
             effective_settings,
             login_limiter: LoginRateLimiter::new(),
             s3,
+            effective_storage: crate::build_storage::default_storage(),
+            storage_data_dir: PathBuf::new(),
         }
     }
 
@@ -245,12 +250,74 @@ impl Application {
             effective_settings,
             login_limiter: LoginRateLimiter::new(),
             s3,
+            effective_storage: crate::build_storage::default_storage(),
+            storage_data_dir: PathBuf::new(),
         }
     }
 
     pub(crate) fn with_s3(mut self, s3: Option<Arc<S3Client>>) -> Self {
         self.s3 = s3;
         self
+    }
+
+    pub(crate) fn with_storage(
+        mut self,
+        storage: sisyphus_store::instance_settings::BuildStorageSettings,
+        data_dir: PathBuf,
+    ) -> Self {
+        self.effective_storage = storage;
+        self.storage_data_dir = data_dir;
+        self
+    }
+
+    pub(crate) async fn storage_settings(
+        &self,
+    ) -> Result<crate::build_storage::SettingsView, Error> {
+        let saved = self
+            .settings_repo()
+            .await?
+            .get_build_storage()
+            .await
+            .map_err(store_error)?;
+        crate::build_storage::SettingsView::new(
+            &saved,
+            &self.effective_storage,
+            &self.master_key()?,
+        )
+    }
+
+    pub(crate) async fn put_storage(
+        &self,
+        actor: &str,
+        input: crate::build_storage::StorageInput,
+    ) -> Result<(), Error> {
+        let repo = self.settings_repo().await?;
+        let previous = repo.get_build_storage().await.map_err(store_error)?;
+        let settings = crate::build_storage::validate(
+            input,
+            &previous,
+            &self.master_key()?,
+            &self.storage_data_dir,
+        )
+        .await?;
+        if self.effective_storage.build_data_backend == "s3"
+            && (settings.s3_endpoint != self.effective_storage.s3_endpoint
+                || settings.s3_region != self.effective_storage.s3_region
+                || settings.s3_bucket != self.effective_storage.s3_bucket
+                || settings.s3_prefix != self.effective_storage.s3_prefix)
+        {
+            return Err(Error::Conflict(
+                "当前 S3 快照仍可创建构建；请先保存本地共同后端并重启，再修改或清除 S3 身份".into(),
+            ));
+        }
+        repo.set_build_storage(
+            &previous,
+            &settings,
+            actor,
+            sisyphus_store::database::now_ms(),
+        )
+        .await
+        .map_err(store_error)
     }
 
     async fn settings_repo(&self) -> Result<InstanceSettingsRepo, Error> {
@@ -862,8 +929,30 @@ impl Application {
         })
     }
 
-    pub(crate) async fn test_s3(&self) -> Result<S3TestReport, Error> {
-        let s3 = self.s3.as_ref().ok_or(Error::S3NotConfigured)?;
+    pub(crate) async fn test_s3(
+        &self,
+        input: Option<crate::build_storage::StorageInput>,
+    ) -> Result<S3TestReport, Error> {
+        let candidate;
+        let s3 = if let Some(input) = input {
+            let previous = self
+                .settings_repo()
+                .await?
+                .get_build_storage()
+                .await
+                .map_err(store_error)?;
+            let key = self.master_key()?;
+            let settings =
+                crate::build_storage::validate(input, &previous, &key, &self.storage_data_dir)
+                    .await?;
+            let configured =
+                crate::build_storage::decode(&settings, &key)?.ok_or(Error::S3NotConfigured)?;
+            candidate = S3Client::new(&configured)
+                .map_err(|_| Error::Validation(ValidationKind::BuildStorage, vec![]))?;
+            &candidate
+        } else {
+            self.s3.as_deref().ok_or(Error::S3NotConfigured)?
+        };
         let report = s3.test_connection().await;
         Ok(S3TestReport {
             ok: report.ok,
@@ -873,7 +962,9 @@ impl Application {
                 .map(|check| S3Check {
                     op: check.op,
                     ok: check.ok,
-                    detail: check.detail,
+                    detail: check
+                        .detail
+                        .map(|_| "S3 操作失败，请检查连接及后端权限".into()),
                 })
                 .collect(),
         })

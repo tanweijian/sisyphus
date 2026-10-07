@@ -8,6 +8,7 @@ import { runtimeDefaults, runtimeFields, runtimeMaximum, runtimeMinimum, validRu
 import { ApiError } from '@/api/http'
 import { describeSubmitError } from '@/api/errors'
 import SmtpSettingsForm from '@/components/SmtpSettingsForm.vue'
+import S3SettingsForm from '@/components/S3SettingsForm.vue'
 
 const { t } = useI18n()
 const state = ref<InstanceSettingsResponse>()
@@ -124,6 +125,7 @@ onMounted(() => { void load() })
         <footer><n-button attr-type="submit" type="primary" :loading="runtimeSaving" :disabled="loading || saving">{{ t('instanceSettings.saveRuntime') }}</n-button><n-button :disabled="saving || runtimeSaving || loading" @click="load">{{ t('instanceSettings.refresh') }}</n-button></footer>
       </form>
       <SmtpSettingsForm v-if="state" />
+      <S3SettingsForm v-if="state" />
     </template>
   </main>
 </template>

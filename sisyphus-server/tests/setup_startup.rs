@@ -45,6 +45,19 @@ async fn database_first_setup_recovers_and_enables_login_without_restart(
         .install_default()
         .ok();
     let dir = test_tempdir::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let bucket = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            axum::Router::new().route(
+                "/artifacts",
+                axum::routing::head(|| async { axum::http::StatusCode::OK }),
+            ),
+        )
+        .await
+        .unwrap();
+    });
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let server = start_runtime(dir.path(), "", "").await;
     assert!(!dir.path().join("sisyphus.db").exists());
@@ -135,7 +148,8 @@ async fn database_first_setup_recovers_and_enables_login_without_restart(
         .header("cookie", &cookie)
         .header("sec-fetch-site", "same-origin")
         .header("content-type", "application/json")
-        .body(r#"{"username":"owner","password":"owner-password","retention_days":14,"log_retention_days":21}"#)
+        .body(serde_json::json!({"username":"owner","password":"owner-password","retention_days":14,"log_retention_days":21,
+            "s3":{"endpoint":endpoint,"region":"us-east-1","bucket":"artifacts","access_key_id":"process-key","secret_access_key":"process-storage-secret"}}).to_string())
         .send()
         .await
         .unwrap();
@@ -170,6 +184,44 @@ async fn database_first_setup_recovers_and_enables_login_without_restart(
     if choice["database_backend"] == "postgresql" {
         assert!(!dir.path().join("sisyphus.db").exists())
     }
+    let saved = client
+        .get(format!("{}/api/v1/config/s3", server.base))
+        .header("cookie", cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["saved"], saved["effective"]);
+    assert_eq!(saved["restart_required"], false);
+    assert_eq!(saved["configured"], true);
+    assert_eq!(saved["effective"]["build_data_backend"], "local");
+    assert!(!saved.to_string().contains("process-storage-secret"));
+    assert!(
+        !std::fs::read_to_string(dir.path().join("config.toml"))
+            .unwrap()
+            .contains("process-key")
+    );
+    drop(server);
+    let server = start_runtime(dir.path(), "", "").await;
+    let restored = client
+        .get(format!("{}/api/v1/config/s3", server.base))
+        .header("cookie", cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let restored: serde_json::Value = serde_json::from_str(&restored).unwrap();
+    assert_eq!(saved, restored);
+    assert!(
+        !std::fs::read_to_string(dir.path().join("process-test.log"))
+            .unwrap()
+            .contains("process-storage-secret")
+    );
     let cookie = cookie.to_owned();
     let initial = process_json(
         &client,
@@ -269,6 +321,7 @@ async fn database_first_setup_recovers_and_enables_login_without_restart(
         process_json(&client, &server, &cookie, "GET", artifacts_path, None).await["items"][0]["backend"],
         "s3"
     );
+    bucket.abort();
 }
 
 async fn process_json(

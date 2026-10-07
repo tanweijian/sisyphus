@@ -53,6 +53,29 @@ impl UserRepo {
         password_hash: &str,
         runtime: Option<crate::instance_settings::RuntimePolicy>,
     ) -> Result<Option<User>, StoreError> {
+        self.create_first_admin_with_settings(username, password_hash, runtime, None)
+            .await
+    }
+
+    /// Complete Setup with storage in the same administrator transaction.
+    pub async fn create_first_admin_with_storage(
+        &self,
+        username: &str,
+        password_hash: &str,
+        storage: Option<&crate::instance_settings::BuildStorageSettings>,
+    ) -> Result<Option<User>, StoreError> {
+        self.create_first_admin_with_settings(username, password_hash, None, storage)
+            .await
+    }
+
+    /// Persist both initial groups and the first administrator atomically.
+    pub async fn create_first_admin_with_settings(
+        &self,
+        username: &str,
+        password_hash: &str,
+        runtime: Option<crate::instance_settings::RuntimePolicy>,
+        storage: Option<&crate::instance_settings::BuildStorageSettings>,
+    ) -> Result<Option<User>, StoreError> {
         let now = now_ms();
         let mut tx = self.pool.begin().await?;
         let claimed = sqlx::query(
@@ -91,6 +114,9 @@ impl UserRepo {
             Some(&detail),
         )
         .await?;
+        if let Some(storage) = storage {
+            crate::instance_settings::build_storage::sqlite_write(&mut tx, storage).await?;
+        }
         tx.commit().await?;
 
         Ok(Some(User {

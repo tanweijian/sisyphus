@@ -212,6 +212,15 @@ impl Server {
         let runtime_policy = effective_settings.runtime;
         let poll_interval_minutes = runtime_policy.poll_interval_minutes;
         let retention_days = runtime_policy.retention_days;
+        let effective_storage = persistence.instance_settings().get_build_storage().await?;
+        let s3_config = crate::build_storage::decode(&effective_storage, &master_key)
+            .map_err(|_| StoreError::Invalid("S3 凭据解密失败".into()))?;
+        let s3 = persistence
+            .prepare_s3(s3_config.as_ref())
+            .await
+            .map_err(|_| StoreError::Invalid("S3 后端启动校验失败".into()))?;
+        let storage_backend =
+            crate::config::BuildDataBackend::parse(&effective_storage.build_data_backend)?;
         let registration_enabled = effective_settings.registration_enabled;
         let metrics_auth = effective_settings.metrics_auth;
         let bus = EventBus::new();
@@ -273,7 +282,8 @@ impl Server {
                 master_key,
                 effective_settings,
                 None,
-            ),
+            )
+            .with_storage(effective_storage, data_dir.clone()),
             management_app: ManagementApplication::sqlite(persistence.clone(), master_key),
             agent_app,
             favorites: persistence.favorites(),
@@ -302,7 +312,9 @@ impl Server {
             metrics_auth,
             s3: None,
             artifact_transfer_limits: ArtifactTransferLimits::default(),
-        })
+        }
+        .with_s3(s3)
+        .with_log_archive_backend(storage_backend))
     }
 
     /// 注入可选 S3 客户端（启动校验通过后由 main 调用）。

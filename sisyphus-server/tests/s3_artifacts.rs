@@ -380,6 +380,35 @@ async fn harness() -> Harness {
     .await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn administrator_tests_unsaved_s3_connection_without_changing_settings() {
+    let app = common::test_app().await;
+    let cookie = common::setup_and_login(&app).await;
+    let (address, _) = spawn_mock("draft-key", "sisy").await;
+    let body = serde_json::json!({"build_data_backend":"local","s3": {
+        "endpoint":format!("http://{address}"),"region":"us-east-1","bucket":"sisy","prefix":"prod","path_style":true,"ca_path":null,"access_key_id":"draft-key","secret_access_key":"draft-secret"
+    }});
+    let response = common::req_with_cookie(
+        &app,
+        "POST",
+        "/api/v1/config/s3/test-connection",
+        Some(body.to_string()),
+        Some(&cookie),
+    )
+    .await;
+    let status = response.status();
+    let report = common::body_json(response).await;
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(report["ok"], true, "{report}");
+    assert!(!report.to_string().contains("draft-secret"));
+    let state = common::body_json(
+        common::req_with_cookie(&app, "GET", "/api/v1/config/s3", None, Some(&cookie)).await,
+    )
+    .await;
+    assert_eq!(state["saved"]["s3"], serde_json::Value::Null);
+    assert_eq!(state["configured"], false);
+}
+
 async fn harness_with_limits(limits: sisyphus_server::api::ArtifactTransferLimits) -> Harness {
     harness_with_limits_and_backend(limits, None).await
 }
@@ -396,6 +425,15 @@ async fn harness_with_setup_mode(
     backend: Option<sisyphus_server::config::LogArchiveBackend>,
     via_setup: bool,
 ) -> Harness {
+    // S3-bound fixtures require a persisted connection before creating builds.
+    // Existing artifact scenarios explicitly opt into S3; the Setup default
+    // scenario retains the product's local default.
+    let backend = if via_setup {
+        backend
+    } else {
+        Some(backend.unwrap_or(sisyphus_server::config::LogArchiveBackend::S3))
+    };
+    let via_setup = true;
     let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
     let dir = common::test_tempdir::tempdir_in(target).expect("临时数据目录");
     let pool = common::sqlite::migrated_pool(dir.path())
@@ -491,14 +529,22 @@ async fn harness_with_setup_mode(
     .with_artifact_transfer_limits(limits)
     .with_s3(Some(client));
     if let Some(config) = restarted_config.as_ref() {
+        let saved = state
+            .persistence
+            .instance_settings()
+            .get_build_storage()
+            .await
+            .unwrap();
+        let selected =
+            sisyphus_server::config::BuildDataBackend::parse(&saved.build_data_backend).unwrap();
         assert_eq!(
-            config.build_data_backend,
-            backend.unwrap_or(sisyphus_server::config::LogArchiveBackend::S3),
+            selected,
+            backend.unwrap_or(sisyphus_server::config::LogArchiveBackend::Local),
             "restart must load the archive backend selected in Setup"
         );
         state = state
             .with_setup_paths(config)
-            .with_log_archive_backend(config.build_data_backend);
+            .with_log_archive_backend(selected);
     }
     if let Some(backend) = backend.filter(|_| !via_setup) {
         state = state.with_log_archive_backend(backend);
@@ -657,6 +703,129 @@ async fn harness_with_setup_mode(
 
 fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saved_backend_changes_only_new_builds_after_restart() {
+    let h = harness_with_setup_mode(
+        sisyphus_server::api::ArtifactTransferLimits::default(),
+        None,
+        true,
+    )
+    .await;
+    let project = common::req_with_cookie(
+        &h.app,
+        "POST",
+        "/api/v1/projects",
+        Some(r#"{"name":"storage-snapshot","scm_type":"none","scm_url":""}"#.into()),
+        Some(&h.cookie),
+    )
+    .await;
+    assert_eq!(project.status(), StatusCode::CREATED);
+    let pipeline = "/api/v1/projects/storage-snapshot/pipelines/release";
+    let definition = serde_json::json!({"name":"release", "stages":[{"name":"compile","jobs":[{"name":"compile","steps":[{"type":"shell","config":{"command":"echo storage"}}]}]}]});
+    assert_eq!(
+        common::req_with_cookie(
+            &h.app,
+            "PUT",
+            pipeline,
+            Some(definition.to_string()),
+            Some(&h.cookie)
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let mut s3 = common::body_json(
+        common::req_with_cookie(&h.app, "GET", "/api/v1/config/s3", None, Some(&h.cookie)).await,
+    )
+    .await["saved"]["s3"]
+        .clone();
+    s3.as_object_mut().unwrap().remove("credentials_configured");
+    let saved = common::req_with_cookie(
+        &h.app,
+        "PUT",
+        "/api/v1/config/s3",
+        Some(serde_json::json!({"build_data_backend":"s3","s3":s3}).to_string()),
+        Some(&h.cookie),
+    )
+    .await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    let before = start_and_assign_storage_job(&h.app, &h.cookie, &h.agent_token, pipeline).await;
+    assert_storage_grant(&h.app, &h.agent_token, before, "local").await;
+    assert_eq!(
+        common::req_with_cookie(
+            &h.app,
+            "POST",
+            &format!("{pipeline}/builds/1/cancel"),
+            None,
+            Some(&h.cookie)
+        )
+        .await
+        .status(),
+        StatusCode::ACCEPTED
+    );
+    let restarted = common::test_app_at(h._dir.path()).await;
+    let after = start_and_assign_storage_job(&restarted, &h.cookie, &h.agent_token, pipeline).await;
+    assert_storage_grant(&restarted, &h.agent_token, after, "s3").await;
+    assert_storage_grant(&restarted, &h.agent_token, before, "local").await;
+}
+
+async fn start_and_assign_storage_job(
+    app: &common::TestApp,
+    cookie: &str,
+    token: &str,
+    pipeline: &str,
+) -> i64 {
+    let response = common::req_with_cookie(
+        app,
+        "POST",
+        &format!("{pipeline}/builds"),
+        Some("{}".into()),
+        Some(cookie),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let number = common::body_json(response).await["number"]
+        .as_i64()
+        .unwrap();
+    // The Router fixture has no scheduler; drive its queued build.
+    let build_id: i64 = sqlx::query_scalar("SELECT b.id FROM builds b JOIN projects p ON p.id=b.project_id WHERE p.name='storage-snapshot' AND b.pipeline_name='release' AND b.number=?").bind(number).fetch_one(&app.pool).await.unwrap();
+    common::drive_build(app, build_id).await;
+    let detail = common::body_json(
+        common::req_with_cookie(
+            app,
+            "GET",
+            &format!("{pipeline}/builds/{number}"),
+            None,
+            Some(cookie),
+        )
+        .await,
+    )
+    .await;
+    let job = detail["stages"][0]["jobs"][0]["id"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("job must have been driven: {detail}"));
+    // Assignment has no HTTP API: arrange the Agent-owned job for observing
+    // its public archive grant, without reading backend columns.
+    sqlx::query("UPDATE jobs SET agent_id=(SELECT id FROM agents WHERE token_hash=?), status='running' WHERE id=?").bind(token_hash(token)).bind(job).execute(&app.pool).await.unwrap();
+    job
+}
+
+async fn assert_storage_grant(app: &common::TestApp, token: &str, job: i64, expected: &str) {
+    let (_, index) = two_frame_log_archive(job);
+    let grant = custom_req(
+        app,
+        "POST",
+        &format!("/api/v1/agent/log-archives/{job}/1/upload-url"),
+        Some(serde_json::json!({"index":index}).to_string()),
+        None,
+        &[("authorization", format!("Bearer {token}"))],
+        DEFAULT_PEER,
+    )
+    .await;
+    assert_eq!(grant.status(), StatusCode::OK);
+    assert_eq!(common::body_json(grant).await["backend"], expected);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1167,37 +1336,17 @@ async fn setup_selected_local_backend_survives_restart_and_stores_new_log_locall
             .all(|key| !key.contains("/logs/"))
     );
 
-    let switched_config = sisyphus_server::config::Config::load(
-        sisyphus_server::directories::Directories {
-            config: h._dir.path().to_path_buf(),
-            data: h._dir.path().to_path_buf(),
-            config_source: sisyphus_server::config::ConfigSource::Default,
-            data_source: sisyphus_server::config::ConfigSource::Default,
-        },
-        sisyphus_server::config::Overrides {
-            build_data_backend: Some("s3".into()),
-            ..Default::default()
-        },
-        Default::default(),
-    )
-    .unwrap();
-    let switched_state = h
-        .app
-        .state
-        .clone()
-        .with_setup_paths(&switched_config)
-        .with_log_archive_backend(switched_config.build_data_backend);
-    let switched = common::test_app_from_state(switched_state, h._dir.path());
+    let switched = save_and_restart_backend(&h, "s3").await;
     let old_archive = common::req_with_cookie(&switched, "GET", &path, None, Some(&h.cookie)).await;
     assert_eq!(old_archive.status(), 200);
     assert_eq!(common::body_text(old_archive).await, "one\ntwo\n");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn setup_default_s3_backend_survives_restart_and_stores_new_log_in_s3() {
+async fn setup_selected_s3_backend_survives_restart_and_stores_new_log_in_s3() {
     let h = harness_with_setup_mode(
         sisyphus_server::api::ArtifactTransferLimits::default(),
-        None,
+        Some(sisyphus_server::config::LogArchiveBackend::S3),
         true,
     )
     .await;
@@ -1236,31 +1385,7 @@ async fn setup_default_s3_backend_survives_restart_and_stores_new_log_in_s3() {
     );
 
     // A later restart may choose local for new archives; this S3 archive keeps its own locator.
-    let switched_config = sisyphus_server::config::Config::load(
-        sisyphus_server::directories::Directories {
-            config: h._dir.path().to_path_buf(),
-            data: h._dir.path().to_path_buf(),
-            config_source: sisyphus_server::config::ConfigSource::Default,
-            data_source: sisyphus_server::config::ConfigSource::Default,
-        },
-        sisyphus_server::config::Overrides {
-            build_data_backend: Some("local".into()),
-            ..Default::default()
-        },
-        Default::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        switched_config.build_data_backend,
-        sisyphus_server::config::LogArchiveBackend::Local
-    );
-    let switched_state = h
-        .app
-        .state
-        .clone()
-        .with_setup_paths(&switched_config)
-        .with_log_archive_backend(switched_config.build_data_backend);
-    let switched = common::test_app_from_state(switched_state, h._dir.path());
+    let switched = save_and_restart_backend(&h, "local").await;
     let old_archive = common::req_with_cookie(&switched, "GET", &path, None, Some(&h.cookie)).await;
     assert_eq!(old_archive.status(), 200);
     assert_eq!(common::body_text(old_archive).await, "one\ntwo\n");
@@ -3447,4 +3572,44 @@ async fn s3_object_contract_streams_and_reports_missing_objects() {
         ObjectStore::delete(&absent_bucket, key).await,
         Err(ObjectError::MissingBucket(_))
     ));
+}
+
+async fn save_and_restart_backend(h: &Harness, backend: &str) -> common::TestApp {
+    let before = common::body_json(
+        common::req_with_cookie(&h.app, "GET", "/api/v1/config/s3", None, Some(&h.cookie)).await,
+    )
+    .await;
+    let mut s3 = before["saved"]["s3"].clone();
+    s3.as_object_mut().unwrap().remove("credentials_configured");
+    let body = serde_json::json!({"build_data_backend":backend,"s3":s3});
+    let saved = common::req_with_cookie(
+        &h.app,
+        "PUT",
+        "/api/v1/config/s3",
+        Some(body.to_string()),
+        Some(&h.cookie),
+    )
+    .await;
+    assert_eq!(saved.status(), 200);
+    let saved = common::body_json(saved).await;
+    assert_eq!(
+        saved["effective"], before["effective"],
+        "saving preserves the running snapshot"
+    );
+    assert_eq!(saved["restart_required"], true);
+    let restarted = common::test_app_at(h._dir.path()).await;
+    let applied = common::body_json(
+        common::req_with_cookie(
+            &restarted,
+            "GET",
+            "/api/v1/config/s3",
+            None,
+            Some(&h.cookie),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(applied["effective"]["build_data_backend"], backend);
+    assert_eq!(applied["restart_required"], false);
+    restarted
 }

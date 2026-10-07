@@ -1029,9 +1029,19 @@
     "clearPassword": "Clear saved password",
     "saved": "SMTP settings saved and applied immediately."
   },
+  "storageSettings": {
+    "title": "Build data storage",
+    "local": "Local",
+    "description": "The connection and common destination are stored in the database and apply after restart. Builds retain their backend; objects are not moved. Before changing S3 identity, apply local storage through restart and clear existing references.",
+    "saved": "Storage settings saved. Restart Server to apply.",
+    "keepCredentials": "Credentials configured. Leave blank to keep, or enter replacements.",
+    "requireCredentials": "Both credentials are required for a new connection and cannot be read back.",
+    "testOk": "S3 connection verified.",
+    "testFailed": "S3 connection failed. Check the connection, credentials and bucket."
+  },
   "instanceSettings": {
     "title": "Instance settings",
-    "description": "Settings are saved in the database. Registration, Metrics, runtime policy and retention changes apply after restart; SMTP changes apply immediately.",
+    "description": "Settings are saved in the database. Registration, Metrics, runtime policy, retention and build storage changes apply after restart; SMTP changes apply immediately.",
     "adminOnly": "Only global administrators can manage instance settings.",
     "retry": "Retry",
     "restartRequired": "Saved settings differ from the running values. Restart Server to apply them.",

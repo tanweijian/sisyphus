@@ -58,6 +58,7 @@ import type {
   ConsistencyReport,
   ArtifactRepositoryResponse,
   S3ConfigState,
+  BuildStorageInput,
   S3TestReportDto,
 } from './types'
 
@@ -547,10 +548,11 @@ export const artifactRepositoryApi = {
   } = {}) => http.get<ArtifactRepositoryResponse>('artifact-repository/artifacts', { query }),
 }
 
-/** 全局 S3 配置只读脱敏与连接自检（票 #122：全局 admin；无 PUT）。 */
+/** Database-owned build storage, redacted snapshots and connection validation. */
 export const s3ConfigApi = {
   get: () => http.get<S3ConfigState>('config/s3'),
-  testConnection: () => http.post<S3TestReportDto>('config/s3/test-connection'),
+  put: (input: BuildStorageInput) => http.put<S3ConfigState>('config/s3', { json: input }),
+  testConnection: (input?: BuildStorageInput) => http.post<S3TestReportDto>('config/s3/test-connection', input ? { json: input } : {}),
 }
 
 /** 管理员只读 SQLite / 对象存储一致性检查（#133）。 */
