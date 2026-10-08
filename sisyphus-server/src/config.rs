@@ -198,7 +198,7 @@ pub struct FileConfig {
     /// `[auth]` 段。
     #[serde(default)]
     pub auth: AuthFile,
-    /// `[storage]` 段，仅保留部署级产物传输限额。
+    /// Empty `[storage]` section; build storage and transfer settings live in the database.
     #[serde(default)]
     pub storage: StorageFile,
 }
@@ -232,7 +232,7 @@ pub struct AuthFile {
     pub master_key_path: Option<PathBuf>,
 }
 
-/// `[storage]` 段（ADR-0026：可选对象存储后端）。
+/// Empty `[storage]` section; instance settings cannot be supplied through startup files.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StorageFile {}

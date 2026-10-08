@@ -67,10 +67,22 @@ onMounted(() => { void load() })
       <p v-if="success" role="status">{{ success }}</p>
       <form v-if="state" @submit.prevent="save">
         <n-alert v-if="state.restart_required" type="warning" data-testid="storage-pending">{{ t('instanceSettings.restartRequired') }}</n-alert>
-        <p data-testid="storage-effective">{{ t('instanceSettings.effective') }}: {{ state.effective.build_data_backend === 's3' ? 'S3' : t('storageSettings.local') }}
-          <span v-if="state.effective.s3"> · {{ state.effective.s3.endpoint }} / {{ state.effective.s3.bucket }} / {{ state.effective.s3.prefix }}</span>
-        </p>
+        <div data-testid="storage-effective">
+          <p>{{ t('instanceSettings.effective') }}: {{ state.effective.build_data_backend === 's3' ? 'S3' : t('storageSettings.local') }}</p>
+          <dl v-if="state.effective.s3">
+            <template v-for="field in textFields" :key="field">
+              <dt>{{ t(`setup.s3Fields.${field}`) }}</dt>
+              <dd>{{ state.effective.s3[field] || '—' }}</dd>
+            </template>
+            <dt>{{ t('setup.s3Fields.path_style') }}</dt>
+            <dd>{{ t(state.effective.s3.path_style ? 'instanceSettings.enabled' : 'instanceSettings.disabled') }}</dd>
+            <dt>{{ t('storageSettings.credentials') }}</dt>
+            <dd>{{ t(state.effective.s3.credentials_configured ? 'setup.configured' : 'setup.missing') }}</dd>
+          </dl>
+          <p v-else>S3: {{ t('setup.missing') }}</p>
+        </div>
         <fieldset :disabled="busy">
+          <legend>{{ t('instanceSettings.savedValue') }}</legend>
           <label>{{ t('setup.buildDataBackend') }}
             <select v-model="backend" name="storage_backend"><option value="local">{{ t('storageSettings.local') }}</option><option value="s3" :disabled="!enabled">S3</option></select>
           </label>
@@ -78,6 +90,7 @@ onMounted(() => { void load() })
           <template v-if="enabled">
             <label v-for="field in textFields" :key="field">{{ t(`setup.s3Fields.${field}`) }}<input v-model="draft[field]" :name="`storage_${field}`" :required="['endpoint', 'region', 'bucket'].includes(field)" /></label>
             <label><input v-model="draft.path_style" type="checkbox" name="storage_path_style" /> {{ t('setup.s3Fields.path_style') }}</label>
+            <p data-testid="storage-saved-credentials">{{ t('storageSettings.credentials') }}: {{ t(state.saved.s3?.credentials_configured ? 'setup.configured' : 'setup.missing') }}</p>
             <p>{{ state.saved.s3?.credentials_configured ? t('storageSettings.keepCredentials') : t('storageSettings.requireCredentials') }}</p>
             <label>{{ t('setup.s3Fields.access_key_id') }}<input v-model="draft.access_key_id" type="password" name="storage_access_key_id" autocomplete="new-password" :required="!state.saved.s3?.credentials_configured" /></label>
             <label>{{ t('setup.s3Fields.secret_access_key') }}<input v-model="draft.secret_access_key" type="password" name="storage_secret_access_key" autocomplete="new-password" :required="!state.saved.s3?.credentials_configured" /></label>
@@ -93,6 +106,9 @@ onMounted(() => { void load() })
 <style scoped>
 .storage-settings { padding: 24px; margin-top: 16px; }
 fieldset { border: 0; padding: 0; display: grid; gap: 14px; margin: 20px 0; }
+legend { padding: 0; margin-bottom: 14px; font-weight: 600; }
+dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; }
+dd { margin: 0; overflow-wrap: anywhere; }
 label { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 input:not([type="checkbox"]), select { color: var(--sisy-color-text); background: var(--sisy-color-bg); border: 1px solid var(--sisy-color-border); padding: 8px; flex: 1; min-width: 180px; }
 footer { display: flex; gap: 12px; flex-wrap: wrap; }

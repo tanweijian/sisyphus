@@ -1,10 +1,11 @@
 # Server 目录、数据库优先引导与实例设置最终验收
 
-对应 GitHub Issue [#217](https://github.com/Godreach/sisyphus/issues/217)，父规格
-为 [#208](https://github.com/Godreach/sisyphus/issues/208)。本记录只发布本票的
-实施结果和复核入口，不改变父票状态。
+对应父规格 [#208](https://github.com/Godreach/sisyphus/issues/208)，汇总
+[#209–#217 实施票](server-directories-database-first-setup-and-instance-settings-tickets.md)
+的交付证据及父规格复核。九张实施票均已关闭并合入 `main`。
 
-验收基线：`main` 的 `d56db20`（#216）之后。部署设计引用
+实施验收基线：`main` 的 `21d6a22`（#217），父规格审查范围为
+`git diff d2a7092...21d6a22`，并复核本次补齐的差异。部署设计引用
 [ADR-0035](../adr/0035-server-directories-and-database-first-setup.md)、
 [ADR-0036](../adr/0036-database-instance-settings-snapshot.md)、
 [ADR-0029](../adr/0029-persistent-setup-state.md)、
@@ -54,3 +55,44 @@ PostgreSQL 用例需要 CI 提供的 `SISYPHUS_TEST_POSTGRES_*` 连接参数和�
 部署示例、运行说明、规格索引和设计引用已收口到同一目录/数据目录模型。新安装不
 兼容旧默认 `./data` 或已移除的实例设置文件/环境来源；本票不新增安装器、系统包、
 数据库后端或热更新机制。
+
+## #208 父规格复核（2026-10-08）
+
+原有实现已覆盖九张实施票；父规格复核补齐两项：
+
+- Setup 的路径放行、`MatchedPath` 和 HTTP 错误映射从 PostgreSQL 组合根移入
+  `api/setup_isolation.rs`，由 `api::setup_router` 注入窄 Setup 应用状态。
+  同进程运行时选择和既有 Router 层次保持一致，符合 ADR-0034 的 adapter 边界。
+- S3 管理表单完整展示当前生效的非机密字段、寻址方式及凭据配置状态，已保存草稿
+  明确标注；凭据输入保持只写。新增组件回归先因未展示生效 Region 失败，修复后
+  3 个组件测试通过。Web 全套更新为 65 个测试文件、522 个测试，i18n 为 1032 keys。
+
+### Standards
+
+原发现 1 项：Setup HTTP 中间件越过 ADR-0034 规定的 adapter 边界。已按上述最小迁移
+修复，独立审查者复核后剩余 0 项；未发现额外实质代码 smell。
+
+### Spec
+
+原发现 1 项：S3 页面未完整展示当前生效的 Region、寻址方式、CA 路径与凭据状态。
+已补齐并添加公开组件行为回归，独立审查者复核后剩余 0 项。复核未发现有证据支持的
+范围蔓延或跨子票后端行为错误。
+
+两轴合计：Standards 1 项已修、0 项剩余；Spec 1 项已修、0 项剩余。
+源码审查与测试执行分开记录；未把只读审查视为真实 PostgreSQL 验证。
+
+本次补齐后的本地验收：
+
+- `cargo check -p sisyphus-server` 通过；`cargo test --workspace` 为 804 passed、
+  0 failed、23 ignored（含需要独立 PostgreSQL 或 Docker 环境的用例）。
+  平台目录 6 passed、首启 3 passed、单实例 1 passed、SQLite REST 12 passed。
+- `cargo clippy -p sisyphus-server --all-targets --features dev-docs -- -D warnings`、
+  `cargo fmt --all -- --check`、`git diff --check` 通过。
+- `cargo test -p sisyphus-server --features dev-docs --test rest_api --test static_web
+  --test rest_contract --test openapi_snapshot` 为 28 passed、0 failed、5 ignored；
+  覆盖开发文档路由、未知 API 的 JSON 404、静态资源与共享 Setup 契约。
+- Web `npm run check`、`npm run build` 通过；`cargo run -p sisyphus-codegen -- check`
+  对账 4 个生成文件通过；`docker compose -f examples/docker-compose.yml config --quiet` 通过。
+- 实施基线 `21d6a22` 的 [CI run 37728614517](https://github.com/Godreach/sisyphus/actions/runs/37728614517)
+  中，PostgreSQL 14/18 矩阵、Linux/Windows 平台目录与首启、前端 jobs 均已通过。
+  此证据对应原实施基线；本次两项补齐未另行运行本地真实 PostgreSQL。

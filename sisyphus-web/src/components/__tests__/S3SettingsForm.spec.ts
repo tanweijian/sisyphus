@@ -11,6 +11,34 @@ describe('S3 设置：凭据只写、保存后待重启、刷新保留状态', (
   beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
   afterEach(() => { wrapper?.unmount(); server.resetHandlers() })
   afterAll(() => server.close())
+  it('分别展示全部非机密生效值、已保存草稿和凭据配置状态', async () => {
+    server.use(http.get('/api/v1/config/s3', () => HttpResponse.json({
+      saved: { build_data_backend: 's3', s3: {
+        endpoint: 'https://s3.example.test', region: 'saved-region', bucket: 'artifacts', prefix: 'builds',
+        path_style: true, ca_path: 'saved-ca.pem', credentials_configured: false,
+      } },
+      effective: { build_data_backend: 's3', s3: {
+        endpoint: 'https://s3.example.test', region: 'active-region', bucket: 'artifacts', prefix: 'builds',
+        path_style: false, ca_path: 'active-ca.pem', credentials_configured: true,
+      } },
+      restart_required: true, pending_restart: ['s3'],
+    })))
+    setLocale('zh-CN')
+    wrapper = mount(S3SettingsForm, { global: { plugins: [i18n] } })
+    await vi.waitFor(() => expect(wrapper!.find('[data-testid="storage-pending"]').exists()).toBe(true))
+    const effective = wrapper.get('[data-testid="storage-effective"]').text()
+    for (const value of ['https://s3.example.test', 'artifacts', 'builds', 'active-region', 'active-ca.pem', '关闭', '已配置']) {
+      expect(effective).toContain(value)
+    }
+    expect(effective).not.toContain('saved-region')
+    expect(effective).not.toContain('saved-ca.pem')
+    expect((wrapper.get('input[name="storage_region"]').element as HTMLInputElement).value).toBe('saved-region')
+    expect((wrapper.get('input[name="storage_ca_path"]').element as HTMLInputElement).value).toBe('saved-ca.pem')
+    expect((wrapper.get('input[name="storage_path_style"]').element as HTMLInputElement).checked).toBe(true)
+    expect(wrapper.get('[data-testid="storage-saved-credentials"]').text()).toContain('未配置')
+    expect((wrapper.get('input[name="storage_access_key_id"]').element as HTMLInputElement).value).toBe('')
+    expect((wrapper.get('input[name="storage_secret_access_key"]').element as HTMLInputElement).value).toBe('')
+  })
   it('配置 S3 可保持新构建写本地，保存清空凭据并展示有效和待重启状态', async () => {
     server.use(...createHandlers({ authEnforced: false }))
     setLocale('zh-CN')

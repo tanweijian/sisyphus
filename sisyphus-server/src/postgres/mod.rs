@@ -468,30 +468,8 @@ async fn dispatch_runtime(
     }
 }
 
-async fn isolate_setup(
-    axum::extract::State(runtime): axum::extract::State<Runtime>,
-    request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> axum::response::Response {
-    use axum::response::IntoResponse;
-    let path = request.uri().path();
-    if runtime.setup_app.setup_needed().await.unwrap_or(true)
-        && (path.starts_with("/api/") || path == "/metrics")
-        && !path.starts_with("/api/v1/auth/setup")
-        && request
-            .extensions()
-            .get::<axum::extract::MatchedPath>()
-            .is_some()
-    {
-        return crate::api::error::ApiError::unauthorized().into_response();
-    }
-    next.run(request).await
-}
-
 fn runtime_router(runtime: Runtime, web_dir: std::path::PathBuf) -> Router {
-    let setup_router = crate::api::router(runtime.http_state(), web_dir).layer(
-        axum::middleware::from_fn_with_state(runtime.clone(), isolate_setup),
-    );
+    let setup_router = crate::api::setup_router(runtime.http_state(), web_dir);
     // Select a Router before path extraction. Redispatching from a route layer
     // would append the same path parameters twice to the request extensions.
     Router::new()

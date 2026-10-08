@@ -1031,6 +1031,7 @@
   },
   "storageSettings": {
     "title": "Build data storage",
+    "credentials": "Credentials",
     "local": "Local",
     "description": "The connection and common destination are stored in the database and apply after restart. Builds retain their backend; objects are not moved. Before changing S3 identity, apply local storage through restart and clear existing references.",
     "saved": "Storage settings saved. Restart Server to apply.",

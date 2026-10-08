@@ -52,6 +52,7 @@ pub mod triggers;
 pub mod upgrade_packages;
 pub mod users;
 
+mod setup_isolation;
 pub(crate) mod web;
 
 use crate::agents::Application as AgentApplication;
@@ -311,6 +312,15 @@ where
         )
         .route("/overview", get(overview::get))
         .with_state(application)
+}
+
+/// Shared HTTP routes with business requests isolated until Setup completes.
+pub(crate) fn setup_router(state: AppState, web_override_dir: PathBuf) -> Router {
+    let setup = state.setup_app.clone();
+    router(state, web_override_dir).layer(axum::middleware::from_fn_with_state(
+        setup,
+        setup_isolation::isolate,
+    ))
 }
 
 /// REST Router 组合根：与二进制 main 相同的装配，测试经
