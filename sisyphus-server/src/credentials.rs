@@ -62,6 +62,27 @@ pub fn generate_session_id() -> String {
     Base64UrlUnpadded::encode_string(&bytes)
 }
 
+/// Setup 启动令牌：43 个随机大小写字母或数字，不含下划线。
+/// 62 种字符独立均匀采样，随机强度为 43 × log2(62) ≥ 256 位。
+pub(crate) fn generate_setup_token() -> String {
+    const ALPHABET: &[u8; 62] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    const TOKEN_LEN: usize = 43;
+    let mut token = String::with_capacity(TOKEN_LEN);
+    let mut bytes = [0u8; 64];
+    loop {
+        OsRng.fill_bytes(&mut bytes);
+        for byte in bytes {
+            // 248 = 62 × 4；拒绝剩余值，避免取模产生采样偏差。
+            if byte < 248 {
+                token.push(ALPHABET[byte as usize % ALPHABET.len()] as char);
+                if token.len() == TOKEN_LEN {
+                    return token;
+                }
+            }
+        }
+    }
+}
+
 /// session id 的落库/查询形态：SHA-256 十六进制（64 字符）。
 pub fn session_id_hash(session_id: &str) -> String {
     sha256_hex(session_id)

@@ -21,7 +21,8 @@ const LOGIN_REMEMBER_BODY: &str =
 async fn setup_token_is_private_and_grant_gates_every_setup_read_and_write() {
     let app = test_app().await;
     let token = app.setup_token.as_ref().unwrap();
-    assert_eq!(token.len(), 43, "256 random bits encoded without padding");
+    assert_eq!(token.len(), 43, "at least 256 random bits in base62");
+    assert!(token.bytes().all(|byte| byte.is_ascii_alphanumeric()));
     assert!(app.state.take_setup_startup_token().is_none());
     assert!(!format!("{:?}", app.state).contains(token));
     let status = body_json(get(&app, "/api/v1/auth/setup-status").await).await;

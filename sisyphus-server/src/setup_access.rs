@@ -5,6 +5,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
 use crate::auth::{generate_session_id, token_hash};
+use crate::credentials::generate_setup_token;
 
 /// Setup authorization cookie, scoped to the setup API only.
 pub const COOKIE_NAME: &str = "sisyphus_setup";
@@ -42,9 +43,9 @@ pub enum VerifyResult {
 }
 
 impl SetupAccess {
-    /// Generate 256 random bits for a fresh, uninitialized server run.
+    /// Generate a token with at least 256 bits of entropy for an uninitialized server run.
     pub fn new() -> Self {
-        let token = generate_session_id();
+        let token = generate_setup_token();
         Self(Arc::new(Mutex::new(Inner {
             token_hash: Some(token_hash(&token)),
             startup_token: Some(token),
@@ -124,6 +125,8 @@ mod tests {
     fn setup_grant_expires_and_completion_revokes_it() {
         let access = SetupAccess::new();
         let token = access.take_startup_token().unwrap();
+        assert_eq!(token.len(), 43, "at least 256 random bits in base62");
+        assert!(token.bytes().all(|byte| byte.is_ascii_alphanumeric()));
         let VerifyResult::Granted(grant) =
             access.verify(&token, IpAddr::from([127, 0, 0, 1]), 1_000)
         else {

@@ -679,7 +679,16 @@ async fn startup_prints_one_rotating_token_only_until_setup_completes() {
         1,
         "one dedicated token line on first start"
     );
-    assert_eq!(first_tokens[0].len(), 43, "256 random bits in base64url");
+    assert_eq!(
+        first_tokens[0].len(),
+        43,
+        "at least 256 random bits in base62"
+    );
+    assert!(
+        first_tokens[0]
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric())
+    );
     assert!(
         !first_log.contains(first_tokens[0]),
         "ordinary tracing output must omit token"
