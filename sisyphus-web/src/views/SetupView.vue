@@ -81,8 +81,10 @@ async function verifyToken(): Promise<void> {
   }
 }
 
-function sourceLabel(path: Pick<SetupPath, 'source'>): string {
-  return t(`setup.sources.${path.source}`)
+function readOnlyHint(path: Pick<SetupPath, 'source'>): string {
+  return path.source === 'default'
+    ? t('setup.fieldLocked')
+    : t('setup.fieldLockedBySource', { source: t(`setup.sources.${path.source}`) })
 }
 
 function resetOptionalSettings(): void {
@@ -242,33 +244,47 @@ async function completeSetup(): Promise<void> {
             <p class="setup-desc">{{ t('setup.databaseDesc') }}</p>
             <label for="setup-database-backend">{{ t('setup.databaseBackend') }}</label>
             <select id="setup-database-backend" v-model="databaseBackend" :disabled="!setupConfig.database.backend.editable">
-              <option value="sqlite">SQLite</option>
-              <option value="postgresql">PostgreSQL</option>
+              <option value="sqlite">{{ t('setup.databaseSqliteOption') }}</option>
+              <option value="postgresql">{{ t('setup.databasePostgresOption') }}</option>
             </select>
-            <span class="setup-field-hint">{{ sourceLabel(setupConfig.database.backend) }} · {{ setupConfig.database.backend.editable ? t('setup.editable') : t('setup.readOnly') }}</span>
+            <span v-if="!setupConfig.database.backend.editable" class="setup-field-hint">{{ readOnlyHint(setupConfig.database.backend) }}</span>
+            <p class="setup-desc setup-database-help">{{ databaseBackend === 'sqlite' ? t('setup.databaseSqliteDesc') : t('setup.databasePostgresDesc') }}</p>
             <n-form v-if="databaseBackend === 'postgresql'" label-placement="top" class="setup-form setup-postgres-form">
-              <n-form-item v-for="key in (['host', 'database', 'username', 'ca_path'] as const)" :key="key" :label="t(`setup.postgresFields.${key}`)">
-                <n-input :value="key === 'host' ? postgresHost : key === 'database' ? postgresDatabase : key === 'username' ? postgresUsername : postgresCaPath"
-                  :disabled="!setupConfig.database.postgres[key].editable"
-                  :input-props="{ name: `setup-postgres-${key}` }"
-                  @update:value="value => { if (key === 'host') postgresHost = value; else if (key === 'database') postgresDatabase = value; else if (key === 'username') postgresUsername = value; else postgresCaPath = value }" />
-                <span class="setup-field-hint">{{ sourceLabel(setupConfig.database.postgres[key]) }} · {{ setupConfig.database.postgres[key].editable ? t('setup.editable') : t('setup.readOnly') }}</span>
+              <n-form-item :label="t('setup.postgresFields.host')">
+                <n-input v-model:value="postgresHost" :disabled="!setupConfig.database.postgres.host.editable" :input-props="{ name: 'setup-postgres-host' }" />
+                <span v-if="!setupConfig.database.postgres.host.editable" class="setup-field-hint">{{ readOnlyHint(setupConfig.database.postgres.host) }}</span>
               </n-form-item>
               <n-form-item :label="t('setup.postgresFields.port')">
                 <n-input v-model:value="postgresPort" :disabled="!setupConfig.database.postgres.port.editable" :input-props="{ name: 'setup-postgres-port', inputmode: 'numeric' }" />
+                <span v-if="!setupConfig.database.postgres.port.editable" class="setup-field-hint">{{ readOnlyHint(setupConfig.database.postgres.port) }}</span>
+              </n-form-item>
+              <n-form-item :label="t('setup.postgresFields.database')">
+                <n-input v-model:value="postgresDatabase" :placeholder="t('setup.postgresDatabasePlaceholder')" :disabled="!setupConfig.database.postgres.database.editable" :input-props="{ name: 'setup-postgres-database' }" />
+                <span v-if="!setupConfig.database.postgres.database.editable" class="setup-field-hint">{{ readOnlyHint(setupConfig.database.postgres.database) }}</span>
+              </n-form-item>
+              <n-form-item :label="t('setup.postgresFields.username')">
+                <n-input v-model:value="postgresUsername" :disabled="!setupConfig.database.postgres.username.editable" :input-props="{ name: 'setup-postgres-username' }" />
+                <span v-if="!setupConfig.database.postgres.username.editable" class="setup-field-hint">{{ readOnlyHint(setupConfig.database.postgres.username) }}</span>
               </n-form-item>
               <n-form-item :label="t('setup.postgresFields.password')">
                 <n-input v-model:value="postgresPassword" type="password" :disabled="!setupConfig.database.postgres.password.editable" :input-props="{ name: 'setup-postgres-password', autocomplete: 'new-password' }" />
-                <span class="setup-field-hint">{{ setupConfig.database.postgres.password.configured ? t('setup.configured') : t('setup.missing') }} · {{ sourceLabel(setupConfig.database.postgres.password) }}</span>
+                <span v-if="setupConfig.database.postgres.password.configured" class="setup-field-hint">{{ t('setup.configured') }}</span>
+                <span v-if="!setupConfig.database.postgres.password.editable" class="setup-field-hint">{{ readOnlyHint(setupConfig.database.postgres.password) }}</span>
+              </n-form-item>
+              <n-form-item :label="t('setup.postgresFields.ca_path')">
+                <n-input v-model:value="postgresCaPath" :disabled="!setupConfig.database.postgres.ca_path.editable" :input-props="{ name: 'setup-postgres-ca_path' }" />
+                <span v-if="!setupConfig.database.postgres.ca_path.editable" class="setup-field-hint">{{ readOnlyHint(setupConfig.database.postgres.ca_path) }}</span>
               </n-form-item>
               <n-form-item :label="t('setup.postgresFields.tls')">
                 <select v-model="postgresTls" :disabled="!setupConfig.database.postgres.tls.editable">
                   <option value="verify-full">{{ t('setup.postgresVerifyTls') }}</option>
                   <option value="disable">{{ t('setup.postgresDisableTls') }}</option>
                 </select>
+                <span v-if="!setupConfig.database.postgres.tls.editable" class="setup-field-hint">{{ readOnlyHint(setupConfig.database.postgres.tls) }}</span>
               </n-form-item>
             </n-form>
           </section>
+          <p class="setup-desc setup-database-continue">{{ t('setup.databaseContinueDesc') }}</p>
           <n-button type="primary" :disabled="submitting" :loading="submitting" @click="initializeDatabase">{{ t('setup.initializeDatabase') }}</n-button>
         </section>
         <section v-else-if="currentStep === 'storage' && setupConfig" class="setup-step">
@@ -290,30 +306,28 @@ async function completeSetup(): Promise<void> {
               <n-form label-placement="top" class="setup-form setup-s3-form">
                 <n-form-item v-for="key in s3TextKeys" :key="key" :label="t(`setup.s3Fields.${key}`)">
                   <n-input v-model:value="s3Values[key]" :disabled="!setupConfig.s3[key].editable" :input-props="{ name: `setup-s3-${key}` }" />
-                  <span class="setup-field-hint">{{ sourceLabel(setupConfig.s3[key]) }} · {{ setupConfig.s3[key].editable ? t('setup.editable') : t('setup.readOnly') }}</span>
+                  <span v-if="!setupConfig.s3[key].editable" class="setup-field-hint">{{ readOnlyHint(setupConfig.s3[key]) }}</span>
                 </n-form-item>
                 <n-form-item :label="t('setup.s3Fields.access_key_id')">
                   <n-input v-model:value="s3AccessKeyId" type="password" :disabled="!setupConfig.s3.access_key_id.editable" :input-props="{ name: 'setup-s3-access-key-id', autocomplete: 'off' }" />
-                  <span class="setup-field-hint">{{ setupConfig.s3.access_key_id.configured ? t('setup.configured') : t('setup.missing') }} · {{ sourceLabel(setupConfig.s3.access_key_id) }} · {{ setupConfig.s3.access_key_id.editable ? t('setup.editable') : t('setup.readOnly') }}</span>
+                  <span v-if="setupConfig.s3.access_key_id.configured" class="setup-field-hint">{{ t('setup.configured') }}</span>
+                  <span v-if="!setupConfig.s3.access_key_id.editable" class="setup-field-hint">{{ readOnlyHint(setupConfig.s3.access_key_id) }}</span>
                 </n-form-item>
                 <n-form-item :label="t('setup.s3Fields.secret_access_key')">
                   <n-input v-model:value="s3SecretAccessKey" type="password" :disabled="!setupConfig.s3.secret_access_key.editable" :input-props="{ name: 'setup-s3-secret-access-key', autocomplete: 'off' }" />
-                  <span class="setup-field-hint">{{ setupConfig.s3.secret_access_key.configured ? t('setup.configured') : t('setup.missing') }} · {{ sourceLabel(setupConfig.s3.secret_access_key) }} · {{ setupConfig.s3.secret_access_key.editable ? t('setup.editable') : t('setup.readOnly') }}</span>
+                  <span v-if="setupConfig.s3.secret_access_key.configured" class="setup-field-hint">{{ t('setup.configured') }}</span>
+                  <span v-if="!setupConfig.s3.secret_access_key.editable" class="setup-field-hint">{{ readOnlyHint(setupConfig.s3.secret_access_key) }}</span>
                 </n-form-item>
               </n-form>
               <label><input v-model="s3PathStyle" type="checkbox" name="setup-s3-path-style" :disabled="!setupConfig.s3.path_style.editable" /> {{ t('setup.s3Fields.path_style') }}</label>
-              <span class="setup-field-hint">{{ sourceLabel(setupConfig.s3.path_style) }} · {{ setupConfig.s3.path_style.editable ? t('setup.editable') : t('setup.readOnly') }}</span>
+              <span v-if="!setupConfig.s3.path_style.editable" class="setup-field-hint">{{ readOnlyHint(setupConfig.s3.path_style) }}</span>
             </template>
             <label for="setup-build-data-backend">{{ t('setup.buildDataBackend') }}</label>
             <select id="setup-build-data-backend" v-model="buildDataBackend" name="setup-build-data-backend" :disabled="!setupConfig.build_data_backend.editable">
               <option value="local">local</option>
               <option value="s3" :disabled="!s3Enabled">S3</option>
             </select>
-            <span class="setup-field-hint">
-              {{ setupConfig.build_data_backend.value === 's3' ? 'S3' : 'local' }} {{ t('setup.activeValue') }} ·
-              {{ sourceLabel(setupConfig.build_data_backend) }} ·
-              {{ setupConfig.build_data_backend.editable ? t('setup.editable') : t('setup.readOnly') }}
-            </span>
+            <span v-if="!setupConfig.build_data_backend.editable" class="setup-field-hint">{{ readOnlyHint(setupConfig.build_data_backend) }}</span>
           </section>
           <section class="setup-config-card setup-retention-card">
             <div class="setup-config-card-heading">
@@ -331,11 +345,7 @@ async function completeSetup(): Promise<void> {
                   :disabled="!setupConfig.retention_days.editable"
                   :input-props="{ name: 'setup-retention-days', min: 1, inputmode: 'numeric' }"
                 />
-                <span class="setup-field-hint">
-                  {{ setupConfig.retention_days.value }} {{ t('setup.initialValue') }} ·
-                  {{ sourceLabel(setupConfig.retention_days) }} ·
-                  {{ setupConfig.retention_days.editable ? t('setup.editable') : t('setup.readOnly') }}
-                </span>
+                <span v-if="!setupConfig.retention_days.editable" class="setup-field-hint">{{ readOnlyHint(setupConfig.retention_days) }}</span>
               </n-form-item>
               <n-form-item :label="t('setup.logRetentionDays')">
                 <n-input
@@ -344,11 +354,7 @@ async function completeSetup(): Promise<void> {
                   :disabled="!setupConfig.log_retention_days.editable"
                   :input-props="{ name: 'setup-log-retention-days', min: 1, inputmode: 'numeric' }"
                 />
-                <span class="setup-field-hint">
-                  {{ setupConfig.log_retention_days.value }} {{ t('setup.initialValue') }} ·
-                  {{ sourceLabel(setupConfig.log_retention_days) }} ·
-                  {{ setupConfig.log_retention_days.editable ? t('setup.editable') : t('setup.readOnly') }}
-                </span>
+                <span v-if="!setupConfig.log_retention_days.editable" class="setup-field-hint">{{ readOnlyHint(setupConfig.log_retention_days) }}</span>
               </n-form-item>
             </n-form>
           </section>
@@ -401,6 +407,15 @@ async function completeSetup(): Promise<void> {
 .setup-token-desc {
   color: var(--sisy-color-text);
   font-weight: 500;
+}
+.setup-database-help {
+  margin: 16px 0 0;
+}
+.setup-database-help + .setup-postgres-form {
+  margin-top: 16px;
+}
+.setup-database-continue {
+  margin: 0;
 }
 .setup-step {
   display: flex;

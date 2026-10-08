@@ -50,7 +50,7 @@ describe('database-first Setup', () => {
   }
   async function prepare() {
     fetch.mockResolvedValueOnce(json(200, ready))
-    await button(wrapper, '初始化数据库').trigger('click')
+    await button(wrapper, '继续').trigger('click')
     await vi.waitFor(() => expect(wrapper.find('input[name="setup-retention-days"]').exists()).toBe(true))
   }
   it('starts with database selection, not path confirmation, and enables later steps only after preparation', async () => {
@@ -72,7 +72,7 @@ describe('database-first Setup', () => {
   it('keeps the database step on failure and allows retry', async () => {
     await verify()
     fetch.mockResolvedValueOnce(json(422, { code: 'VALIDATION_FAILED', message: '数据库准备失败' }))
-    await button(wrapper, '初始化数据库').trigger('click')
+    await button(wrapper, '继续').trigger('click')
     await vi.waitFor(() => expect(wrapper.get('[role="alert"]').text()).toContain('数据库准备失败'))
     expect(wrapper.find('input[name="setup-retention-days"]').exists()).toBe(false)
     await prepare()
@@ -94,13 +94,13 @@ describe('database-first Setup', () => {
   it('goes to login if another request completed setup during database preparation', async () => {
     await verify()
     fetch.mockResolvedValueOnce(json(404, { code: 'NOT_FOUND', message: 'Setup completed' }))
-    await button(wrapper, '初始化数据库').trigger('click')
+    await button(wrapper, '继续').trigger('click')
     await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('login'))
   })
   it('returns to token entry when preparation authorization expires', async () => {
     await verify()
     fetch.mockResolvedValueOnce(json(401, { code: 'UNAUTHORIZED', message: 'expired' }))
-    await button(wrapper, '初始化数据库').trigger('click')
+    await button(wrapper, '继续').trigger('click')
     await vi.waitFor(() => expect(wrapper.find('input[name="setup-token"]').exists()).toBe(true))
     expect(wrapper.get('[role="alert"]').text()).toContain('授权已过期')
   })
@@ -167,7 +167,7 @@ describe('database-first Setup', () => {
     await wrapper.get('input[name="setup-postgres-database"]').setValue('sisyphus')
     await wrapper.get('input[name="setup-postgres-username"]').setValue('app')
     fetch.mockResolvedValueOnce(json(422, { code: 'VALIDATION_FAILED', message: 'PostgreSQL 连接失败' }))
-    await button(wrapper, '初始化数据库').trigger('click')
+    await button(wrapper, '继续').trigger('click')
     await vi.waitFor(() => expect(wrapper.get('[role="alert"]').text()).toContain('PostgreSQL 连接失败'))
     const payload = JSON.parse(fetch.mock.calls[2]?.[1].body)
     expect(payload.database_backend).toBe('postgresql')
@@ -179,7 +179,7 @@ describe('database-first Setup', () => {
     const prepared = structuredClone(ready)
     prepared.database.backend.value = 'postgresql'
     fetch.mockResolvedValueOnce(json(200, prepared))
-    await button(wrapper, '初始化数据库').trigger('click')
+    await button(wrapper, '继续').trigger('click')
     await vi.waitFor(() => expect(wrapper.find('input[name="setup-retention-days"]').exists()).toBe(true))
   })
   it('retains editable optional settings and hides credential values on resumed setup', async () => {
