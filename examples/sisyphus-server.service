@@ -12,6 +12,8 @@
 # 二进制路径按实际解压位置改 ExecStart；显式配置目录 /etc/sisyphus 保存 config.toml，
 # 数据目录 /var/lib/sisyphus 保存 sisyphus.db、artifacts/、master.key、身份与备份。
 # 配置目录也必须可写：首次 Web 选择数据库后需原子保存连接参数。
+# 实例设置（注册、metrics、SMTP、运行策略、构建后端和传输限额）只写入数据库；
+# 本 unit 的 Environment 仅覆盖启动配置，不能替代 Web 管理页面中的实例设置。
 # gRPC 默认 bind 127.0.0.1:50051（loopback）——远端 Agent 需经环境变量
 # SISYPHUS_GRPC_ADDR=0.0.0.0:50051 覆盖（见 Environment）。
 #
@@ -35,6 +37,8 @@ Environment=SISYPHUS_LOG_LEVEL=info
 Environment=SISYPHUS_LOG_FORMAT=json
 Restart=on-failure
 RestartSec=5s
+# 配置、主密钥和数据库凭据默认以属主可读写方式创建。
+UMask=0077
 # 仅授权两个应用目录写入，支持配置临时文件的创建及原子替换：
 ReadWritePaths=/etc/sisyphus /var/lib/sisyphus
 NoNewPrivileges=true

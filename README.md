@@ -94,6 +94,8 @@ docker logs sisyphus-server  # 从启动输出读取 Setup Token
 
 镜像显式设置 `SISYPHUS_CONFIG_DIR=/config` 和 `SISYPHUS_DATA_DIR=/data`，两个卷均须持久化。命名卷初次挂载保留镜像内非 root 服务账号的目录所有权；使用 bind mount 时，需预先为同一账号授予两个宿主机目录的读写权限，配置目录也需支持原子替换。更改目录时同步调整对应环境变量和卷挂载，显式 CLI 优先；Setup 不迁移已有数据。
 
+验证持久化时，在首次 Setup 中选择数据库并保存实例设置后执行 `docker compose down`（不要带 `--volumes`），再执行 `docker compose up -d`；数据库选择、安装身份、主密钥和实例设置应继续存在。若使用 `docker run`，同样保留 `sisyphus-config` 与 `sisyphus-data` 两个命名卷；删除任一卷即表示删除对应实例数据。
+
 官方镜像 `ghcr.io/godreach/sisyphus-server:latest` 为 linux/amd64 + arm64 多架构 manifest（由 release 工作流在各平台原生构建）；本地 `docker build` 产单架构镜像。需要远端 Agent 经 gRPC 接入时，覆盖 `SISYPHUS_GRPC_ADDR=0.0.0.0:50051` 并发布 50051 端口——完整示例见 [examples/docker-compose.yml](examples/docker-compose.yml)。
 
 ### 测试

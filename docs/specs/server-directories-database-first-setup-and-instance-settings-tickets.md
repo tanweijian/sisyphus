@@ -20,4 +20,7 @@
 
 必要生命周期准备先包含在 SQLite 切片中，再由 PostgreSQL 切片复用；不单独建立纯重构票或通用配置框架。注册/metrics 切片完成后，SMTP 与传输限额可以独立推进；SQLite 切片完成后，PostgreSQL 与运行策略可以独立推进。按原生阻塞关系选择已解除全部阻塞的票开始实施。
 
-以上表示实施票已发布，不表示功能已实现或验收测试已执行。
+前 8 张实施票已在 `main` 合并；#217 的部署闭环验收记录见
+[server-directories-database-first-setup-and-instance-settings-acceptance.md](server-directories-database-first-setup-and-instance-settings-acceptance.md)。
+该记录区分本地可复跑的 SQLite/平台进程证据与 CI 中 PostgreSQL 14/18 矩阵证据，
+不把文档发布本身视为测试通过。

@@ -11,12 +11,17 @@
 #
 # `docker compose up -d` 后从 `docker compose logs server` 读取本次启动的
 # Setup Token，在 Web 完成首位超级管理员创建。
+# 环境变量只定位启动配置和数据目录（以及可选监听/日志启动项）；注册、metrics、
+# SMTP、运行策略、构建后端和传输限额等实例设置必须在 Web 的「实例设置」中保存，
+# 不要把它们写回 compose 或 config.toml。
 
 services:
   server:
     image: ghcr.io/godreach/sisyphus-server:latest
     container_name: sisyphus-server
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "8080:8080"        # REST API + Web UI
       # 远端 Agent 经 gRPC 连接时取消注释，并确保下方 SISYPHUS_GRPC_ADDR 覆盖：

@@ -11,6 +11,7 @@
 - 两个目录分别支持 `--config-dir` / `SISYPHUS_CONFIG_DIR` 与 `--data-dir` / `SISYPHUS_DATA_DIR`，显式 CLI 优先；空 CLI 值报错，空白环境变量忽略。相对覆盖项以启动工作目录为基准，`LOCALAPPDATA` 须为绝对路径。路径定位或权限失败即退出，不使用工作目录兜底，不探测或迁移旧默认目录。
 - 配置目录也须可写，以支持首次 Setup 原子保存数据库连接参数。新配置文件和主密钥采用受限 ACL，仅文件属主、SYSTEM 与 Administrators 可以访问。更改目录后重启服务，Setup 显示真实配置目录、数据目录和来源，不移动已有数据。
 - Agent 离线宽限、SCM 默认轮询周期、本地产物和日志归档保留期统一在管理页面保存到数据库，运行期间修改需重启服务。Setup 高级设置可跳过或保存两类保留期，完成引导时直接用于首次业务启用，无需重启；这些字段不再接受 CLI、环境变量或 config.toml 覆盖。
+- 注册开关、metrics 鉴权、SMTP、S3/构建后端和上传分段限额同样只来自数据库实例设置。NSSM 的 `AppEnvironmentExtra` 只放启动配置（例如 gRPC 监听地址）；不要把实例设置写入服务环境或 `config.toml`。
 - gRPC 默认 bind `127.0.0.1:50051`（loopback）——远端 Agent 需经环境变量
   `SISYPHUS_GRPC_ADDR=0.0.0.0:50051` 覆盖（见下）。
 
