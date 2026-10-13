@@ -9,7 +9,9 @@ import type { ProjectDetailResponse } from '@/api/types'
 import { i18n, setLocale } from '@/i18n'
 import { server } from '@/mocks/node'
 import { useAuthStore } from '@/stores/auth'
-import { NSelect } from 'naive-ui'
+import { selectNextOption } from '@/test/selectOption'
+import { NMessageProvider } from 'naive-ui'
+import { defineComponent, h } from 'vue'
 
 const project = (effective_role: ProjectDetailResponse['effective_role'] = 'admin'): ProjectDetailResponse => ({
   id: 1,
@@ -47,12 +49,13 @@ describe('ProjectWorkspaceSettings 项目设置任务空间（#152）', () => {
   afterEach(() => {
     wrapper?.unmount()
     server.resetHandlers()
+    vi.restoreAllMocks()
     document.body.innerHTML = ''
   })
 
   function mountSettings(role: ProjectDetailResponse['effective_role'] = 'admin'): VueWrapper {
-    wrapper = mount(ProjectWorkspaceSettings, {
-      props: { project: project(role) },
+    const Host = defineComponent({ setup: () => () => h(NMessageProvider, () => h(ProjectWorkspaceSettings, { project: project(role) })) })
+    wrapper = mount(Host, {
       global: { plugins: [router, i18n] },
       attachTo: document.body,
     })
@@ -147,7 +150,8 @@ describe('ProjectWorkspaceSettings 项目设置任务空间（#152）', () => {
     )
     mountSettings()
     await vi.waitFor(() => expect(wrapper.find('[data-testid="settings-member-bob"]').exists()).toBe(true))
-    await wrapper.findAllComponents(NSelect).find(select => select.attributes('data-testid') === 'settings-member-add')!.vm.$emit('update:value', 'carol')
+    // Carol is the only directory user who is not already a member.
+    await selectNextOption(wrapper, '[data-testid="settings-member-add"]')
     await wrapper.get('[data-testid="settings-members-save"]').trigger('click')
     await vi.waitFor(() => expect(assignments).toEqual([[
       { username: 'alice', role: 'admin' }, { username: 'bob', role: 'viewer' }, { username: 'carol', role: 'viewer' },
@@ -209,6 +213,8 @@ describe('ProjectWorkspaceSettings 项目设置任务空间（#152）', () => {
       expect(wrapper.find('[data-testid="settings-basic"]').exists()).toBe(true)
     } else {
       await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('projects'))
+      expect(router.currentRoute.value.query.deletion).toBe('71')
+      expect(document.querySelector('.n-message')?.textContent).toContain('项目已冻结')
     }
   })
 })

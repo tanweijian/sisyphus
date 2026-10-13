@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { NAlert, NButton, NFormItem, NInput, NPopconfirm, NSelect, NSkeleton } from 'naive-ui'
+import { NAlert, NButton, NFormItem, NInput, NPopconfirm, NSelect, NSkeleton, useMessage } from 'naive-ui'
 
 import { projectsApi, usersApi } from '@/api/client'
 import { describeSubmitError } from '@/api/errors'
@@ -14,6 +14,7 @@ const props = defineProps<{ project: ProjectDetailResponse; refreshToken?: numbe
 const emit = defineEmits<{ (event: 'project-updated'): void }>()
 const { t } = useI18n()
 const router = useRouter()
+const message = useMessage()
 const auth = useAuthStore()
 const canManage = computed(() => props.project.effective_role === 'admin')
 const isGlobalAdmin = computed(() => auth.user?.isAdmin === true)
@@ -124,7 +125,11 @@ async function testCredential(): Promise<void> {
 
 async function deleteProject(): Promise<void> {
   deleting.value = true; deleteError.value = ''
-  try { await projectsApi.remove(props.project.name); await router.push({ name: 'projects' }) }
+  try {
+    const job = await projectsApi.remove(props.project.name)
+    message.success(t('projects.deletionQueued'))
+    await router.push({ name: 'projects', query: { deletion: String(job.id) } })
+  }
   catch (err) { deleteError.value = describeSubmitError(err) }
   finally { deleting.value = false }
 }

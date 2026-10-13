@@ -2,7 +2,8 @@
 
 2026-10-13 完成，关联父票 #218、前置迁移 #219 / #220 与
 [运行快照规格](pipeline-runtime-snapshot.md)。本票开发基点为 `99631f8`，
-性能迁移前基线为 `f7e756a`（#219 引入共享 module 之前）。
+性能迁移前基线为 `f7e756a`（#219 引入共享 module 之前），测量后的版本为
+`0f84459`；评审后的补丁恢复设置页删除反馈并改进测试驱动。
 
 ## 消费者与清理
 
@@ -15,9 +16,10 @@
 - `ProjectWorkspaceBuilds` 的 Pipeline 清单仅用于筛选选项；概览的轮询
   读取项目最近构建分页，不读取 Pipeline stats，也不派生运行行。
   Build detail / 日志的既有轮询与 SSE 保持其独立读取边界。
-- 补齐原有测试覆盖时修复工作台的两个兼容缺口：新建弹窗使用 push 保留
+- 补齐原有测试覆盖时修复工作台的兼容缺口：新建弹窗使用 push 保留
   浏览器来源历史；成员保存后通知工作台回读 effective_role，避免自降权限
-  后继续显示管理入口。两处均先运行失败用例，再修复并验证通过。
+  后继续显示管理入口。两处均先运行失败用例，再修复并验证通过。评审补齐
+  删除响应中的清理任务 query 与冻结提示；新增成员测试通过真实 DOM 键盘操作驱动。
 
 复核搜索（仓库根执行）：
 
@@ -42,7 +44,7 @@ rg -n 'pipelinesApi.stats' sisyphus-web/src -g '!*.spec.ts'
 | 成员自降权限后隐藏写入口 | `ProjectWorkspaceView.spec.ts` 新增设置保存后回读有效角色回归 |
 | SCM 凭据保存 / 清除、不回读密码、测试连接展示 head | `ProjectWorkspaceSettings.spec.ts` 新增完整凭据流程回归 |
 | 编辑仓库与默认分支后更新元数据 | `ProjectWorkspaceSettings.spec.ts` 的基本信息保存与成功提示；保存事件仍由工作台回读项目 |
-| 全局管理员删除、取消确认、不允许删除时显示原因 | `ProjectWorkspaceSettings.spec.ts` 新增取消确认、成功返回项目库、409 保留错误回归；`ProjectsDeletionDemo.spec.ts` 验证项目库清理卡片 |
+| 全局管理员删除、取消确认、不允许删除时显示原因 | `ProjectWorkspaceSettings.spec.ts` 新增取消确认、成功返回项目库并携带 deletion 任务号与冻结提示、409 保留错误回归；`ProjectsDeletionDemo.spec.ts` 验证项目库清理卡片 |
 | 锁定项目创建、真实来源、首存 / 续存 / 浏览器返回 | `PipelineCreationFlow.spec.ts` 迁到工作台真实路由，保留来源查询、无写草稿与首存条件请求 |
 | 创建弹窗取消、关闭、Escape、浏览器返回及焦点恢复 | `PipelineCreationFlow.spec.ts` 新增四种工作台关闭方式回归 |
 

@@ -9,6 +9,7 @@ import { http, HttpResponse } from 'msw'
 import ProjectWorkspaceView from '@/views/ProjectWorkspaceView.vue'
 import { i18n, setLocale } from '@/i18n'
 import { server } from '@/mocks/node'
+import { selectNextOption } from '@/test/selectOption'
 
 const project = {
   id: 1,
@@ -166,13 +167,15 @@ describe('ProjectWorkspaceView 项目交付工作台（#149/#150）', () => {
       http.get('/api/v1/users/directory', () => HttpResponse.json([{ id: 2, username: 'alice' }])),
       http.put('/api/v1/projects/demo/members', async ({ request }) => {
         const members = await request.json()
+        expect(members).toEqual([{ username: 'alice', role: 'viewer' }])
         downgraded = true
         return HttpResponse.json(members)
       }),
     )
     await router.push('/projects/demo/settings')
     await vi.waitFor(() => expect(wrapper.find('[data-testid="settings-member-alice"]').exists()).toBe(true))
-    await wrapper.getComponent(NSelect).vm.$emit('update:value', 'viewer')
+    // Role options wrap from admin to viewer.
+    await selectNextOption(wrapper, '[data-testid="settings-member-alice"]')
     await wrapper.get('[data-testid="settings-members-save"]').trigger('click')
     await vi.waitFor(() => expect(wrapper.find('[data-testid="settings-members"]').exists()).toBe(false))
     expect(wrapper.find('[data-testid="settings-credentials"]').exists()).toBe(false)
