@@ -3,20 +3,10 @@
 // （全部/进行中/成功/失败/超时取消，含计数，P2 裁定口径）+ 卡片/列表双视图
 // （P6 裁定：默认卡片，切换仅会话内保持）+ 排序 + 行内动作 + 收藏入口。
 //
-// 数据：
-// - 清单 `GET /pipelines`（契约票 #105，P1 裁定——服务端权威清单，替代
-//   探测凑数）；清单失败整页报错 + 重试（既有事实态纪律，不做探测回退）。
-// - 每行调统计端点 `GET …/stats?window=20`（契约票 #102）：成功率/
-//   构建总数/最近一条构建由服务端聚合；窗口内无终态构建时 success_rate /
-//   avg_duration_ms 为 null → 成功率显示「—」。
-// - 进度（P3 裁定）：最近构建为 running 的行走既有构建详情端点取阶段/任务
-//   态，进度 = 当前 attempt 已落定任务数 / 任务总数（双层进度条）；排队未
-//   开始与非运行行显示「—」。卡片/列表统计中的耗时直接消费 stats.avg_duration_ms，
-//   窗口内无可测终态样本时显示「—」。
+// 运行数据由 runtime snapshot（#219）提供：清单、窗口统计、最近构建、
+// 任务进度及读取生命周期。页面只负责展示、筛选、排序、导航和写动作。
 // - 收藏（票 #104 W8 裁定，入口随本票落地）：`GET/PUT/DELETE
 //   /user/pipeline-favorites`；星标切换，失败 toast 行内报错。
-// - 轻轮询（5s）：仅对最近构建为排队/运行中的行重取统计与进度，mock 动态
-//   构建生命周期在页面上「活」起来（触发后无需手动刷新）。
 //
 // 行内动作按最近构建状态映射：运行中 → 终止、排队 → 取消（红）；失败 → 重试
 // （橙）；其余 → 运行（蓝），走既有 cancel / rerun / trigger API。
@@ -34,13 +24,14 @@ import {
   useMessage,
 } from 'naive-ui'
 
-import { buildsApi, favoritesApi, pipelinesApi, projectsApi } from '@/api/client'
+import { favoritesApi, projectsApi } from '@/api/client'
+import { createPipelineRuntimeSnapshot, type PipelineRuntimeRow as PipelineRow } from '@/composables/pipelineRuntimeSnapshot'
 import { describeActionError, describeSubmitError } from '@/api/errors'
 import PipelineCreateDialog from '@/components/PipelineCreateDialog.vue'
 import { useAuthStore } from '@/stores/auth'
-import { formatDuration, relativeAge, relativeAgeKey, settledPercent, statusBadgeClass } from '@/utils/format'
+import { formatDuration, relativeAge, relativeAgeKey, statusBadgeClass } from '@/utils/format'
 import { pipelineRowActionFor, runPipelineRowAction } from '@/utils/pipelineAction'
-import type { BuildDetailResponse, LatestBuildRef, ProjectResponse } from '@/api/types'
+import type { ProjectResponse } from '@/api/types'
 
 const emit = defineEmits<{
   'pipeline-create-availability': [available: boolean]
@@ -90,39 +81,13 @@ watch(canCreatePipeline, available => emit('pipeline-create-availability', avail
   immediate: true,
 })
 
-/** 统计窗口（服务端聚合口径，契约票 #102）。 */
-const WINDOW = 20
-/** 活跃行轻轮询间隔（排队/运行中行重取统计与进度）。 */
-const POLL_MS = 5000
-
-interface PipelineRow {
-  project: string
-  pipeline: string
-  /** 最近一条构建（stats 端点 latest_build，任意状态）；从未运行为 null。 */
-  latest: LatestBuildRef | null
-  /** 该 pipeline 构建总数（服务端统计，不受窗口限制）。 */
-  total: number
-  /** 窗口内终态成功率（服务端一位小数；无终态为 null → 「—」）。 */
-  rate: string | null
-  /** 最近构建当前任务进度（0–100 整数；详情不可得为 null → 「—」）。 */
-  progress: number | null
-  /** 当前构建耗时（运行中/失败卡片展示）。 */
-  currentDurationMs: number | null
-  /** 当前任务（运行中/失败卡片展示）。 */
-  currentStep: string | null
-  /** 统计窗口内终态构建平均耗时（服务端聚合；无样本为 null）。 */
-  avgDurationMs: number | null
-}
-
-interface LiveBuildInfo {
-  progress: number | null
-  currentDurationMs: number | null
-  currentStep: string | null
-}
-
-const rows = ref<PipelineRow[]>([])
-const loading = ref(true)
-const loadError = ref('')
+const runtime = createPipelineRuntimeSnapshot({ kind: 'global' })
+const rows = computed(() => runtime.state.value.rows)
+const loading = computed(() => runtime.state.value.loading)
+const refreshing = computed(() => runtime.state.value.refreshing)
+const loadError = computed(() => runtime.state.value.error)
+const stale = computed(() => runtime.state.value.stale)
+const load = () => runtime.refresh()
 
 /** 动作进行中（按行标记，按钮转圈/禁用）。 */
 const actingKey = ref('')
@@ -163,41 +128,12 @@ const searchQuery = computed(() => (typeof route.query.q === 'string' ? route.qu
 
 const rowKeyOf = (row: { project: string; pipeline: string }): string => `${row.project}/${row.pipeline}`
 
-/** 活跃行轻轮询间隔（排队/运行中行重取统计与进度）。 */
-let pollTimer: ReturnType<typeof setInterval> | null = null
-
-onMounted(() => {
-  void load()
-  pollTimer = setInterval(() => {
-    void refreshLiveRows()
-  }, POLL_MS)
-})
+onMounted(() => { void loadFavorites() })
 
 onBeforeUnmount(() => {
-  if (pollTimer != null) clearInterval(pollTimer)
-  pollTimer = null
   ++creationPermissionRequestSequence
   emit('pipeline-create-availability', false)
 })
-
-async function load(): Promise<void> {
-  loading.value = true
-  loadError.value = ''
-  try {
-    const list = await pipelinesApi.list()
-
-    // 收藏集合（非致命：失败仅星标态不可见，可重进页面恢复）。
-    void loadFavorites()
-
-    const loaded = await Promise.all(list.items.map((item) => loadRow(item)))
-    rows.value = sortRows(loaded)
-  } catch (err) {
-    rows.value = []
-    loadError.value = describeSubmitError(err)
-  } finally {
-    loading.value = false
-  }
-}
 
 async function loadFavorites(): Promise<void> {
   try {
@@ -212,102 +148,7 @@ async function loadFavorites(): Promise<void> {
 
 const createOpen = computed(() => route.name === 'pipelines' && route.query.create === '1')
 
-/** 单条流水线 → 行数据；统计不可见（404）或权限不足（403）按「未运行」行展示。 */
-async function loadRow(item: { project: string; pipeline: string }): Promise<PipelineRow> {
-  try {
-    const stats = await pipelinesApi.stats(item.project, item.pipeline, WINDOW)
-    const latest = stats.latest_build
-    return {
-      project: item.project,
-      pipeline: item.pipeline,
-      latest,
-      total: stats.total_builds,
-      rate: stats.success_rate != null ? `${stats.success_rate}%` : null,
-      ...(await liveBuildInfoFor(item, latest)),
-      avgDurationMs: stats.avg_duration_ms,
-    }
-  } catch {
-    return {
-      project: item.project,
-      pipeline: item.pipeline,
-      latest: null,
-      total: 0,
-      rate: null,
-      progress: null,
-      currentDurationMs: null,
-      currentStep: null,
-      avgDurationMs: null,
-    }
-  }
-}
-
-/** 运行中/失败构建的当前信息：进度、耗时和当前任务都来自同一份构建详情。
- * 排队未开始/其他终态/详情不可得 → null（不造假）。 */
-async function liveBuildInfoFor(
-  item: { project: string; pipeline: string },
-  latest: LatestBuildRef | null,
-): Promise<LiveBuildInfo> {
-  if (latest?.status !== 'running' && latest?.status !== 'failed') {
-    return { progress: null, currentDurationMs: null, currentStep: null }
-  }
-  try {
-    const detail = await buildsApi.detail(item.project, item.pipeline, latest.number)
-    return liveBuildInfoOfDetail(detail)
-  } catch {
-    return { progress: null, currentDurationMs: null, currentStep: null }
-  }
-}
-
-function liveBuildInfoOfDetail(detail: BuildDetailResponse): LiveBuildInfo {
-  // 运行中沿用构建详情的 settledPercent；失败构建只统计成功任务，
-  // 不把失败任务本身计入进度，避免失败构建看起来已经 100% 完成。
-  const jobs = detail.stages.flatMap((stage) =>
-    stage.jobs
-      .filter((job) => job.attempt === detail.attempt)
-      .map((job) => ({ stage, job })),
-  )
-  const current =
-    jobs.find(({ job }) => job.status === 'running') ??
-    jobs.find(({ job }) => job.status === 'failed')
-  return {
-    progress:
-      detail.status === 'failed'
-        ? jobs.length === 0
-          ? null
-          : Math.round((jobs.filter(({ job }) => job.status === 'succeeded').length / jobs.length) * 100)
-        : settledPercent(jobs.map(({ job }) => job)),
-    currentDurationMs: detail.elapsed_ms,
-    currentStep:
-      current == null
-        ? null
-        : current.stage.name === current.job.name
-          ? current.job.name
-          : `${current.stage.name} / ${current.job.name}`,
-  }
-}
-
-/** 轻轮询：仅重取最近构建为排队/运行中的行（统计 + 进度），其余不动。 */
-async function refreshLiveRows(): Promise<void> {
-  if (loading.value) return
-  const live = new Map<string, PipelineRow>()
-  for (const row of rows.value) {
-    if (row.latest?.status === 'queued' || row.latest?.status === 'running') {
-      live.set(rowKeyOf(row), row)
-    }
-  }
-  if (live.size === 0) return
-  const fresh = await Promise.all([...live.values()].map((row) => loadRow(row)))
-  // 统计取不到（瞬时失败）的行不回写——构建不会凭空消失，避免把在跑行
-  // 错误翻成「未运行」；下一轮轮询自会修正。
-  const freshByKey = new Map<string, PipelineRow>()
-  for (const row of fresh) {
-    if (row.latest != null) freshByKey.set(rowKeyOf(row), row)
-  }
-  if (freshByKey.size === 0) return
-  rows.value = sortRows(rows.value.map((row) => freshByKey.get(rowKeyOf(row)) ?? row))
-}
-
-function sortRows(list: PipelineRow[]): PipelineRow[] {
+function sortRows(list: readonly PipelineRow[]): PipelineRow[] {
   const sorted = [...list]
   if (sortKey.value === 'name') {
     sorted.sort((a, b) => `${a.project}/${a.pipeline}`.localeCompare(`${b.project}/${b.pipeline}`))
@@ -541,8 +382,7 @@ async function runAction(row: PipelineRow): Promise<void> {
   try {
     await actionFor(row).run(row)
     // 动作落定后刷新该行（状态/计数/进度就近更新）。
-    const fresh = await loadRow(row)
-    rows.value = sortRows(rows.value.map((r) => (rowKeyOf(r) === key ? fresh : r)))
+    await runtime.refreshRow(row)
   } catch (err) {
     message.error(describeActionError(err))
   } finally {
@@ -579,7 +419,11 @@ function syncPipelineScrollbar(event: Event): void {
 </script>
 
 <template>
-  <div class="plines-page">
+  <div class="plines-page" :aria-busy="loading || refreshing">
+    <p v-if="refreshing || stale" role="status" aria-live="polite" data-testid="pipelines-runtime-status">
+      {{ t(stale ? 'plines.runtimeStale' : 'plines.runtimeRefreshing') }}
+      <button v-if="stale" type="button" class="btn-outline" :disabled="refreshing" @click="load">{{ t('plines.retry') }}</button>
+    </p>
     <n-alert
       v-if="creationPermissionStatus === 'error'"
       type="error"
@@ -805,6 +649,7 @@ function syncPipelineScrollbar(event: Event): void {
               </div>
               <button type="button" class="pc-name" @click="openPipeline(row)">
                 <span class="n">{{ row.pipeline }}</span>
+                <small v-if="row.stale" class="runtime-stale" :title="row.error ?? undefined" :data-testid="`stale-${rowKeyOf(row)}`">{{ t('plines.runtimeStaleRow') }}</small>
                 <span class="r">{{ row.project }} · {{ t('plines.latestRun') }} {{ latestRunText(row) }}</span>
               </button>
               <div class="pc-status">
@@ -823,7 +668,7 @@ function syncPipelineScrollbar(event: Event): void {
                   <svg v-else-if="row.latest?.status === 'queued'" class="status-live-hourglass" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M6 3h12M6 21h12M7 3c0 4 2 6 5 9-3 3-5 5-5 9M17 3c0 4-2 6-5 9 3 3 5 5 5 9" />
                   </svg>
-                  {{ statusLabel(row.latest?.status) }}
+                  {{ row.available ? statusLabel(row.latest?.status) : t('plines.runtimeUnavailable') }}
                 </span>
               </div>
               <div class="pc-progress">
@@ -889,6 +734,7 @@ function syncPipelineScrollbar(event: Event): void {
                   <span class="p-card-project">{{ row.project }}</span>
                   <span class="p-card-identity-separator" aria-hidden="true">/</span>
                   <button type="button" class="p-card-name" @click.stop="openPipeline(row)">{{ row.pipeline }}</button>
+                  <small v-if="row.stale" class="runtime-stale" :title="row.error ?? undefined" :data-testid="`stale-${rowKeyOf(row)}`">{{ t('plines.runtimeStaleRow') }}</small>
                 </div>
               </div>
               <span
@@ -1003,6 +849,7 @@ function syncPipelineScrollbar(event: Event): void {
 </template>
 
 <style scoped>
+.runtime-stale { display: block; color: var(--sisy-color-text-3); font-size: 11px; }
 .plines-page {
   display: flex;
   flex-direction: column;

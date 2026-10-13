@@ -395,6 +395,30 @@ async function runAuthed(browser) {
     `requests=${authenticatedFirstPaintAssets.length}; ${authenticatedFirstPaintAssets.join(', ')}`,
   )
   await visit(page, '/pipelines', '流水线', 'pipelines')
+  // #219: the built runtime snapshot also renders live facts through the existing
+  // REST contracts, both globally and on the project workspace navigation path.
+  const statsUrl = '**/api/v1/projects/demo/pipelines/release/stats*'
+  const detailUrl = '**/api/v1/projects/demo/pipelines/release/builds/1'
+  await page.route(statsUrl, route => route.fulfill({ json: {
+    ...pipelineStats, latest_build: { ...pipelineStats.latest_build, status: 'running', finished_at: null },
+  } }))
+  await page.route(detailUrl, route => route.fulfill({ json: {
+    ...buildDetail, status: 'running', finished_at: null,
+    stages: buildDetail.stages.map(stage => ({ ...stage, jobs: stage.jobs.map(job => ({ ...job, status: 'running', finished_at: null })) })),
+  } }))
+  try {
+    await page.reload()
+    await page.locator('.p-card .badge-live').filter({ hasText: '运行中' }).waitFor({ timeout: 5000 })
+    await page.getByTestId('p-card-current-step').filter({ hasText: 'build / compile' }).waitFor({ timeout: 5000 })
+    await visit(page, '/projects/demo/pipelines?status=running', 'demo', 'workspace-live-pipelines')
+    await page.getByTestId('workspace-pipeline-release').filter({ hasText: '运行中' }).waitFor({ timeout: 5000 })
+    ok('global snapshot + project workspace live build', true)
+  } catch (err) {
+    ok('global snapshot + project workspace live build', false, err.message)
+  } finally {
+    await page.unroute(statsUrl)
+    await page.unroute(detailUrl)
+  }
   await visit(page, '/projects', '项目库', 'projects')
   await visit(page, '/projects/demo', 'demo', 'project-detail')
   await visit(page, '/projects/demo/pipelines/release', 'release', 'pipeline-edit')

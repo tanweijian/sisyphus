@@ -901,6 +901,10 @@
     "daysAgo": "{n} d ago"
   },
   "plines": {
+    "runtimeStale": "Data is stale; showing the last known state",
+    "runtimeStaleRow": "Stale",
+    "runtimeRefreshing": "Refreshing runtime status…",
+    "runtimeUnavailable": "Runtime status unavailable",
     "searchPlaceholder": "Search pipelines…",
     "projectFilter": "Filter by project",
     "organizationMode": "Pipeline organization",

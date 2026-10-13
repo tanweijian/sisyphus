@@ -23,6 +23,12 @@ rust-embed 内嵌该目录产物对外提供静态服务与 SPA fallback（relea
 - `src/i18n/`：zh 源语言 + en 全量对译 catalog（`locales/`）+ 装配
   （`index.ts`）。key 集合一致性由 `npm run i18n:check` 强制（CI 挂）。
 - `src/stores/`：Pinia store（auth 等）。
+- `src/composables/pipelineRuntimeSnapshot.ts`：流水线运行快照公开读取缝。
+  `createPipelineRuntimeSnapshot(scope)` 接收全局或项目 scope（支持响应式切换），
+  返回只读 `state`、全量 `refresh`、单行 `refreshRow` 和幂等 `dispose`；
+  在 Vue effect scope 内自动释放。相同 scope 共用在途读取和缓存，最后一个
+  消费者释放时取消请求并清理。模块负责四路有界读取、统计/可选详情映射、
+  五秒活跃行刷新、可见性暂停、失败保留与过期标记，页面保留展示及写动作。
 - `src/views/`：12 页 IA + 登录 + 初始化引导（页面实现归各页面票）。
 - `src/components/`：页面组件（侧栏、轨道、表单、日志流等，页面票落地）。
 - `src/router/`：路由表（ADR-0020 12 页 IA）+ 守卫（会话恢复 `/auth/me`

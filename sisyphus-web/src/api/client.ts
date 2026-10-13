@@ -393,7 +393,7 @@ export const pipelinesApi = {
   /** 跨项目流水线清单（viewer 档，契约票 #105 契约先行，P1 裁定）：
    *  服务端权威清单，替代前端「探测 main/release + 概览最近构建去重」
    *  凑数（跑得少或探测表外的流水线不再消失）。 */
-  list: () => http.get<PipelineListResponse>('pipelines'),
+  list: (signal?: AbortSignal) => http.get<PipelineListResponse>('pipelines', { signal }),
 
   /** 读 pipeline 定义 + 修订版本（构建详情页触发参数/等待标签态/产物声明
    *  的只读消费面，ADR-0009 model 为单一事实源）。 */
@@ -405,10 +405,10 @@ export const pipelinesApi = {
   /** 流水线统计（viewer 档，契约票 #102）：服务端按最近 N 条构建聚合成功率
    *  与平均耗时 + 最近一条构建概要（流水线页单请求成行）。窗口内无终态
    *  构建 → success_rate / avg_duration_ms 为 null（页面显示「—」）。 */
-  stats: (project: string, pipeline: string, window?: number) =>
+  stats: (project: string, pipeline: string, window?: number, signal?: AbortSignal) =>
     http.get<PipelineStatsResponse>(
       `projects/${encodeURIComponent(project)}/pipelines/${encodeURIComponent(pipeline)}/stats`,
-      { query: window != null ? { window } : {} },
+      { query: window != null ? { window } : {}, signal },
     ),
 
   /** 保存 pipeline 定义（项目 admin 档，票 B4-T8 编辑器保存）：原样提交 model
@@ -480,9 +480,10 @@ export const buildsApi = {
     ),
 
   /** 构建详情（viewer 档）：状态/触发人/attempt/耗时/阶段与任务状态。 */
-  detail: (project: string, pipeline: string, number: number) =>
+  detail: (project: string, pipeline: string, number: number, signal?: AbortSignal) =>
     http.get<BuildDetailResponse>(
       `projects/${encodeURIComponent(project)}/pipelines/${encodeURIComponent(pipeline)}/builds/${number}`,
+      { signal },
     ),
 
   /** 手动删构建：日志与旧本地产物立即清理；S3 默认保留，显式选择时

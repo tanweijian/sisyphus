@@ -192,6 +192,7 @@ describe('PipelinesView 流水线页（#105 定稿）', () => {
   afterEach(() => {
     wrapper?.unmount()
     wrapper = null
+    vi.useRealTimers()
     vi.restoreAllMocks()
     server.resetHandlers()
     server.events.removeAllListeners()
@@ -203,8 +204,9 @@ describe('PipelinesView 流水线页（#105 定稿）', () => {
 
   it('默认卡片视图（P6）：渲染 mock 清单全量 23 条；脚注「共 n 次构建」（P4）；未运行行显示「—」', async () => {
     const w = mountView()
-    // 23 张卡各自还要打 stats 端点；全量并发负载下 1s 默认超时偶发不够（抖动）。
+    // 先显示可用数据，等待有界读取完成后检查全量统计。
     await vi.waitFor(() => expect(w.findAll('.p-card')).toHaveLength(23), { timeout: 5_000 })
+    await vi.waitFor(() => expect(w.find('.plines-page').attributes('aria-busy')).toBe('false'), { timeout: 5_000 })
     // 默认视图 = 卡片（P6 裁定），卡片视图激活态在「卡片」钮上。
     expect(w.find('[data-testid="view-cards-btn"]').classes()).toContain('active')
 
@@ -226,7 +228,33 @@ describe('PipelinesView 流水线页（#105 定稿）', () => {
 
     // 请求形态：清单 1 次 + 每行统计（23 行）。
     await vi.waitFor(() => expect(requests.filter((r) => r === 'GET /api/v1/pipelines')).toHaveLength(1))
-    expect(requests.filter((r) => r.endsWith('/stats'))).toHaveLength(23)
+    await vi.waitFor(() => expect(requests.filter((r) => r.endsWith('/stats'))).toHaveLength(23))
+  })
+
+  it('刷新失败保留运行中行并显示过期提示，筛选、排序和双视图不丢失', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    mockList([{ project: 'demo', pipeline: 'main' }])
+    let failing = false
+    server.use(http.get('/api/v1/projects/demo/pipelines/main/stats', () => failing
+      ? HttpResponse.json({ code: 'INTERNAL', message: 'statistics offline', detail: null }, { status: 500 })
+      : HttpResponse.json(statsBody({ number: 13, status: 'running' }))))
+    mockRunningDetail('demo', 'main', 13)
+    await router.push('/pipelines?q=main&status=active&sort=name&group=flat')
+    const w = mountView()
+    await vi.waitFor(() => expect(w.find('.plines-page').attributes('aria-busy')).toBe('false'))
+    failing = true
+    await vi.advanceTimersByTimeAsync(5000)
+    await vi.waitFor(() => expect(w.find('[data-testid="stale-demo/main"]').exists()).toBe(true))
+    expect(w.find('.p-card').text()).toContain('运行中')
+    expect(w.find('.p-card').text()).not.toContain('未运行')
+    expect(w.find('[data-testid="pipelines-runtime-status"]').text()).toContain('数据已过期')
+    await w.find('[data-testid="view-list-btn"]').trigger('click')
+    await vi.waitFor(() => expect(w.find('.pipe-row').exists()).toBe(true))
+    expect(w.find('.pipe-row').text()).toContain('运行中')
+    expect(router.currentRoute.value.query).toMatchObject({ q: 'main', status: 'active', sort: 'name', group: 'flat', view: 'list' })
+    setLocale('en-US')
+    await vi.waitFor(() => expect(w.find('[data-testid="stale-demo/main"]').text()).toBe('Stale'))
   })
 
   it('按项目分组、折叠与平铺切换；项目筛选和组织方式同步到 URL', async () => {

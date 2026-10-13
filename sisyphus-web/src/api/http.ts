@@ -16,6 +16,8 @@ export { ApiError, NETWORK_ERROR_CODE }
 export type { ErrorBody, ValidationIssue } from './types'
 
 export interface HttpOptions {
+  /** 调用方生命周期结束时中止只读请求。 */
+  signal?: AbortSignal
   /** 请求体（JSON 序列化）。 */
   json?: unknown
   /** 是否附加 `Authorization: Bearer <PAT>`（默认按已注入 PAT 自动附加）。 */
@@ -112,6 +114,7 @@ export function createApiClient(): ApiClient {
       body,
       method,
       query,
+      signal,
     } = options
 
     const headersOut: Record<string, string> = {
@@ -126,6 +129,7 @@ export function createApiClient(): ApiClient {
         method: method ?? (json !== undefined || body !== undefined ? 'POST' : 'GET'),
         headers: headersOut,
         credentials,
+        signal,
         body: body ?? (json !== undefined ? JSON.stringify(json) : undefined),
       })
     } catch {

@@ -901,6 +901,10 @@
     "daysAgo": "{n} 天前"
   },
   "plines": {
+    "runtimeStale": "数据已过期，保留上次已知状态",
+    "runtimeStaleRow": "已过期",
+    "runtimeRefreshing": "正在刷新运行状态…",
+    "runtimeUnavailable": "运行状态暂不可用",
     "searchPlaceholder": "搜索流水线…",
     "projectFilter": "按项目筛选",
     "organizationMode": "流水线组织方式",
