@@ -9,6 +9,7 @@ import type { ProjectDetailResponse } from '@/api/types'
 import { i18n, setLocale } from '@/i18n'
 import { server } from '@/mocks/node'
 import { useAuthStore } from '@/stores/auth'
+import { NSelect } from 'naive-ui'
 
 const project = (effective_role: ProjectDetailResponse['effective_role'] = 'admin'): ProjectDetailResponse => ({
   id: 1,
@@ -127,5 +128,87 @@ describe('ProjectWorkspaceSettings 项目设置任务空间（#152）', () => {
     await vi.waitFor(() => expect(patchBody).toEqual({ scm_url: 'https://example.com/new.git', default_branch: 'develop' }))
     expect(wrapper.find('[data-testid="settings-basic"]').text()).toContain('已保存')
     expect(wrapper.find('[data-testid="settings-credentials"] input[type="password"]').exists()).toBe(true)
+  })
+
+  it('添加与移除成员保存整组权限，保留其余成员', async () => {
+    const assignments: unknown[] = []
+    server.use(
+      http.get('/api/v1/projects/demo/members', () => HttpResponse.json([
+        { user_id: 2, username: 'alice', role: 'admin' }, { user_id: 3, username: 'bob', role: 'viewer' },
+      ])),
+      http.get('/api/v1/users/directory', () => HttpResponse.json([
+        { id: 2, username: 'alice' }, { id: 3, username: 'bob' }, { id: 4, username: 'carol' },
+      ])),
+      http.put('/api/v1/projects/demo/members', async ({ request }) => {
+        const body = await request.json()
+        assignments.push(body)
+        return HttpResponse.json(body)
+      }),
+    )
+    mountSettings()
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="settings-member-bob"]').exists()).toBe(true))
+    await wrapper.findAllComponents(NSelect).find(select => select.attributes('data-testid') === 'settings-member-add')!.vm.$emit('update:value', 'carol')
+    await wrapper.get('[data-testid="settings-members-save"]').trigger('click')
+    await vi.waitFor(() => expect(assignments).toEqual([[
+      { username: 'alice', role: 'admin' }, { username: 'bob', role: 'viewer' }, { username: 'carol', role: 'viewer' },
+    ]]))
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="settings-member-carol"]').exists()).toBe(true))
+    await wrapper.get('[data-testid="settings-member-remove-bob"]').trigger('click')
+    await wrapper.get('[data-testid="settings-members-save"]').trigger('click')
+    await vi.waitFor(() => expect(assignments[1]).toEqual([
+      { username: 'alice', role: 'admin' }, { username: 'carol', role: 'viewer' },
+    ]))
+    expect(wrapper.text()).toContain('成员已保存')
+  })
+
+  it('保存后不回显 SCM 密码；空表单清除凭据，连接测试展示 head', async () => {
+    const credentials: unknown[] = []
+    server.use(
+      http.put('/api/v1/projects/demo/scm-credential', async ({ request }) => {
+        credentials.push(await request.json())
+        return new HttpResponse(null, { status: 204 })
+      }),
+      http.post('/api/v1/projects/demo/test-connection', () => HttpResponse.json({ head: 'deadbeefcafe' })),
+    )
+    mountSettings()
+    await wrapper.get('.n-input[name="settings-credential-username"] input').setValue('alice')
+    await wrapper.get('.n-input[name="settings-credential-password"] input').setValue('secret')
+    await wrapper.get('[data-testid="settings-credential-save"]').trigger('click')
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="settings-credentials"]').text()).toContain('凭据已保存'))
+    expect(credentials).toEqual([{ username: 'alice', password: 'secret' }])
+    expect((wrapper.get('input[type="password"]').element as HTMLInputElement).value).toBe('')
+    await wrapper.get('[data-testid="settings-credential-save"]').trigger('click')
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="settings-credentials"]').text()).toContain('凭据已清除'))
+    expect(credentials[1]).toEqual({ username: null, password: null })
+    await wrapper.get('[data-testid="settings-credential-test"]').trigger('click')
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="settings-credentials"]').text()).toContain('deadbeefcafe'))
+  })
+
+  it.each([false, true])('删除确认保护：拒绝=%s 时保留项目并展示原因，成功返回项目库', async (rejected) => {
+    let deletes = 0
+    useAuthStore().setAuthed({ username: 'admin', isAdmin: true })
+    server.use(http.delete('/api/v1/projects/demo', () => {
+      ++deletes
+      return rejected
+        ? HttpResponse.json({ code: 'CONFLICT', message: '仍有运行中的构建' }, { status: 409 })
+        : HttpResponse.json({ id: 71, project_name: 'demo', state: 'queued' }, { status: 202 })
+    }))
+    mountSettings()
+    await wrapper.get('[data-testid="settings-delete"]').trigger('click')
+    await vi.waitFor(() => expect(document.querySelector('.n-popconfirm__action')).toBeTruthy())
+    expect(document.querySelector('.n-popconfirm')?.textContent).toContain('demo')
+    ;(document.querySelector('.n-popconfirm__action button') as HTMLElement).click()
+    expect(deletes).toBe(0)
+    await vi.waitFor(() => expect(document.querySelector('.n-popconfirm__action')).toBeNull())
+    await wrapper.get('[data-testid="settings-delete"]').trigger('click')
+    await vi.waitFor(() => expect(document.querySelector('.n-popconfirm__action')).toBeTruthy())
+    ;(Array.from(document.querySelectorAll('.n-popconfirm__action button')).at(-1) as HTMLElement).click()
+    await vi.waitFor(() => expect(deletes).toBe(1))
+    if (rejected) {
+      await vi.waitFor(() => expect(wrapper.get('[data-testid="settings-danger"]').text()).toContain('仍有运行中的构建'))
+      expect(wrapper.find('[data-testid="settings-basic"]').exists()).toBe(true)
+    } else {
+      await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('projects'))
+    }
   })
 })

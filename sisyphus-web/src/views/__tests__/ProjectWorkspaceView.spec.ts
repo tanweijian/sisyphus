@@ -82,7 +82,7 @@ describe('ProjectWorkspaceView 项目交付工作台（#149/#150）', () => {
     wrapper = mount(WorkspaceWrapper, { attachTo: document.body, global: { plugins: [pinia, router, i18n] } })
   })
 
-  afterEach(() => { wrapper.unmount(); server.resetHandlers(); document.body.innerHTML = '' })
+  afterEach(() => { wrapper.unmount(); server.resetHandlers(); vi.useRealTimers(); vi.restoreAllMocks(); document.body.innerHTML = '' })
 
   it('旧 URL 是概览；只预览最近五条构建，流水线详情留在专属分区', async () => {
     await vi.waitFor(() => expect(wrapper.get('[data-testid="workspace-scm-badge"]').text()).toContain('GIT'))
@@ -111,6 +111,43 @@ describe('ProjectWorkspaceView 项目交付工作台（#149/#150）', () => {
     await vi.waitFor(() => expect(wrapper.find('[data-testid="project-pipelines"]').exists()).toBe(true))
   })
 
+  it('项目不可见时显示同形 404，并保留返回项目库入口', async () => {
+    server.use(http.get('/api/v1/projects/ghost', () => HttpResponse.json({ code: 'NOT_FOUND' }, { status: 404 })))
+    await router.push('/projects/ghost')
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="project-workspace-notfound"]').exists()).toBe(true))
+    expect(wrapper.text()).toContain('项目不存在或无权访问')
+    expect(wrapper.get('[data-testid="project-workspace-notfound"] a').attributes('href')).toBe('/projects')
+  })
+
+  it('最近构建 live 刷新保留已知列表；局部失败可重试，行进入构建详情', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    let reads = 0
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const row = { number: 7, pipeline_name: 'main', status: 'running', trigger: 'manual', trigger_by: 'alice', attempt: 1, started_at: 1000, finished_at: null, cancelled_at: null, updated_at: 2000 }
+    server.use(http.get('/api/v1/projects/demo/builds', async () => {
+      if (++reads === 2) {
+        await gate
+        return HttpResponse.json({ code: 'INTERNAL', message: '刷新暂不可用' }, { status: 500 })
+      }
+      return HttpResponse.json({ items: [row], total: 1, page: 1, limit: 5 })
+    }))
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="recent-build-main-7"]').exists()).toBe(true))
+    await vi.advanceTimersByTimeAsync(5000)
+    await vi.waitFor(() => expect(reads).toBe(2))
+    expect(wrapper.find('[data-testid="recent-build-main-7"]').exists()).toBe(true)
+    expect(wrapper.find('.card-skeleton').exists()).toBe(false)
+    release()
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="overview-builds-error"]').exists()).toBe(true))
+    expect(wrapper.find('[data-testid="recent-build-main-7"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="overview-builds-error"] button').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="overview-builds-error"]').exists()).toBe(false))
+    await wrapper.get('[data-testid="recent-build-main-7"]').trigger('click')
+    await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('build-detail'))
+    expect(router.currentRoute.value.params).toMatchObject({ name: 'demo', pipeline: 'main', number: '7' })
+  })
+
   it('四个项目子路由均可深链并共享项目标题区', async () => {
     for (const [path, testId] of [['/projects/demo', 'project-overview'], ['/projects/demo/pipelines', 'project-pipelines'], ['/projects/demo/builds', 'project-builds'], ['/projects/demo/settings', 'project-settings']] as const) {
       await router.push(path)
@@ -119,6 +156,28 @@ describe('ProjectWorkspaceView 项目交付工作台（#149/#150）', () => {
       expect(wrapper.find('.workspace-section-heading').exists()).toBe(false)
       expect(wrapper.find('[data-testid="workspace-refresh"]').exists()).toBe(testId !== 'project-overview')
     }
+  })
+
+  it('设置中自降权限后回读有效角色，收起管理区与新建入口', async () => {
+    let downgraded = false
+    server.use(
+      http.get('/api/v1/projects/demo', () => HttpResponse.json({ ...project, effective_role: downgraded ? 'viewer' : 'admin' })),
+      http.get('/api/v1/projects/demo/members', () => HttpResponse.json([{ user_id: 2, username: 'alice', role: 'admin' }])),
+      http.get('/api/v1/users/directory', () => HttpResponse.json([{ id: 2, username: 'alice' }])),
+      http.put('/api/v1/projects/demo/members', async ({ request }) => {
+        const members = await request.json()
+        downgraded = true
+        return HttpResponse.json(members)
+      }),
+    )
+    await router.push('/projects/demo/settings')
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="settings-member-alice"]').exists()).toBe(true))
+    await wrapper.getComponent(NSelect).vm.$emit('update:value', 'viewer')
+    await wrapper.get('[data-testid="settings-members-save"]').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="settings-members"]').exists()).toBe(false))
+    expect(wrapper.find('[data-testid="settings-credentials"]').exists()).toBe(false)
+    expect(document.querySelector('[data-testid="workspace-new-pipeline"]')).toBeNull()
+    expect(wrapper.find('[data-testid="settings-basic-edit"]').exists()).toBe(false)
   })
 
   it('流水线名称搜索与状态筛选由 URL 恢复，切换项目时不继承旧筛选', async () => {

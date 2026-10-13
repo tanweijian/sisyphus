@@ -7,7 +7,7 @@ import { http, HttpResponse } from 'msw'
 
 import App from '@/AppShell.vue'
 import PipelinesView from '@/views/PipelinesView.vue'
-import ProjectDetailView from '@/views/ProjectDetailView.vue'
+import ProjectWorkspaceView from '@/views/ProjectWorkspaceView.vue'
 import PipelineEditorView from '@/views/PipelineEditorView.vue'
 import { i18n, setLocale } from '@/i18n'
 import { server } from '@/mocks/node'
@@ -53,7 +53,10 @@ describe('新建流水线真实页面闭环（#120）', () => {
         { path: '/admin/audit', name: 'admin-audit', component: { template: '<div />' } },
         { path: '/admin/upgrade', name: 'admin-upgrade', component: { template: '<div />' } },
         { path: '/admin/users', name: 'admin-users', component: { template: '<div />' } },
-        { path: '/projects/:name', name: 'project-detail', component: ProjectDetailView },
+        { path: '/projects/:name', name: 'project-detail', component: ProjectWorkspaceView },
+        { path: '/projects/:name/pipelines', name: 'project-pipelines', component: ProjectWorkspaceView },
+        { path: '/projects/:name/builds', name: 'project-builds', component: ProjectWorkspaceView },
+        { path: '/projects/:name/settings', name: 'project-settings', component: ProjectWorkspaceView },
         { path: '/projects/:name/pipelines/:pipeline', name: 'pipeline-edit', component: PipelineEditorView },
         { path: '/projects/:name/pipelines/:pipeline/builds', name: 'build-list', component: { template: '<div />' } },
         { path: '/projects/:name/pipelines/:pipeline/builds/:number', name: 'build-detail', component: { template: '<div />' } },
@@ -88,8 +91,8 @@ describe('新建流水线真实页面闭环（#120）', () => {
 
   it.each([
     ['/pipelines?group=flat', '[data-testid="topbar-cta"]', 'flow-global'],
-    ['/projects/web-app?tab=pipelines', '[data-testid="new-pipeline-btn"]', 'flow-project'],
-    ['/projects/web-app?tab=pipelines', '[data-testid="pipeline-empty-create-btn"]', 'flow-empty'],
+    ['/projects/web-app/pipelines?search=main', '[data-testid="workspace-new-pipeline"]', 'flow-project'],
+    ['/projects/web-app/pipelines', '[data-testid="workspace-new-pipeline"]', 'flow-empty'],
   ])('%s 的真实入口 %s 首存创建、续存和来源返回', async (source, selector, name) => {
     if (name === 'flow-empty') {
       server.use(http.get('/api/v1/pipelines', () => HttpResponse.json({ items: [], total: 0 })))
@@ -132,6 +135,20 @@ describe('新建流水线真实页面闭环（#120）', () => {
     await vi.waitFor(() => expect(document.querySelector('[data-testid="unsaved-discard"]')).toBeTruthy())
     ;(document.querySelector('[data-testid="unsaved-discard"]') as HTMLElement).click()
     await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/pipelines?group=flat'))
+  })
+
+  it.each(['cancel', 'close', 'escape', 'back'])('工作台新建弹窗 %s 关闭保留来源查询与键盘焦点', async (action) => {
+    const source = '/projects/web-app/pipelines?search=main&status=other'
+    await mountAt(source)
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="workspace-new-pipeline"]').exists()).toBe(true))
+    await wrapper.get('[data-testid="workspace-new-pipeline"]').trigger('click')
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="new-pipeline-dialog"]')).toBeTruthy())
+    if (action === 'back') router.back()
+    else if (action === 'escape') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    else (document.querySelector(action === 'cancel' ? '[data-testid="new-pipeline-cancel"]' : '.n-modal .n-base-close') as HTMLElement).click()
+    await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe(source))
+    if (action !== 'back') await vi.waitFor(() => expect(document.activeElement).toBe(wrapper.get('[data-testid="workspace-new-pipeline"]').element))
+    expect(writes).toHaveLength(0)
   })
 
   it('同名预检留在对话框，只有主动打开才进入已有流水线且不写入', async () => {
@@ -295,9 +312,9 @@ describe('新建流水线真实页面闭环（#120）', () => {
       http.get('/api/v1/projects/web-app/members', () => HttpResponse.json({ code: 'INTERNAL' }, { status: 500 })),
     )
     await mountAt('/projects/web-app', false)
-    await vi.waitFor(() => expect(wrapper.find('[data-testid="project-title"]').exists()).toBe(true))
-    await vi.waitFor(() => expect(wrapper.find('[data-testid="new-pipeline-btn"]').exists()).toBe(true))
-    await enterDraft('[data-testid="new-pipeline-btn"]', 'flow-independent-permission')
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="workspace-project-title"]').exists()).toBe(true))
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="workspace-new-pipeline"]').exists()).toBe(true))
+    await enterDraft('[data-testid="workspace-new-pipeline"]', 'flow-independent-permission')
     expect(router.currentRoute.value.params.name).toBe('web-app')
   })
 
@@ -344,15 +361,15 @@ describe('新建流水线真实页面闭环（#120）', () => {
         : HttpResponse.json({ code: 'INTERNAL', message: '暂不可用' }, { status: 500 })
     }))
     await mountAt('/projects/web-app', false)
-    await vi.waitFor(() => expect(wrapper.find('[data-testid="project-detail-retry"]').exists()).toBe(true))
-    expect(wrapper.find('[data-testid="new-pipeline-btn"]').exists()).toBe(false)
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="project-workspace-retry"]').exists()).toBe(true))
+    expect(wrapper.find('[data-testid="workspace-new-pipeline"]').exists()).toBe(false)
     recover = true
-    await wrapper.get('[data-testid="project-detail-retry"]').trigger('click')
-    await vi.waitFor(() => expect(wrapper.find('[data-testid="new-pipeline-btn"]').exists()).toBe(true))
+    await wrapper.get('[data-testid="project-workspace-retry"]').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="workspace-new-pipeline"]').exists()).toBe(true))
     expect(detailRequests).toBe(2)
   })
 
-  it('详情有效角色为 viewer 时，两个项目内入口都不可见', async () => {
+  it('详情有效角色为 viewer 时，工作台新建入口不可见', async () => {
     server.use(
       http.get('/api/v1/projects/web-app', () => HttpResponse.json({
         id: 1, name: 'web-app', scm_type: 'git', scm_url: '', default_branch: 'main',
@@ -360,10 +377,9 @@ describe('新建流水线真实页面闭环（#120）', () => {
       })),
       http.get('/api/v1/pipelines', () => HttpResponse.json({ items: [], total: 0 })),
     )
-    await mountAt('/projects/web-app', false)
-    await vi.waitFor(() => expect(wrapper.find('[data-testid="pipelines-empty"]').exists()).toBe(true))
-    expect(wrapper.find('[data-testid="new-pipeline-btn"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="pipeline-empty-create-btn"]').exists()).toBe(false)
+    await mountAt('/projects/web-app/pipelines', false)
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="project-pipelines"]').exists()).toBe(true))
+    expect(wrapper.find('[data-testid="workspace-new-pipeline"]').exists()).toBe(false)
   })
 
   it('412 后可原地改名，保留编排内容并用条件请求创建新名称', async () => {

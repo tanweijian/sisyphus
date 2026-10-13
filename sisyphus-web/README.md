@@ -29,6 +29,9 @@ rust-embed 内嵌该目录产物对外提供静态服务与 SPA fallback（relea
   在 Vue effect scope 内自动释放。相同 scope 共用在途读取和缓存，最后一个
   消费者释放时取消请求并清理。模块负责四路有界读取、统计/可选详情映射、
   五秒活跃行刷新、可见性暂停、失败保留与过期标记，页面保留展示及写动作。
+  全局 `PipelinesView` 与项目 `ProjectWorkspacePipelines` 是运行行的消费者；
+  旧 `ProjectDetailView` 已按 ADR-0028 移除。概览最近构建和构建页分页读取
+  是独立的构建列表契约，不派生 Pipeline 运行行。
 - `src/views/`：12 页 IA + 登录 + 初始化引导（页面实现归各页面票）。
 - `src/components/`：页面组件（侧栏、轨道、表单、日志流等，页面票落地）。
 - `src/router/`：路由表（ADR-0020 12 页 IA）+ 守卫（会话恢复 `/auth/me`
@@ -72,6 +75,10 @@ rust-embed 内嵌该目录产物对外提供静态服务与 SPA fallback（relea
   数据往返由 Rust `web_handshake.rs` 进程内 oneshot 兜底。本地跳过 chromium
   下载可用 `SMOKE_CHROMIUM_EXECUTABLE` 指向系统 Chrome/Edge。CI 在 `build`
   后 `npx playwright install --with-deps chromium` 再跑（见 `.github/workflows/ci.yml`）。
+- `node scripts/pipeline-runtime-benchmark.mjs BEFORE_URL AFTER_URL OUTPUT_JSON`：
+  对两套生产预览测首个可用行、初载请求与五分钟轮询；沿用 smoke 的构建产物
+  拦截缝，浏览器时钟加速，不加入产品遥测。复跑与实测结果见
+  [运行快照验收记录](../docs/specs/pipeline-runtime-snapshot-acceptance.md)。
 
 ### i18n chunk 体积基线
 

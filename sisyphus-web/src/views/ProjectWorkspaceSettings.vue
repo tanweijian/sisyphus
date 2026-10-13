@@ -97,6 +97,7 @@ async function saveMembers(): Promise<void> {
     if (newMember.value) assignments.push({ username: newMember.value, role: newRole.value })
     members.value = await projectsApi.replaceMembers(props.project.name, assignments)
     newMember.value = ''; memberSuccess.value = t('projects.membersSaved')
+    emit('project-updated')
   } catch (err) { membersError.value = describeSubmitError(err) }
   finally { memberSaving.value = false }
 }

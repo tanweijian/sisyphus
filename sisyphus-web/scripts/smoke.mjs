@@ -25,6 +25,7 @@
 import { existsSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
 import http from 'node:http'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -100,7 +101,7 @@ const pipelineDef = {
   operator: 'admin',
   updated_at: 0,
 }
-const buildDetail = {
+export const buildDetail = {
   number: 1,
   pipeline_name: 'release',
   status: 'succeeded',
@@ -156,7 +157,7 @@ const pipelineList = {
   items: [{ project: 'demo', pipeline: 'release', updated_at: 0 }],
   total: 1,
 }
-const pipelineStats = {
+export const pipelineStats = {
   window: 20,
   total_builds: 1,
   terminal_count: 1,
@@ -224,7 +225,7 @@ const overviewSnapshot = {
  *  - authed=false（新库）：`/auth/me`→401（未登录），`/auth/setup-status`→true
  *    （引导需要——受保护页守卫据此重定向 `/setup`，
  *    ADR-0010）。 */
-function mockApi(authed, setupNeeded = !authed) {
+export function mockApi(authed, setupNeeded = !authed) {
   return async (route) => {
     const url = new URL(route.request().url())
     const p = url.pathname
@@ -727,7 +728,7 @@ async function main() {
   process.exit(failed.length ? 1 : 0)
 }
 
-main().catch((err) => {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().catch((err) => {
   console.error('smoke 运行失败：', err)
   process.exit(1)
 })

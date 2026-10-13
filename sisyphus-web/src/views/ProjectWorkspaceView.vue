@@ -177,7 +177,7 @@ watch(projectName, (name, previousName) => {
           v-if="project.effective_role === 'admin'"
           type="primary"
           data-testid="workspace-new-pipeline"
-          @click="router.replace({ query: { ...route.query, create: '1' } })"
+          @click="router.push({ query: { ...route.query, create: '1' } })"
         >
           {{ t('workspace.newPipeline') }}
         </n-button>
