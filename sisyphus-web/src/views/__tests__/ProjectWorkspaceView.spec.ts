@@ -188,6 +188,7 @@ describe('ProjectWorkspaceView 项目交付工作台（#149/#150）', () => {
   it('默认按需关注、运行中、排队中、其余排序，同组按名称排序', async () => {
     await router.push('/projects/demo/pipelines')
     await vi.waitFor(() => expect(wrapper.findAll('[data-testid^="workspace-pipeline-"]')).toHaveLength(7))
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="project-pipelines"]').attributes('aria-busy')).toBe('false'))
 
     expect(wrapper.findAll('[data-testid^="workspace-pipeline-"]').map((row) =>
       row.attributes('data-testid')?.replace('workspace-pipeline-', '') ?? '',

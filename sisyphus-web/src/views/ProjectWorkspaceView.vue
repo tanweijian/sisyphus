@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { NAlert, NButton, NIcon, NSkeleton } from 'naive-ui'
@@ -34,6 +34,7 @@ const error = ref('')
 const notFound = ref(false)
 const refreshToken = ref(0)
 const showCreate = computed(() => route.query.create === '1')
+let projectRequestSequence = 0
 
 const scmLabel = computed(() => {
   const type = project.value?.scm_type
@@ -42,17 +43,23 @@ const scmLabel = computed(() => {
 })
 
 async function loadProject(): Promise<void> {
-  loading.value = true
+  const sequence = ++projectRequestSequence
+  // Keep the active section mounted during a manual refresh so its snapshot
+  // can retain known rows and display partial failures.
+  loading.value = project.value == null
   error.value = ''
   notFound.value = false
   try {
-    project.value = await projectsApi.get(projectName.value)
+    const result = await projectsApi.get(projectName.value)
+    if (sequence !== projectRequestSequence) return
+    project.value = result
   } catch (err) {
+    if (sequence !== projectRequestSequence) return
     project.value = null
     if (err instanceof ApiError && err.status === 404) notFound.value = true
     else error.value = describeSubmitError(err)
   } finally {
-    loading.value = false
+    if (sequence === projectRequestSequence) loading.value = false
   }
 }
 
@@ -94,7 +101,9 @@ const sectionComponent = computed(() => {
 })
 
 onMounted(() => void loadProject())
+onBeforeUnmount(() => { ++projectRequestSequence })
 watch(projectName, (name, previousName) => {
+  project.value = null
   if (previousName && name !== previousName && route.name === 'project-pipelines') {
     const query = { ...route.query }
     delete query.search
