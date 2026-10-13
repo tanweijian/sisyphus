@@ -27,7 +27,9 @@ rust-embed 内嵌该目录产物对外提供静态服务与 SPA fallback（relea
   `createPipelineRuntimeSnapshot(scope)` 接收全局或项目 scope（支持响应式切换），
   返回只读 `state`、全量 `refresh`、单行 `refreshRow` 和幂等 `dispose`；
   在 Vue effect scope 内自动释放。相同 scope 共用在途读取和缓存，最后一个
-  消费者释放时取消请求并清理。模块负责四路有界读取、统计/可选详情映射、
+  消费者释放时取消请求并清理。模块分别限制统计与详情各最多四路读取，
+  慢详情不阻塞其它行的统计或轮询；同一构建的已知详情保留到新详情读取成功。
+  项目 scope 仅提供摘要，全局 scope 按需补充运行/失败详情。模块负责数据映射、
   五秒活跃行刷新、可见性暂停、失败保留与过期标记，页面保留展示及写动作。
   全局 `PipelinesView` 与项目 `ProjectWorkspacePipelines` 是运行行的消费者；
   旧 `ProjectDetailView` 已按 ADR-0028 移除。概览最近构建和构建页分页读取

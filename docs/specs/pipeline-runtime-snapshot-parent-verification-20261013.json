@@ -1,0 +1,136 @@
+{
+  "scenario": {
+    "pipelines": 20,
+    "liveRows": [
+      "p00 running",
+      "p01 queued"
+    ],
+    "initialLatencyMs": 100,
+    "slowStats": "p03 1200ms",
+    "visiblePollingWindowMs": 300000,
+    "clock": "Playwright accelerated, actual page timers and HTTP requests"
+  },
+  "results": [
+    {
+      "revision": "before",
+      "scope": "global",
+      "live": false,
+      "firstUsableRowMs": 1462,
+      "initialCompleteMs": 1480,
+      "initialRequests": 24,
+      "initialRuntimeRequests": 21,
+      "fiveMinutePollingRequests": 0,
+      "pollingByEndpoint": {}
+    },
+    {
+      "revision": "before",
+      "scope": "global",
+      "live": true,
+      "firstUsableRowMs": 1460,
+      "initialCompleteMs": 1479,
+      "initialRequests": 25,
+      "initialRuntimeRequests": 22,
+      "fiveMinutePollingRequests": 180,
+      "pollingByEndpoint": {
+        "/api/v1/projects/demo/pipelines/p00/stats": 60,
+        "/api/v1/projects/demo/pipelines/p01/stats": 60,
+        "/api/v1/projects/demo/pipelines/p00/builds/1": 60
+      }
+    },
+    {
+      "revision": "before",
+      "scope": "project",
+      "live": false,
+      "firstUsableRowMs": 1454,
+      "initialCompleteMs": 1460,
+      "initialRequests": 23,
+      "initialRuntimeRequests": 21,
+      "fiveMinutePollingRequests": 0,
+      "pollingByEndpoint": {}
+    },
+    {
+      "revision": "before",
+      "scope": "project",
+      "live": true,
+      "firstUsableRowMs": 1453,
+      "initialCompleteMs": 1459,
+      "initialRequests": 23,
+      "initialRuntimeRequests": 21,
+      "fiveMinutePollingRequests": 1260,
+      "pollingByEndpoint": {
+        "/api/v1/pipelines": 60,
+        "/api/v1/projects/demo/pipelines/p00/stats": 60,
+        "/api/v1/projects/demo/pipelines/p01/stats": 60,
+        "/api/v1/projects/demo/pipelines/p02/stats": 60,
+        "/api/v1/projects/demo/pipelines/p03/stats": 60,
+        "/api/v1/projects/demo/pipelines/p04/stats": 60,
+        "/api/v1/projects/demo/pipelines/p05/stats": 60,
+        "/api/v1/projects/demo/pipelines/p06/stats": 60,
+        "/api/v1/projects/demo/pipelines/p07/stats": 60,
+        "/api/v1/projects/demo/pipelines/p08/stats": 60,
+        "/api/v1/projects/demo/pipelines/p09/stats": 60,
+        "/api/v1/projects/demo/pipelines/p10/stats": 60,
+        "/api/v1/projects/demo/pipelines/p11/stats": 60,
+        "/api/v1/projects/demo/pipelines/p12/stats": 60,
+        "/api/v1/projects/demo/pipelines/p13/stats": 60,
+        "/api/v1/projects/demo/pipelines/p14/stats": 60,
+        "/api/v1/projects/demo/pipelines/p15/stats": 60,
+        "/api/v1/projects/demo/pipelines/p16/stats": 60,
+        "/api/v1/projects/demo/pipelines/p17/stats": 60,
+        "/api/v1/projects/demo/pipelines/p18/stats": 60,
+        "/api/v1/projects/demo/pipelines/p19/stats": 60
+      }
+    },
+    {
+      "revision": "after",
+      "scope": "global",
+      "live": false,
+      "firstUsableRowMs": 339,
+      "initialCompleteMs": 1446,
+      "initialRequests": 24,
+      "initialRuntimeRequests": 21,
+      "fiveMinutePollingRequests": 0,
+      "pollingByEndpoint": {}
+    },
+    {
+      "revision": "after",
+      "scope": "global",
+      "live": true,
+      "firstUsableRowMs": 356,
+      "initialCompleteMs": 1432,
+      "initialRequests": 25,
+      "initialRuntimeRequests": 22,
+      "fiveMinutePollingRequests": 180,
+      "pollingByEndpoint": {
+        "/api/v1/projects/demo/pipelines/p00/stats": 60,
+        "/api/v1/projects/demo/pipelines/p01/stats": 60,
+        "/api/v1/projects/demo/pipelines/p00/builds/1": 60
+      }
+    },
+    {
+      "revision": "after",
+      "scope": "project",
+      "live": false,
+      "firstUsableRowMs": 355,
+      "initialCompleteMs": 1473,
+      "initialRequests": 23,
+      "initialRuntimeRequests": 21,
+      "fiveMinutePollingRequests": 0,
+      "pollingByEndpoint": {}
+    },
+    {
+      "revision": "after",
+      "scope": "project",
+      "live": true,
+      "firstUsableRowMs": 355,
+      "initialCompleteMs": 1466,
+      "initialRequests": 23,
+      "initialRuntimeRequests": 21,
+      "fiveMinutePollingRequests": 120,
+      "pollingByEndpoint": {
+        "/api/v1/projects/demo/pipelines/p00/stats": 60,
+        "/api/v1/projects/demo/pipelines/p01/stats": 60
+      }
+    }
+  ]
+}

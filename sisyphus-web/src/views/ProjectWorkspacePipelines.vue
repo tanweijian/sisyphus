@@ -6,7 +6,7 @@ import { NAlert, NEmpty, NInput, NSelect, NSkeleton } from 'naive-ui'
 
 import type { ProjectDetailResponse } from '@/api/types'
 import { createPipelineRuntimeSnapshot, type PipelineRuntimeRow as Row } from '@/composables/pipelineRuntimeSnapshot'
-import { relativeAge, relativeAgeKey, statusBadgeClass } from '@/utils/format'
+import { formatDateTime, relativeAge, relativeAgeKey, statusBadgeClass } from '@/utils/format'
 
 const props = defineProps<{ project: ProjectDetailResponse; refreshToken?: number }>()
 const { t } = useI18n()
@@ -97,7 +97,13 @@ function openBuilds(row: Row): void { void router.push({ name: 'build-list', par
         @keydown.enter="openBuilds(row)"
         @keydown.space.prevent="openBuilds(row)"
       >
-        <span class="pipeline-name"><strong>{{ row.pipeline }}</strong><small v-if="row.stale" class="row-error" :title="row.error ?? undefined">{{ t('workspace.partialUpdate') }}</small></span>
+        <span class="pipeline-name">
+          <strong>{{ row.pipeline }}</strong>
+          <small v-if="row.stale" class="row-error" :title="row.error ?? undefined">{{ t('workspace.partialUpdate') }}</small>
+          <small v-if="row.stale && row.updatedAt != null">
+            <time :datetime="new Date(row.updatedAt).toISOString()">{{ t('workspace.updatedAt', { time: formatDateTime(row.updatedAt) }) }}</time>
+          </small>
+        </span>
         <span class="pipeline-status"><span class="badge" :class="statusBadgeClass(row.latest?.status ?? '')">{{ label(row) }}</span></span>
         <span class="pipeline-latest">{{ row.latest ? `#${row.latest.number} · ${relative(row.latest.finished_at ?? row.latest.started_at)}` : '—' }}</span>
       </div>
@@ -115,7 +121,8 @@ function openBuilds(row: Row): void { void router.push({ name: 'build-list', par
 .pipeline-row { padding: 12px 6px; border-top: 1px solid var(--sisy-color-border); cursor: pointer; }
 .pipeline-row:focus-visible { outline: 2px solid var(--sisy-color-primary); outline-offset: 2px; }
 .pipeline-name { color: var(--sisy-color-primary); text-align: left; }
-.pipeline-name small { display: block; color: var(--sisy-color-danger); margin-top: 3px; }
+.pipeline-name small { display: block; margin-top: 3px; }
+.pipeline-name .row-error { color: var(--sisy-color-danger); }
 .pipeline-latest, small { color: var(--sisy-color-text-3); font-size: 12px; }
 @media (max-width: 767px) { .pipeline-toolbar { grid-template-columns: 1fr; } .pipeline-head { display: none; } .pipeline-row { grid-template-columns: 1fr auto; } .pipeline-latest { grid-column: 1 / -1; } }
 </style>

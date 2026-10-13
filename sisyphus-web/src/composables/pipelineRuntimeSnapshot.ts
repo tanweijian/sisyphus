@@ -61,6 +61,21 @@ function detailInfo(detail: BuildDetailResponse) {
   }
 }
 
+function createReadLimiter() {
+  let active = 0
+  const waiting: (() => void)[] = []
+  return async <T>(operation: () => Promise<T>): Promise<T> => {
+    if (active >= CONCURRENCY) await new Promise<void>(resolve => waiting.push(resolve))
+    else ++active
+    try { return await operation() }
+    finally {
+      const next = waiting.shift()
+      if (next) next()
+      else --active
+    }
+  }
+}
+
 /** A scope owns the cache, network budget and lifecycle; duplicate consumers share it.
  * Last release removes the cache, so no data survives a navigation/auth boundary.
  */
@@ -71,14 +86,16 @@ function createScope(scope: PipelineRuntimeScope) {
   let disposed = false
   let generation = 0
   let controller = new AbortController()
-  let active = 0
+  // Optional details have a separate budget so they cannot hold up inventory statistics.
+  const readStats = createReadLimiter()
+  const readDetail = createReadLimiter()
   let pending = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let fullRead: Promise<void> | undefined
+  let inventoryPending = false
   let initialReadError: string | null = null
   const inFlight = new Map<string, Promise<void>>()
   const targetedReads = new Map<string, Promise<void>>()
-  const waiting: (() => void)[] = []
 
   function publish(patch: Partial<PipelineRuntimeState>) {
     if (disposed) return
@@ -88,18 +105,13 @@ function createScope(scope: PipelineRuntimeScope) {
   function schedule() {
     if (timer !== undefined) clearTimeout(timer)
     timer = undefined
-    if (disposed || pending > 0 || fullRead || document.visibilityState === 'hidden' || !state.value.rows.some(isLive)) return
-    timer = setTimeout(() => { timer = undefined; void refreshLive() }, POLL_MS)
-  }
-  async function bounded<T>(operation: () => Promise<T>): Promise<T> {
-    if (active >= CONCURRENCY) await new Promise<void>(resolve => waiting.push(resolve))
-    else ++active
-    try { return await operation() }
-    finally {
-      const next = waiting.shift()
-      if (next) next()
-      else --active
-    }
+    if (disposed || inventoryPending || document.visibilityState === 'hidden' || !state.value.rows.some(isLive)) return
+    timer = setTimeout(() => {
+      timer = undefined
+      void refreshLive()
+      // A held optional detail must not control the next tick for other rows.
+      schedule()
+    }, POLL_MS)
   }
   function replace(row: PipelineRuntimeRow, version: number) {
     if (disposed || version !== generation) return
@@ -107,6 +119,7 @@ function createScope(scope: PipelineRuntimeScope) {
       loading: row.available ? false : state.value.loading,
       error: row.available ? null : state.value.error,
       updatedAt: row.available && !row.stale ? row.updatedAt : state.value.updatedAt })
+    schedule()
   }
   function readRow(key: PipelineKey): Promise<void> {
     const version = generation
@@ -116,27 +129,30 @@ function createScope(scope: PipelineRuntimeScope) {
     if (existing) return existing
     ++pending
     publish({ refreshing: true })
-    const read = bounded(async () => {
+    const read = (async () => {
       if (disposed || version !== generation) return
       const previous = state.value.rows.find(row => keyOf(row) === keyOf(key)) ?? emptyRow(key)
       try {
-        const stats = await pipelinesApi.stats(key.project, key.pipeline, WINDOW, signal)
+        const stats = await readStats(() => pipelinesApi.stats(key.project, key.pipeline, WINDOW, signal))
         if (disposed || version !== generation) return
         const latest = stats.latest_build == null ? null : Object.freeze({ ...stats.latest_build })
-        const row: PipelineRuntimeRow = { ...emptyRow(key), latest, total: stats.total_builds,
+        // Project workspace rows show summaries; only the global view displays runtime detail.
+        const needsDetail = scope.kind === 'global' && (latest?.status === 'running' || latest?.status === 'failed')
+        const retained = needsDetail && latest != null && previous.latest?.number === latest.number && previous.latest.status === latest.status
+          ? { progress: previous.progress, currentDurationMs: previous.currentDurationMs, currentStep: previous.currentStep,
+            stale: previous.stale, error: previous.error } : {}
+        const row: PipelineRuntimeRow = { ...emptyRow(key), ...retained, latest, total: stats.total_builds,
           rate: stats.success_rate == null ? null : `${stats.success_rate}%`, avgDurationMs: stats.avg_duration_ms,
           available: true, updatedAt: Date.now() }
         // Publish usable statistics before optional detail arrives; a slow detail cannot
         // hide the primary latest-build fact or the first usable row.
         replace(row, version)
-        if (latest?.status === 'running' || latest?.status === 'failed') {
+        if (needsDetail && latest != null) {
           try {
-            const detail = await buildsApi.detail(key.project, key.pipeline, latest.number, signal)
-            replace({ ...row, ...detailInfo(detail) }, version)
+            const detail = await readDetail(() => buildsApi.detail(key.project, key.pipeline, latest.number, signal))
+            replace({ ...row, ...detailInfo(detail), stale: false, error: null, updatedAt: Date.now() }, version)
           } catch (err) {
-            const retained = previous.latest?.number === latest.number && previous.latest.status === latest.status
-              ? { progress: previous.progress, currentDurationMs: previous.currentDurationMs, currentStep: previous.currentStep } : {}
-            replace({ ...row, ...retained, stale: true, error: describeSubmitError(err) }, version)
+            replace({ ...row, stale: true, error: describeSubmitError(err) }, version)
           }
         }
       } catch (err) {
@@ -149,7 +165,7 @@ function createScope(scope: PipelineRuntimeScope) {
           else publish({ error: describeSubmitError(err) })
         }
       }
-    }).finally(() => {
+    })().finally(() => {
       inFlight.delete(requestKey)
       --pending
       if (pending === 0 && !fullRead) publish({ refreshing: false })
@@ -165,6 +181,8 @@ function createScope(scope: PipelineRuntimeScope) {
     controller.abort()
     controller = new AbortController()
     initialReadError = null
+    inventoryPending = true
+    schedule()
     publish({ refreshing: true, error: null, loading: !state.value.rows.some(row => row.available) })
     fullRead = (async () => {
       try {
@@ -173,6 +191,7 @@ function createScope(scope: PipelineRuntimeScope) {
         const previous = new Map(state.value.rows.map(row => [keyOf(row), row]))
         const keys = list.items.filter(key => scope.kind === 'global' || key.project === scope.project)
         publish({ rows: Object.freeze(keys.map(key => previous.get(keyOf(key)) ?? emptyRow({ project: key.project, pipeline: key.pipeline }))) })
+        inventoryPending = false
         await Promise.all(keys.map(key => readRow(key)))
         if (disposed || version !== generation) return
         const usable = state.value.rows.some(row => row.available)
@@ -184,6 +203,7 @@ function createScope(scope: PipelineRuntimeScope) {
           loading: false, error: state.value.rows.some(row => row.available) ? null : reason })
       }
     })().finally(() => {
+      inventoryPending = false
       fullRead = undefined
       publish({ refreshing: pending > 0, loading: false })
       schedule()
@@ -191,7 +211,7 @@ function createScope(scope: PipelineRuntimeScope) {
     return fullRead
   }
   async function refreshLive() {
-    if (disposed || document.visibilityState === 'hidden' || fullRead) return
+    if (disposed || document.visibilityState === 'hidden' || inventoryPending) return
     await Promise.all(state.value.rows.filter(isLive).map(readRow))
     schedule()
   }

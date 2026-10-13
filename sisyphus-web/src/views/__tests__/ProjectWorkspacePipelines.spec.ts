@@ -104,6 +104,7 @@ describe('项目工作台流水线运行快照（#220）', () => {
   })
 
   it('手动刷新失败保留已知行、局部错误与 URL 筛选，重试后恢复', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-13T10:00:00.000Z'))
     let failing = false
     server.use(
       http.get('/api/v1/projects/demo/pipelines/main/stats', () =>
@@ -116,10 +117,13 @@ describe('项目工作台流水线运行快照（#220）', () => {
     render()
     await vi.waitFor(() => expect(wrapper.get('[data-testid="workspace-pipeline-main"]').text()).toContain('#7'))
     failing = true
+    clock.mockReturnValue(Date.parse('2026-10-13T11:00:00.000Z'))
     await wrapper.get('[data-testid="workspace-refresh"]').trigger('click')
     await vi.waitFor(() => expect(wrapper.get('[data-testid="workspace-pipeline-main"]').text()).toContain('部分更新失败'))
     expect(wrapper.get('[data-testid="workspace-pipeline-main"]').text()).toContain('#7')
     expect(wrapper.get('[data-testid="workspace-pipeline-main"]').text()).toContain('运行中')
+    expect(wrapper.get('[data-testid="workspace-pipeline-main"]').text()).toContain('上次成功更新')
+    expect(wrapper.get('[data-testid="workspace-pipeline-main"] time').attributes('datetime')).toBe('2026-10-13T10:00:00.000Z')
     expect(wrapper.find('[data-testid="project-pipelines-error"]').exists()).toBe(false)
     expect(router.currentRoute.value.query).toEqual({ search: 'main', status: 'running' })
     failing = false

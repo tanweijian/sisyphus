@@ -127,6 +127,78 @@ describe('Pipeline runtime snapshot public interface', () => {
     expect(runtime.state.value.rows.map(row => row.pipeline)).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'])
   })
 
+  it('makes every row usable while optional live details are still pending', async () => {
+    list(['a', 'b', 'c', 'd', 'e', 'f'])
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    server.use(
+      http.get('/api/v1/projects/demo/pipelines/:pipeline/stats', ({ params }) =>
+        HttpResponse.json(stats(['a', 'b', 'c', 'd'].includes(String(params.pipeline)) ? 'running' : 'succeeded'))),
+      http.get('/api/v1/projects/demo/pipelines/:pipeline/builds/1', async () => {
+        await gate
+        return HttpResponse.json({ status: 'running', attempt: 1, elapsed_ms: 1000, stages: [] })
+      }),
+    )
+    const runtime = snapshot()
+    const loaded = runtime.refresh()
+    try {
+      await vi.waitFor(() => expect(runtime.state.value.rows.filter(row => row.available)).toHaveLength(6))
+      expect(runtime.state.value.refreshing).toBe(true)
+    } finally { release(); await loaded }
+  })
+
+  it('continues polling other live rows while one optional detail is pending', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    list(['main', 'release'])
+    let status = 'queued'
+    let detailStarted = false
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    server.use(
+      http.get('/api/v1/projects/demo/pipelines/:pipeline/stats', ({ params }) =>
+        HttpResponse.json(stats(params.pipeline === 'main' ? 'running' : status))),
+      http.get('/api/v1/projects/demo/pipelines/:pipeline/builds/1', async ({ params }) => {
+        if (params.pipeline === 'main') { detailStarted = true; await gate }
+        return HttpResponse.json({ status: 'running', attempt: 1, elapsed_ms: 1000, stages: [] })
+      }),
+    )
+    const runtime = snapshot()
+    const loaded = runtime.refresh()
+    try {
+      await vi.waitFor(() => expect(runtime.state.value.rows.filter(row => row.available)).toHaveLength(2))
+      await vi.waitFor(() => expect(detailStarted).toBe(true))
+      status = 'running'
+      await vi.advanceTimersByTimeAsync(5000)
+      await vi.waitFor(() => expect(runtime.state.value.rows[1]?.latest?.status).toBe('running'))
+      status = 'succeeded'
+      await vi.advanceTimersByTimeAsync(5000)
+      await vi.waitFor(() => expect(runtime.state.value.rows[1]?.latest?.status).toBe('succeeded'))
+    } finally { release(); await loaded }
+  })
+
+  it('reads project summary rows without optional runtime details', async () => {
+    list(['main', 'release'])
+    let detailReads = 0
+    server.use(
+      http.get('/api/v1/projects/demo/pipelines/:pipeline/stats', ({ params }) =>
+        HttpResponse.json(stats(params.pipeline === 'main' ? 'running' : 'failed'))),
+      http.get('/api/v1/projects/demo/pipelines/:pipeline/builds/1', () => {
+        ++detailReads
+        return HttpResponse.json({ status: 'running', attempt: 1, elapsed_ms: 1000, stages: [] })
+      }),
+    )
+    const runtime = createPipelineRuntimeSnapshot({ kind: 'project', project: 'demo' })
+    instances.push(runtime)
+    await runtime.refresh()
+    expect(runtime.state.value.rows).toMatchObject([
+      { latest: { status: 'running' }, available: true, stale: false },
+      { latest: { status: 'failed' }, available: true, stale: false },
+    ])
+    await runtime.refreshRow({ project: 'demo', pipeline: 'main' })
+    expect(detailReads).toBe(0)
+  })
+
   it('reports page-level first-load failures including entirely permission-limited inventories', async () => {
     list()
     server.use(http.get('/api/v1/projects/demo/pipelines/main/stats', () =>
@@ -255,6 +327,39 @@ describe('Pipeline runtime snapshot public interface', () => {
     broken = false
     await runtime.refreshRow({ project: 'demo', pipeline: 'main' })
     expect(runtime.state.value.rows[0]).toMatchObject({ latest: { status: 'failed' }, progress: 33, currentStep: 'build / test', stale: false })
+  })
+
+  it('retains known detail and stale state until a same-build detail refresh succeeds', async () => {
+    list()
+    let mode = 'ready'
+    let waiting = false
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    server.use(
+      http.get('/api/v1/projects/demo/pipelines/main/stats', () => HttpResponse.json(stats('running'))),
+      http.get('/api/v1/projects/demo/pipelines/main/builds/1', async () => {
+        if (mode === 'failed') return HttpResponse.json({ code: 'INTERNAL', message: 'detail offline', detail: null }, { status: 500 })
+        if (mode === 'slow') { waiting = true; await gate }
+        return HttpResponse.json({ status: 'running', attempt: 1, elapsed_ms: 9000,
+          stages: [{ name: 'build', jobs: [
+            { name: 'compile', status: 'succeeded', attempt: 1 },
+            { name: 'test', status: 'running', attempt: 1 },
+          ] }],
+        })
+      }),
+    )
+    const runtime = snapshot()
+    await runtime.refresh()
+    mode = 'failed'
+    await runtime.refreshRow({ project: 'demo', pipeline: 'main' })
+    mode = 'slow'
+    const refreshed = runtime.refreshRow({ project: 'demo', pipeline: 'main' })
+    try {
+      await vi.waitFor(() => expect(waiting).toBe(true))
+      expect(runtime.state.value.rows[0]).toMatchObject({ latest: { status: 'running' }, progress: 50,
+        currentStep: 'build / test', currentDurationMs: 9000, stale: true, error: 'detail offline' })
+    } finally { release(); await refreshed }
+    expect(runtime.state.value.rows[0]).toMatchObject({ progress: 50, stale: false, error: null })
   })
 
   it('automatically follows queued-to-running progress and a targeted terminal update stops polling', async () => {

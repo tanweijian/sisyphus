@@ -60,7 +60,7 @@ try {
           })
           await page.goto(`${base}${scope === 'global' ? '/pipelines?group=flat' : '/projects/demo/pipelines'}`, { waitUntil: 'domcontentloaded' })
           await page.waitForFunction(() => window.__firstUsableRowMs != null)
-          const expected = 21 + (live && (revision === 'after' || scope === 'global') ? 1 : 0)
+          const expected = 21 + (live && scope === 'global' ? 1 : 0)
           const isRuntime = path => path === '/api/v1/pipelines' || /\/pipelines\/p\d+\/(stats|builds\/1)$/.test(path)
           while (requests.filter(isRuntime).length < expected || pending) await sleep(10)
           await page.waitForFunction(() => !document.querySelector('[data-testid="pipelines-skeleton"], [data-testid="pipelines-runtime-status"], [data-testid="project-pipelines-runtime-status"]'))
