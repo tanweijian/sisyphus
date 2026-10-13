@@ -320,6 +320,7 @@ function currentStepLabel(row: PipelineRow): string {
 }
 
 function latestRunText(row: PipelineRow): string {
+  if (!row.available) return t('plines.runtimeUnavailable')
   if (!row.latest) return t('plines.noRun')
   const age = relativeAge(row.latest.finished_at ?? row.latest.started_at)
   return `#${row.latest.number} · ${t(relativeAgeKey(age), { n: age.n })}`
@@ -752,7 +753,7 @@ function syncPipelineScrollbar(event: Event): void {
                 <svg v-else-if="row.latest?.status === 'queued'" class="status-live-hourglass" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M6 3h12M6 21h12M7 3c0 4 2 6 5 9-3 3-5 5-5 9M17 3c0 4-2 6-5 9 3 3 5 5 5 9" />
                 </svg>
-                {{ statusLabel(row.latest?.status) }}
+                {{ row.available ? statusLabel(row.latest?.status) : t('plines.runtimeUnavailable') }}
               </span>
             </div>
           <div v-if="row.latest?.status !== 'running' && row.latest?.status !== 'failed'" class="p-card-sub">

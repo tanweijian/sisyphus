@@ -257,6 +257,21 @@ describe('PipelinesView 流水线页（#105 定稿）', () => {
     await vi.waitFor(() => expect(w.find('[data-testid="stale-demo/main"]').text()).toBe('Stale'))
   })
 
+  it('首次局部统计失败的流水线在卡片和列表中显示不可用，不伪装成未运行', async () => {
+    mockList([{ project: 'demo', pipeline: 'main' }, { project: 'demo', pipeline: 'missing' }])
+    mockStats({ 'demo/main': statsBody({ number: 1, status: 'succeeded' }) })
+    const w = mountView()
+    await vi.waitFor(() => expect(w.find('.plines-page').attributes('aria-busy')).toBe('false'))
+    const card = w.findAll('.p-card').find(card => card.text().includes('missing'))!
+    expect(card.text()).toContain('运行状态暂不可用')
+    expect(card.text()).not.toContain('未运行')
+    await w.find('[data-testid="view-list-btn"]').trigger('click')
+    await vi.waitFor(() => expect(w.find('.pipe-row').exists()).toBe(true))
+    const row = w.findAll('.pipe-row').find(row => row.text().includes('missing'))!
+    expect(row.text()).toContain('运行状态暂不可用')
+    expect(row.text()).not.toContain('未运行')
+  })
+
   it('按项目分组、折叠与平铺切换；项目筛选和组织方式同步到 URL', async () => {
     mockList([
       { project: 'alpha', pipeline: 'main' },

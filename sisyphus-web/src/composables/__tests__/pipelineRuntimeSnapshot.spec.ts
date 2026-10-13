@@ -86,14 +86,15 @@ describe('Pipeline runtime snapshot public interface', () => {
     const second = snapshot()
     const loads = [first.refresh(), second.refresh()]
     await vi.waitFor(() => expect(reads).toBe(1))
-    loads.push(first.refreshRow({ project: 'demo', pipeline: 'main' }), second.refreshRow({ project: 'demo', pipeline: 'main' }))
     release()
     await Promise.all(loads)
     expect(reads).toBe(1)
     expect(first.state.value).toEqual(second.state.value)
+    await Promise.all([first.refreshRow({ project: 'demo', pipeline: 'main' }), second.refreshRow({ project: 'demo', pipeline: 'main' })])
+    expect(reads).toBe(2)
     first.dispose()
     await second.refreshRow({ project: 'demo', pipeline: 'main' })
-    expect(reads).toBe(2)
+    expect(reads).toBe(3)
   })
 
   it('bounds initial requests and keeps inventory order despite reversed response arrival', async () => {
@@ -126,7 +127,7 @@ describe('Pipeline runtime snapshot public interface', () => {
     expect(runtime.state.value.rows.map(row => row.pipeline)).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'])
   })
 
-  it('reports page-level first-load failures while permission-limited rows stay unavailable', async () => {
+  it('reports page-level first-load failures including entirely permission-limited inventories', async () => {
     list()
     server.use(http.get('/api/v1/projects/demo/pipelines/main/stats', () =>
       HttpResponse.json({ code: 'INTERNAL', message: 'initial read failed', detail: null }, { status: 500 })))
@@ -136,7 +137,7 @@ describe('Pipeline runtime snapshot public interface', () => {
     server.use(http.get('/api/v1/projects/demo/pipelines/main/stats', () =>
       HttpResponse.json({ code: 'FORBIDDEN', message: 'not permitted', detail: null }, { status: 403 })))
     await runtime.refresh()
-    expect(runtime.state.value.error).toBeNull()
+    expect(runtime.state.value.error).toBe('not permitted')
     expect(runtime.state.value.rows[0]).toMatchObject({ available: false, stale: true, error: 'not permitted' })
   })
 
@@ -314,5 +315,29 @@ describe('Pipeline runtime snapshot public interface', () => {
     list([])
     await runtime.refresh()
     expect(runtime.state.value).toMatchObject({ rows: [], loading: false, refreshing: false, error: null })
+  })
+
+  it('post-action targeted refresh supersedes a read started before the action committed', async () => {
+    list()
+    let reads = 0
+    let status = 'succeeded'
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    server.use(http.get('/api/v1/projects/demo/pipelines/main/stats', async () => {
+      const captured = status
+      if (++reads === 2) await gate
+      return HttpResponse.json(stats(captured, captured === 'queued' ? 2 : 1))
+    }))
+    const runtime = snapshot()
+    await runtime.refresh()
+    const beforeAction = runtime.refresh()
+    await vi.waitFor(() => expect(reads).toBe(2))
+    status = 'queued'
+    const afterAction = runtime.refreshRow({ project: 'demo', pipeline: 'main' })
+    const duplicate = runtime.refreshRow({ project: 'demo', pipeline: 'main' })
+    release()
+    await Promise.all([beforeAction, afterAction, duplicate])
+    expect(reads).toBe(3)
+    expect(runtime.state.value.rows[0]).toMatchObject({ latest: { number: 2, status: 'queued' }, stale: false })
   })
 })

@@ -1,7 +1,6 @@
 import { computed, getCurrentScope, onScopeDispose, shallowRef, watch, type Ref } from 'vue'
 import { buildsApi, pipelinesApi } from '@/api/client'
 import { describeSubmitError } from '@/api/errors'
-import { ApiError } from '@/api/http'
 import type { BuildDetailResponse } from '@/api/types'
 import { settledPercent } from '@/utils/format'
 
@@ -78,6 +77,7 @@ function createScope(scope: PipelineRuntimeScope) {
   let fullRead: Promise<void> | undefined
   let initialReadError: string | null = null
   const inFlight = new Map<string, Promise<void>>()
+  const targetedReads = new Map<string, Promise<void>>()
   const waiting: (() => void)[] = []
 
   function publish(patch: Partial<PipelineRuntimeState>) {
@@ -141,11 +141,10 @@ function createScope(scope: PipelineRuntimeScope) {
         }
       } catch (err) {
         if (disposed || version !== generation) return
-        // Permission-limited statistics remain unavailable on first load; an
-        // incidental 403/404 must never clear a previously known build.
-        const unavailable = err instanceof ApiError && (err.status === 403 || err.status === 404)
+        // Every failed read is unavailable/stale, including 403/404. If no row
+        // is usable after first load, the caller needs a page-level retry error.
         replace({ ...previous, stale: true, error: describeSubmitError(err) }, version)
-        if (!previous.available && !unavailable && !state.value.rows.some(row => row.available)) {
+        if (!previous.available && !state.value.rows.some(row => row.available)) {
           if (fullRead) initialReadError = describeSubmitError(err)
           else publish({ error: describeSubmitError(err) })
         }
@@ -196,6 +195,23 @@ function createScope(scope: PipelineRuntimeScope) {
     await Promise.all(state.value.rows.filter(isLive).map(readRow))
     schedule()
   }
+  function refreshRow(key: PipelineKey): Promise<void> {
+    if (disposed || !state.value.rows.some(row => keyOf(row) === keyOf(key))) return Promise.resolve()
+    const version = generation
+    const requestKey = `${version}:${keyOf(key)}`
+    const targeted = targetedReads.get(requestKey)
+    if (targeted) return targeted
+    // An action may have committed after an automatic/initial read started.
+    // Coalesce targeted callers, but never satisfy them with a pre-action read.
+    const previous = inFlight.get(requestKey)
+    const read = (async () => {
+      if (previous) await previous
+      if (disposed || version !== generation) return
+      await readRow(key)
+    })().finally(() => targetedReads.delete(requestKey))
+    targetedReads.set(requestKey, read)
+    return read
+  }
   function visibilityChanged() {
     if (document.visibilityState === 'hidden') schedule()
     else void refreshLive()
@@ -203,7 +219,7 @@ function createScope(scope: PipelineRuntimeScope) {
   document.addEventListener('visibilitychange', visibilityChanged)
   return {
     state, refresh,
-    refreshRow: (key: PipelineKey) => disposed || !state.value.rows.some(row => keyOf(row) === keyOf(key)) ? Promise.resolve() : readRow(key),
+    refreshRow,
     acquire: () => { ++consumers },
     release: () => {
       if (--consumers > 0) return
