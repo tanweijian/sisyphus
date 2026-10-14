@@ -1,5 +1,12 @@
 import type { BuildStorageView } from '@/api/types'
 
+/** Shared mutable storage capability used by setup and storage adapters. */
+export interface BuildStorageState {
+  effectiveStorage: BuildStorageView
+  savedStorage: BuildStorageView
+  savedCredentialsChanged: boolean
+}
+
 /** Mock validation stores only public fields and credential state. */
 export function storageCandidate(input: unknown, previous: BuildStorageView): { view: BuildStorageView; credentialsChanged: boolean } | null {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return null

@@ -20,7 +20,6 @@ import type {
   BuildAcceptedResponse,
   BuildListResponse,
   BuildSummaryResponse,
-  DeletionJobResponse,
   MemberAssignment,
   ProjectResponse,
   UpdateProjectRequest,
@@ -29,7 +28,6 @@ import type { Pipeline as ModelPipelineDef } from '@/model/pipeline'
 import { validatePipeline } from '@/model/validate'
 import * as db from './db'
 import { storageCandidate } from './buildStorage'
-import type { BuildStorageView } from '@/api/types'
 import {
   createMockPolicy,
   jsonError,
@@ -43,6 +41,7 @@ import { createAuthHandlers } from './adapters/auth'
 import { createProjectHandlers } from './adapters/projects'
 import { createAgentHandlers } from './adapters/agents'
 import { createAdminHandlers } from './adapters/admin'
+import { createArtifactHandlers, createBuildStorageState } from './adapters/artifacts'
 import {
   allDynamicSummaries,
   cancelBuild,
@@ -143,6 +142,24 @@ const adminFixtures = {
   serverVersion: db.SERVER_VERSION,
 }
 
+const artifactFixtures = {
+  demoS3Backend: db.DEMO_S3_BACKEND,
+  projectId: (name: string) => db.PROJECTS.find((project) => project.name === name)?.id ?? 0,
+  projectRoleOf: (user: string, name: string) => db.projectRoleOf(user, name),
+  buildSummaryAt: (project: string, pipeline: string, number: number) => db.buildSummaryAt(project, pipeline, number),
+  artifactSetsOf: (project: string, pipeline: string, number: number) => db.artifactSetsOf(project, pipeline, number),
+  artifactSetOf: (project: string, pipeline: string, number: number, setId: number) => db.artifactSetOf(project, pipeline, number, setId),
+  deleteArtifactSet: (project: string, pipeline: string, number: number, setId: number) => db.deleteArtifactSet(project, pipeline, number, setId),
+  artifactsOf: (project: string, pipeline: string, number: number) => db.artifactsOf(project, pipeline, number),
+  artifactDeletionJobsOf: (project: string) => db.artifactDeletionJobsOf(project),
+  retryArtifactDeletion: (project: string, id: number) => db.retryArtifactDeletion(project, id),
+  insertAudit: (actor: string, event: import('@/api/types').AuditEventDto, project: string | null, detail: Record<string, unknown> | null) => db.insertAudit(actor, event, project, detail),
+  buildDetailOf: (project: string, pipeline: string, number: number) => db.buildDetailOf(project, pipeline, number),
+  archiveStatusOf: (project: string, pipeline: string, number: number, job: string, attempt: number) => db.archiveStatusOf(project, pipeline, number, job, attempt),
+  logArchiveBacklog: (agent: string | null, offset: number) => db.logArchiveBacklog(agent, offset),
+  markLogArchiveLost: (jobId: number, attempt: number, reason: string, actor: string) => db.markLogArchiveLost(jobId, attempt, reason, actor),
+}
+
 /** fixture + 动态构建合并（同号动态优先——from_failed 重跑以动态态接管）。
  *  构建列表与统计端点共用的单一合并点。 */
 function mergedSummaries(project: string, pipeline: string): BuildSummaryResponse[] {
@@ -169,21 +186,14 @@ function mergedProjectSummaries(project: string): BuildSummaryResponse[] {
 }
 
 export function createHandlers(options: MockHandlerOptions) {
-  const authStorage = { effectiveStorage: { build_data_backend: options.demo ? 's3' : 'local', s3: options.demo ? { ...db.DEMO_S3_BACKEND, ca_path: null, credentials_configured: true } : null } as BuildStorageView, savedStorage: undefined as unknown as BuildStorageView, savedCredentialsChanged: false }
-  authStorage.savedStorage = structuredClone(authStorage.effectiveStorage)
-  const storageState = () => {
-    const pending_restart: string[] = []
-    if (authStorage.savedStorage.build_data_backend !== authStorage.effectiveStorage.build_data_backend) pending_restart.push('build_data_backend')
-    if (JSON.stringify(authStorage.savedStorage.s3) !== JSON.stringify(authStorage.effectiveStorage.s3) || authStorage.savedCredentialsChanged) pending_restart.push('s3')
-    const connection = authStorage.effectiveStorage.s3
-    return { configured: connection != null, ...(connection ? { config: { endpoint: connection.endpoint, region: connection.region, bucket: connection.bucket, prefix: connection.prefix, path_style: connection.path_style } } : {}), saved: authStorage.savedStorage, effective: authStorage.effectiveStorage, pending_restart, restart_required: pending_restart.length > 0 }
-  }
+  const authStorage = createBuildStorageState(options, artifactFixtures.demoS3Backend)
   const authState = { setupReady: false, setupStarted: false, setupBackend: 'unselected' as 'unselected' | 'sqlite' | 'postgresql', setupFailed: false, setupPostgres: { host: '', port: 5432, database: '', username: '', password: '', tls: 'verify-full', ca_path: '' }, setupAuthorized: false, setupCompleted: false }
   const h = {
     ...createAuthHandlers({ options, sessions, sessionUser, jsonError, sessionCookie: SESSION_COOKIE, state: authState, fixtures: authFixtures, initialization: { storage: authStorage, storageCandidate } }),
     ...createProjectHandlers({ fixtures: projectFixtures, sessionUser, guard: (request) => guard(options, request), jsonError, validationError, globalAdminGuard, projectAdminGuard, isErrorFixture, mergedSummaries }),
     ...createAgentHandlers({ fixtures: agentFixtures, guard: (request) => guard(options, request) }),
     ...createAdminHandlers({ fixtures: adminFixtures, guard: (request) => guard(options, request), globalAdminGuard, sessionUser }),
+    ...createArtifactHandlers({ options, fixtures: artifactFixtures, storage: authStorage, guard: (request) => guard(options, request), globalAdminGuard, projectAdminGuard, sessionUser, isErrorFixture, storageCandidate, dynamicDetail, dynamicArtifacts }),
     smtpSettingsGet: http.get('/api/v1/config/smtp', ({ request }) => {
       const denied = guard(options, request) ?? globalAdminGuard(request)
       return denied ?? HttpResponse.json(db.getSmtpSettings())
@@ -605,371 +615,6 @@ export function createHandlers(options: MockHandlerOptions) {
       },
     ),
 
-    artifactSets: http.get(
-      '/api/v1/projects/:name/pipelines/:pipeline/builds/:number/artifact-sets',
-      async ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        const name = String(params.name)
-        const pipeline = String(params.pipeline)
-        const number = Number(params.number)
-        await delay(120)
-        if (isErrorFixture(name)) {
-          return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-        }
-        if (db.buildSummaryAt(name, pipeline, number) == null) {
-          return jsonError(404, 'NOT_FOUND', '构建不存在')
-        }
-        return HttpResponse.json({ items: db.artifactSetsOf(name, pipeline, number) })
-      },
-    ),
-
-    artifactSetDelete: http.delete(
-      '/api/v1/projects/:name/pipelines/:pipeline/builds/:number/artifact-sets/:setId',
-      async ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        const name = String(params.name)
-        const pipeline = String(params.pipeline)
-        const number = Number(params.number)
-        const setId = Number(params.setId)
-        const adminDenied = projectAdminGuard(sessionUser(request) ?? 'admin', name)
-        if (adminDenied != null) return adminDenied
-        await delay(120)
-        const build = db.buildSummaryAt(name, pipeline, number)
-        if (build == null) return jsonError(404, 'NOT_FOUND', '构建不存在')
-        if (build.status === 'queued' || build.status === 'running') {
-          return jsonError(409, 'CONFLICT', '构建运行中/排队中，不可删除产物集')
-        }
-        if (!db.deleteArtifactSet(name, pipeline, number, setId)) {
-          return jsonError(404, 'NOT_FOUND', '产物集不存在')
-        }
-        const now = Date.now()
-        const projectId = db.PROJECTS.find((project) => project.name === name)?.id ?? 0
-        return HttpResponse.json(
-          {
-            id: 1_000_000 + setId,
-            project_id: projectId,
-            project_name: name,
-            scope: 'set',
-            state: 'queued',
-            pipeline_name: pipeline,
-            build_number: number,
-            set_id: setId,
-            attempts: 0,
-            last_error: null,
-            created_at: now,
-            updated_at: now,
-          } satisfies DeletionJobResponse,
-          { status: 202 },
-        )
-      },
-    ),
-
-    artifactSetFile: http.get(
-      '/api/v1/projects/:name/pipelines/:pipeline/builds/:number/artifact-sets/:setId/file',
-      ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        const name = String(params.name)
-        const pipeline = String(params.pipeline)
-        const number = Number(params.number)
-        const setId = Number(params.setId)
-        const set = db.artifactSetOf(name, pipeline, number, setId)
-        if (set == null) return jsonError(404, 'NOT_FOUND', '产物集不存在')
-        if (set.set.state !== 'ready') return jsonError(404, 'NOT_FOUND', '产物集不存在')
-        const path = new URL(request.url).searchParams.get('path')
-        const entry = set.entries.find((candidate) => candidate.path === path)
-        if (entry == null || entry.kind !== 'file') return jsonError(404, 'NOT_FOUND', '产物文件不存在')
-        if (entry.state !== 'ready') return jsonError(409, 'CONFLICT', '产物正文尚未就绪')
-        const filename = entry.path.split('/').pop() ?? 'artifact.bin'
-        return new HttpResponse(`demo artifact set ${setId}: ${entry.path}`, {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            'Content-Disposition': `attachment; filename="${filename}"`,
-          },
-        })
-      },
-    ),
-
-    artifacts: http.get(
-      '/api/v1/projects/:name/pipelines/:pipeline/builds/:number/artifacts',
-      async ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        const name = String(params.name)
-        const pipeline = String(params.pipeline)
-        const number = Number(params.number)
-        await delay(120)
-        if (isErrorFixture(name)) {
-          return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-        }
-        const dyn = dynamicArtifacts(name, pipeline, number)
-        if (dyn != null) return HttpResponse.json({ items: dyn })
-        if (db.buildSummaryAt(name, pipeline, number) == null) {
-          return jsonError(404, 'NOT_FOUND', '构建不存在')
-        }
-        return HttpResponse.json({ items: db.artifactsOf(name, pipeline, number) })
-      },
-    ),
-
-    artifactDownload: http.get(
-      '/api/v1/projects/:name/pipelines/:pipeline/builds/:number/artifacts/:artifact',
-      ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        if (isErrorFixture(String(params.name))) {
-          return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-        }
-        return new HttpResponse(`mock artifact: ${String(params.artifact)}`, {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            'Content-Disposition': `attachment; filename="${String(params.artifact)}"`,
-          },
-        })
-      },
-    ),
-
-    // ----- 项目产物异步删除队列（后端 api/deletions.rs，票 #128/#140）-----
-    artifactDeletions: http.get(
-      '/api/v1/projects/:name/artifact-deletions',
-      async ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        const name = String(params.name)
-        await delay(120)
-        if (isErrorFixture(name)) {
-          return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-        }
-        const user = sessionUser(request) ?? 'admin'
-        const deniedAdmin = projectAdminGuard(user, name)
-        if (deniedAdmin != null) return deniedAdmin
-        return HttpResponse.json({ items: db.artifactDeletionJobsOf(name) })
-      },
-    ),
-
-    artifactDeletionRetry: http.post(
-      '/api/v1/projects/:name/artifact-deletions/:id/retry',
-      async ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        const name = String(params.name)
-        await delay(160)
-        if (isErrorFixture(name)) {
-          return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-        }
-        const user = sessionUser(request) ?? 'admin'
-        const deniedAdmin = projectAdminGuard(user, name)
-        if (deniedAdmin != null) return deniedAdmin
-        const job = db.retryArtifactDeletion(name, Number(params.id))
-        if (job == null) return jsonError(404, 'NOT_FOUND', '删除任务不存在')
-        return HttpResponse.json(job, { status: 202 })
-      },
-    ),
-
-    // ----- 一级制品库 / S3 配置（票 #122，ADR-0026）-----
-    artifactRepository: http.get('/api/v1/artifact-repository', ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      if (!options.demo) return HttpResponse.json({ available: false, reason: 's3_unconfigured' })
-      return HttpResponse.json({
-        available: true,
-        backend: db.DEMO_S3_BACKEND,
-      })
-    }),
-    artifactRepositoryItems: http.get('/api/v1/artifact-repository/artifacts', ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      if (!options.demo) return jsonError(409, 'CONFLICT', '未配置 S3 后端，制品库不可用')
-      return HttpResponse.json({
-        items: [{
-          kind: 'set_entry',
-          id: 1,
-          name: 'app.tgz',
-          set_name: 'release',
-          path: 'dist/app.tgz',
-          size: 4096,
-          sha256: 'b'.repeat(64),
-          executable: false,
-          backend: 's3',
-          availability: 'ready',
-          created_at: Date.now() - 3600e3,
-          source: { project: 'web-app', pipeline: 'release', build: 12, job: 'package', attempt: 1 },
-          download_url: '/api/v1/projects/web-app/pipelines/release/builds/12/artifact-sets/1/file?path=dist%2Fapp.tgz',
-        }],
-        total: 1,
-        page: Number(new URL(request.url).searchParams.get('page') ?? 1),
-        limit: Number(new URL(request.url).searchParams.get('limit') ?? 50),
-        legacy_local_count: 0,
-      })
-    }),
-    storageConsistency: http.get('/api/v1/storage/consistency', ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const adminDenied = globalAdminGuard(request)
-      if (adminDenied != null) return adminDenied
-      const query = new URL(request.url).searchParams
-      if (query.get('_mock_error') === '1') {
-        return jsonError(500, 'INTERNAL', '存储一致性检查失败（mock 错误态演示）')
-      }
-      const deepHash = query.get('deep_hash') === 'true'
-      return HttpResponse.json(deepHash ? {
-        checked_at: Date.now(),
-        deep_hash: true,
-        backend: 's3',
-        findings: [{
-          kind: 'hash_mismatch',
-          resource: 'artifact',
-          backend: 's3',
-          key: 'demo/release/12/package/app.tgz',
-          expected_size: 4096,
-          actual_size: 4096,
-          detail: '对象哈希校验失败',
-        }],
-        backlog: {
-          pending_uploads: 2,
-          pending_multipart_uploads: 1,
-          pending_deletions: 1,
-          pending_archives: 1,
-        },
-        errors: ['归档积压等待重试'],
-      } : {
-        checked_at: Date.now(),
-        deep_hash: false,
-        backend: 's3',
-        findings: [],
-        backlog: {
-          pending_uploads: 0,
-          pending_multipart_uploads: 0,
-          pending_deletions: 0,
-          pending_archives: 0,
-        },
-        errors: [],
-      })
-    }),
-    s3Config: http.get('/api/v1/config/s3', ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const adminDenied = globalAdminGuard(request)
-      if (adminDenied != null) return adminDenied
-      return HttpResponse.json(storageState())
-    }),
-    s3ConfigPut: http.put('/api/v1/config/s3', async ({ request }) => {
-      const denied = guard(options, request) ?? globalAdminGuard(request)
-      if (denied) return denied
-      let body: unknown
-      try { body = await request.json() } catch { return jsonError(422, 'VALIDATION_FAILED', '构建存储配置校验失败') }
-      const candidate = storageCandidate(body, authStorage.savedStorage)
-      if (!candidate) return jsonError(422, 'VALIDATION_FAILED', '构建存储配置校验失败')
-      if (authStorage.effectiveStorage.build_data_backend === 's3' && (['endpoint', 'region', 'bucket', 'prefix'] as const).some(field => candidate.view.s3?.[field] !== authStorage.effectiveStorage.s3?.[field])) {
-        return jsonError(409, 'CONFLICT', '当前 S3 快照仍可创建构建；请先保存本地共同后端并重启，再修改或清除 S3 身份')
-      }
-      const changed = JSON.stringify(candidate.view) !== JSON.stringify(authStorage.savedStorage) || candidate.credentialsChanged
-      const before = authStorage.savedStorage
-      authStorage.savedStorage = candidate.view
-      authStorage.savedCredentialsChanged = authStorage.savedStorage.s3 != null && (authStorage.savedCredentialsChanged || candidate.credentialsChanged)
-      if (changed) db.insertAudit(sessionUser(request) ?? 'admin', 'instance_settings_changed', null, { group: 'build_storage', before, after: authStorage.savedStorage, credentials_changed: candidate.credentialsChanged })
-      return HttpResponse.json(storageState())
-    }),
-    s3TestConnection: http.post('/api/v1/config/s3/test-connection', async ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const adminDenied = globalAdminGuard(request)
-      if (adminDenied != null) return adminDenied
-      const body = await request.text()
-      if (body.trim()) {
-        let input: unknown
-        try { input = JSON.parse(body) } catch { return jsonError(422, 'VALIDATION_FAILED', '构建存储配置校验失败') }
-        if (!storageCandidate(input, authStorage.savedStorage)?.view.s3) return jsonError(422, 'VALIDATION_FAILED', '构建存储配置校验失败')
-      } else if (!authStorage.effectiveStorage.s3) return jsonError(409, 'CONFLICT', '未配置 S3 后端，无法测试连接')
-      return HttpResponse.json({
-        ok: true,
-        checks: [
-          { op: 'put', ok: true },
-          { op: 'head', ok: true },
-          { op: 'range_get', ok: true },
-          { op: 'copy', ok: true },
-          { op: 'multipart_upload', ok: true },
-          { op: 'multipart_copy', ok: true },
-          { op: 'delete', ok: true },
-        ],
-      })
-    }),
-
-    // ----- 日志归档状态（ADR-0027；项目 viewer 可读，状态与正文 API 分离）-----
-    logArchiveStatus: http.get(
-      '/api/v1/projects/:name/pipelines/:pipeline/builds/:number/jobs/:job/attempts/:attempt/logs/status',
-      ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        const name = String(params.name)
-        const user = sessionUser(request) ?? 'admin'
-        if (db.projectRoleOf(user, name) == null) {
-          return jsonError(404, 'NOT_FOUND', '项目不存在')
-        }
-        const pipeline = String(params.pipeline)
-        const buildNumber = Number(params.number)
-        const job = String(params.job)
-        const attempt = Number(params.attempt)
-        const detail = dynamicDetail(name, pipeline, buildNumber)
-          ?? db.buildDetailOf(name, pipeline, buildNumber)
-        if (detail == null) return jsonError(404, 'NOT_FOUND', '构建不存在')
-        const jobExists = detail.stages.some((stage) =>
-          stage.jobs.some((item) => item.name === job && item.attempt === attempt),
-        )
-        if (!jobExists) {
-          return jsonError(404, 'NOT_FOUND', `任务 ${job}（attempt ${attempt}）不存在`)
-        }
-        return HttpResponse.json(
-          db.archiveStatusOf(
-            name,
-            pipeline,
-            buildNumber,
-            job,
-            attempt,
-          ),
-        )
-      },
-    ),
-
-    logArchiveBacklog: http.get('/api/v1/log-archives', ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const adminDenied = globalAdminGuard(request)
-      if (adminDenied != null) return adminDenied
-      const url = new URL(request.url)
-      const agent = url.searchParams.get('agent')
-      const offset = Number(url.searchParams.get('offset') ?? '0')
-      return HttpResponse.json(db.logArchiveBacklog(agent, offset))
-    }),
-
-    logArchiveMarkLost: http.post(
-      '/api/v1/log-archives/:jobId/:attempt/lost',
-      async ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        const adminDenied = globalAdminGuard(request)
-        if (adminDenied != null) return adminDenied
-        const body = (await request.json()) as { reason?: unknown }
-        const reason = typeof body.reason === 'string' ? body.reason.trim() : ''
-        if (reason === '' || new TextEncoder().encode(reason).byteLength > 2000) {
-          return validationError([], '必须填写丢失原因（最多 2000 字节）')
-        }
-        const status = db.markLogArchiveLost(
-          Number(params.jobId),
-          Number(params.attempt),
-          reason,
-          sessionUser(request) ?? 'admin',
-        )
-        if (status == null) {
-          return jsonError(409, 'CONFLICT', '只有待归档日志可以标记永久丢失')
-        }
-        return HttpResponse.json(status)
-      },
-    ),
-
     // ----- 机密（spec #110，后端 api/secrets.rs 契约同形；项目 admin 档）-----
     // 值只写不读：PUT body 的 value 在 handler 即被丢弃（db 只记名），任何
     // 响应无值形态；写/删同步落审计（detail 只记名——audit 演示同源闭环）。
@@ -1061,5 +706,21 @@ export function createHandlers(options: MockHandlerOptions) {
     tokenCreate: 'auth',
     tokenRevoke: 'auth',
     auditList: 'audit',
+    artifactSets: 'artifacts',
+    artifactSetDelete: 'artifacts',
+    artifactSetFile: 'artifacts',
+    artifacts: 'artifacts',
+    artifactDownload: 'artifacts',
+    artifactDeletions: 'artifacts',
+    artifactDeletionRetry: 'artifacts',
+    artifactRepository: 'artifacts',
+    artifactRepositoryItems: 'artifacts',
+    storageConsistency: 'artifacts',
+    s3Config: 'artifacts',
+    s3ConfigPut: 'artifacts',
+    s3TestConnection: 'artifacts',
+    logArchiveStatus: 'artifacts',
+    logArchiveBacklog: 'artifacts',
+    logArchiveMarkLost: 'artifacts',
   }).compose()
 }

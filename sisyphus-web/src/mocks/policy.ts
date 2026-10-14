@@ -87,6 +87,28 @@ export interface OffsetPage {
   offset: number
 }
 
+export interface NumberedPage {
+  page: number
+  limit: number
+}
+
+/** Parse and validate the shared page/limit pagination contract. */
+export function parsePage(
+  url: URL,
+  defaults: NumberedPage = { page: 1, limit: 50 },
+  maximum = 100,
+): { page?: NumberedPage; error?: ReturnType<typeof validationError> } {
+  const rawPage = url.searchParams.get('page')
+  const rawLimit = url.searchParams.get('limit')
+  const page = rawPage == null || rawPage === '' ? defaults.page : Number(rawPage)
+  const limit = rawLimit == null || rawLimit === '' ? defaults.limit : Number(rawLimit)
+  const issues: ValidationIssue[] = []
+  if (!Number.isFinite(page) || !Number.isInteger(page) || page < 1) issues.push({ path: 'page', message: 'page 须为正整数' })
+  if (!Number.isFinite(limit) || !Number.isInteger(limit) || limit < 1 || limit > maximum) issues.push({ path: 'limit', message: `limit 须在 1..=${maximum} 之间` })
+  if (issues.length > 0) return { error: validationError(issues) }
+  return { page: { page, limit } }
+}
+
 /** Parse and validate the shared offset pagination contract. */
 export function parseOffsetPage(
   url: URL,

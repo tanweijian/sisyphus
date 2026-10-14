@@ -1,13 +1,11 @@
 import { http, HttpResponse, delay } from 'msw'
 import type { MeResponse } from '@/api/http'
 import { runtimeDefaults, validRetentionDays } from '@/api/runtimePolicy'
-import type { BuildStorageView } from '@/api/types'
-import type { storageCandidate } from '../buildStorage'
+import type { BuildStorageState, storageCandidate } from '../buildStorage'
 import type { jsonError } from '../policy'
 
 export interface AuthAdapterState { setupReady: boolean; setupStarted: boolean; setupBackend: 'unselected' | 'sqlite' | 'postgresql'; setupFailed: boolean; setupPostgres: { host: string; port: number; database: string; username: string; password: string; tls: string; ca_path: string }; setupAuthorized: boolean; setupCompleted: boolean }
-export interface AuthAdapterStorageState { effectiveStorage: BuildStorageView; savedStorage: BuildStorageView; savedCredentialsChanged: boolean }
-export interface AuthAdapterContext { options: { authEnforced: boolean; demo?: boolean }; sessions: Set<string>; sessionUser: (request: Request) => string | null; jsonError: typeof jsonError; sessionCookie: string; state: AuthAdapterState; fixtures: { findUser: (username: string) => { username: string; is_admin: boolean } | undefined; activateInitialRuntimePolicy: (policy: Parameters<typeof import('../db').activateInitialRuntimePolicy>[0]) => void }; initialization: { storage: AuthAdapterStorageState; storageCandidate: typeof storageCandidate } }
+export interface AuthAdapterContext { options: { authEnforced: boolean; demo?: boolean }; sessions: Set<string>; sessionUser: (request: Request) => string | null; jsonError: typeof jsonError; sessionCookie: string; state: AuthAdapterState; fixtures: { findUser: (username: string) => { username: string; is_admin: boolean } | undefined; activateInitialRuntimePolicy: (policy: Parameters<typeof import('../db').activateInitialRuntimePolicy>[0]) => void }; initialization: { storage: BuildStorageState; storageCandidate: typeof storageCandidate } }
 
 export function createAuthHandlers(ctx: AuthAdapterContext) {
   const { options, sessionUser, jsonError, sessions, sessionCookie, state, fixtures, initialization } = ctx
