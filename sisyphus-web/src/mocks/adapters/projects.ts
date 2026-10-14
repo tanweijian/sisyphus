@@ -1,9 +1,9 @@
 import { http, HttpResponse, delay } from 'msw'
-import type { CreateProjectRequest, DeletionJobResponse, MemberAssignment, MemberResponse, ProjectResponse, ScmBranchesRequest, ScmProbeRequest, UpdateProjectRequest } from '@/api/types'
+import type { CreateProjectRequest, ProjectResponse, MemberAssignment, ScmBranchesRequest, ScmProbeRequest, UpdateProjectRequest } from '@/api/types'
 import { jsonError, scmValidationError, validationError } from '../policy'
 
-export interface ProjectFixtures { listProjects: () => readonly ProjectResponse[]; appendProject: (project: ProjectResponse) => void; findProject: (name: string) => ProjectResponse | undefined; projectRoleOf: (user: string, name: string) => string | null; pipelineCountOf: (name: string) => number; pipelinesForProject: (name: string) => readonly { name: string }[]; enqueueProjectDeletion: (name: string) => DeletionJobResponse | null; listProjectDeletionsAndAdvance: () => readonly DeletionJobResponse[]; retryProjectDeletion: (id: number) => DeletionJobResponse | null; membersOf: (name: string) => readonly MemberResponse[]; unknownMemberOf: (body: MemberAssignment[]) => string | null; replaceMembersOf: (name: string, body: MemberAssignment[]) => readonly MemberResponse[]; isAnyProjectAdmin: (user: string) => boolean; listUsers: () => readonly { id: number; username: string }[]; mulberry32: (seed: number) => () => number; updateProject: (name: string, patch: UpdateProjectRequest) => ProjectResponse | null }
-export interface ProjectAdapterContext { fixtures: ProjectFixtures; sessionUser: (request: Request) => string | null; guard: (request: Request) => ReturnType<typeof jsonError> | null; jsonError: typeof jsonError; validationError: typeof validationError; globalAdminGuard: (request: Request) => ReturnType<typeof jsonError> | null; projectAdminGuard: (user: string, name: string) => ReturnType<typeof jsonError> | null; isErrorFixture: (name: string) => boolean; mergedSummaries: (project: string, pipeline: string) => import('@/api/types').BuildSummaryResponse[] }
+type ProjectFixtures = typeof import('../fixtures/projects.capabilities').projectFixtures
+interface ProjectAdapterContext { fixtures: ProjectFixtures; sessionUser: (request: Request) => string | null; guard: (request: Request) => ReturnType<typeof jsonError> | null; jsonError: typeof jsonError; validationError: typeof validationError; globalAdminGuard: (request: Request) => ReturnType<typeof jsonError> | null; projectAdminGuard: (user: string, name: string) => ReturnType<typeof jsonError> | null; isErrorFixture: (name: string) => boolean; mergedSummaries: (project: string, pipeline: string) => import('@/api/types').BuildSummaryResponse[] }
 
 function scmProbeFailure(ctx: ProjectAdapterContext, url: string, username?: string | null, password?: string | null): ReturnType<typeof jsonError> | null { if (url.includes('private') && Boolean(username?.trim() || password)) return ctx.jsonError(422, 'SCM_PROBE_FAILED', '认证失败：凭据或权限不足，请检查 SCM 凭据与仓库访问权限'); if (url.includes('missing') || url.includes('fail')) return ctx.jsonError(422, 'SCM_PROBE_FAILED', '仓库不存在或不可达，请检查仓库 URL'); return null }
 function scmHead(scmType: string | undefined, url: string): string | null { if (scmType === 'none' || url.includes('empty')) return null; if (scmType === 'svn') return '42'; return 'abc123deadbeef' }
@@ -12,6 +12,73 @@ function scmBranches(url: string) { if (url.includes('empty')) return { branches
 export function createProjectHandlers(ctx: ProjectAdapterContext) {
   const { fixtures, sessionUser, guard, jsonError, validationError, globalAdminGuard, projectAdminGuard, isErrorFixture } = ctx
   return {
+    // ----- 机密（spec #110，后端 api/secrets.rs 契约同形；项目 admin 档）-----
+    // 值只写不读：PUT body 的 value 在 handler 即被丢弃（fixture 只记名），任何
+    // 响应无值形态；写/删同步落审计（detail 只记名——audit 演示同源闭环）。
+    secretsList: http.get('/api/v1/projects/:name/secrets', async ({ request, params }) => {
+      const denied = guard(request)
+      if (denied != null) return denied
+      const name = String(params.name)
+      await delay(150)
+      if (isErrorFixture(name)) {
+        return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
+      }
+      const user = sessionUser(request) ?? 'admin'
+      const deniedAdmin = projectAdminGuard(user, name)
+      if (deniedAdmin != null) return deniedAdmin
+      return HttpResponse.json(fixtures.listSecretsOf(name).map((n) => ({ name: n })))
+    }),
+
+    secretPut: http.put(
+      '/api/v1/projects/:name/secrets/:secret',
+      async ({ request, params }) => {
+        const denied = guard(request)
+        if (denied != null) return denied
+        const name = String(params.name)
+        const secret = String(params.secret)
+        await delay(200)
+        if (isErrorFixture(name)) {
+          return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
+        }
+        const user = sessionUser(request) ?? 'admin'
+        const deniedAdmin = projectAdminGuard(user, name)
+        if (deniedAdmin != null) return deniedAdmin
+        // 名校验与后端同规则（非空、字母数字 + `_`）：非法 422 不落写入。
+        if (!/^[A-Za-z0-9_]+$/.test(secret)) {
+          return validationError([
+            { path: 'secret', message: '机密名须为非空、由字母数字与下划线组成（env 键字符集）' },
+          ])
+        }
+        const body = (await request.json()) as { value?: string }
+        // 值形态只在请求体出现一次——handler 收到即弃（fixture 只记名）。
+        void body?.value
+        const existed = fixtures.upsertSecret(name, secret)
+        fixtures.insertAudit(user, existed ? 'secret_overwritten' : 'secret_created', name, { secret })
+        return new HttpResponse(null, { status: 204 })
+      },
+    ),
+
+    secretDelete: http.delete(
+      '/api/v1/projects/:name/secrets/:secret',
+      async ({ request, params }) => {
+        const denied = guard(request)
+        if (denied != null) return denied
+        const name = String(params.name)
+        const secret = String(params.secret)
+        await delay(200)
+        if (isErrorFixture(name)) {
+          return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
+        }
+        const user = sessionUser(request) ?? 'admin'
+        const deniedAdmin = projectAdminGuard(user, name)
+        if (deniedAdmin != null) return deniedAdmin
+        if (!fixtures.deleteSecret(name, secret)) {
+          return jsonError(404, 'NOT_FOUND', `机密不存在：${secret}`)
+        }
+        fixtures.insertAudit(user, 'secret_deleted', name, { secret })
+        return new HttpResponse(null, { status: 204 })
+      },
+    ),
     projectsList: http.get('/api/v1/projects', async ({ request }) => {
       const denied = guard(request)
       if (denied != null) return denied

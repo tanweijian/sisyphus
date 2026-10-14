@@ -21,7 +21,10 @@ import type {
 } from '@/api/types'
 import type { LogStreamEvent } from '@/api/sse'
 type SequencedLogEvent = Exclude<LogStreamEvent, { type: 'log_unavailable' }>
-import { AGENTS, findPipeline, mulberry32, nextBuildNumber } from './db'
+import { adjustAgentLoad } from './fixtures/agents'
+import { findPipeline } from './fixtures/pipelines'
+import { mulberry32 } from './fixtures/shared'
+import { nextBuildNumber } from './fixtures/builds'
 
 /** 动态构建内存态。 */
 interface DynJob {
@@ -80,16 +83,6 @@ function sleep(ms: number): Promise<void> {
     const t = setTimeout(resolve, ms)
     ;(t as unknown as { unref?: () => void }).unref?.()
   })
-}
-
-/** 动态构建任务占/释放 Agent 槽位（回写 fixture AGENTS.active_jobs）：
- *  概览「在途任务 = 槽位占用」与构建机页当前任务对动态构建同口径
- *  （契约票 #104：触发后刷新快照，在途/队列计数真实变化）。 */
-function adjustAgentLoad(agentId: number | null, delta: number): void {
-  if (agentId == null) return
-  const agent = AGENTS[agentId - 1]
-  if (agent == null) return
-  agent.active_jobs = Math.max(0, agent.active_jobs + delta)
 }
 
 function appendLog(build: DynBuild, job: string, attempt: number, event: SequencedLogEvent): void {
@@ -370,7 +363,7 @@ export function cancelBuild(project: string, pipeline: string, number: number): 
   return accepted(b)
 }
 
-/** 手动删动态构建（fixture 删除走 db.deleteBuildRecord）：终态才可删
+/** 手动删动态构建（fixture 删除走 fixtures/builds.deleteBuildRecord）：终态才可删
  *  （调用侧已校验 409），从内存摘除。 */
 export function removeBuild(project: string, pipeline: string, number: number): void {
   BUILDS.get(`${project}/${pipeline}`)?.delete(number)

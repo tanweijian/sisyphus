@@ -41,7 +41,7 @@ export interface MockPolicyDeps {
  * Shared authentication and authorization policy for mock adapters.
  *
  * The policy owns only request/response decisions. Fixture access remains in
- * db.ts, so adapters cannot accidentally become a second application seam.
+ * domain fixture modules, so adapters cannot accidentally become a second application seam.
  */
 export function createMockPolicy(deps: MockPolicyDeps) {
   const sessionUser = (request: Request): string | null => {

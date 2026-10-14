@@ -1,5 +1,6 @@
 import type { BuildSummaryResponse } from '@/api/types'
-import { buildSummaries, projectBuildSummaries, buildDetailOf, buildSummaryAt, artifactsOf, archivedLogHistory } from './db'
+import { buildSummaries, projectBuildSummaries, buildDetailOf, buildSummaryAt } from './fixtures/builds'
+import { artifactsOf, archivedLogHistory } from './fixtures/artifacts'
 import { allDynamicSummaries, dynamicSummaries, dynamicDetail, dynamicArtifacts, logHistory } from './engine'
 
 /** fixture + 动态构建合并（同号动态优先——from_failed 重跑以动态态接管）。

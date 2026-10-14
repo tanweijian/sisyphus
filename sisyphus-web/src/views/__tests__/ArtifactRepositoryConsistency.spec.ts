@@ -13,7 +13,7 @@ import ArtifactRepositoryView from '@/views/ArtifactRepositoryView.vue'
 import { i18n, setLocale } from '@/i18n'
 import { storageConsistencyApi } from '@/api/client'
 import { server } from '@/mocks/node'
-import * as db from '@/mocks/db'
+import { DEMO_S3_BACKEND } from '@/mocks/fixtures/shared'
 import { useAuthStore } from '@/stores/auth'
 
 const Host = defineComponent({
@@ -25,7 +25,7 @@ const Host = defineComponent({
 
 const statusResponse = {
   available: true,
-  backend: db.DEMO_S3_BACKEND,
+  backend: DEMO_S3_BACKEND,
 }
 
 function installArtifactPageHandlers(): void {

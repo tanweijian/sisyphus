@@ -7,12 +7,7 @@ import { mergedSummaries, mergedProjectSummaries, mergedBuildDetail } from '../b
 import { cancelBuild, dynamicBuild, dynamicDetail, removeBuild as removeDynamicBuild, rerunFromFailed, triggerBuild } from '../engine'
 
 /** Only Pipeline/Build fixture capabilities; lifecycle remains in engine.ts. */
-export type PipelineBuildFixtures = Pick<typeof import('../db'),
-  | 'favoritesOf' | 'favoriteResponse' | 'latestBuildOf' | 'addFavorite' | 'removeFavorite'
-  | 'projectRoleOf' | 'getPipelineDefinition' | 'savePipelineDefinition'
-  | 'pipelineListItemsFor' | 'findPipeline' | 'STATS_WINDOW_DEFAULT' | 'pipelineStatsFrom'
-  | 'cancelFixtureBuild' | 'buildSummaryAt' | 'deleteBuildRecord'
-> & { projectExists: (project: string) => boolean }
+export type PipelineBuildFixtures = typeof import('../fixtures/pipelines.capabilities').pipelineBuildFixtures
 
 interface PipelineBuildAdapterContext {
   fixtures: PipelineBuildFixtures

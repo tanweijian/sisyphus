@@ -2,7 +2,7 @@ import { http, HttpResponse, delay } from 'msw'
 import { AUDIT_EVENTS, type AgentResponse, type AuditEventDto, type UpgradePackageResponse, type UserResponse } from '@/api/types'
 import { jsonError, paginate, parseOffsetPage, validationError } from '../policy'
 
-export interface AdminFixtures {
+interface AdminFixtures {
   hasUser: (username: string) => boolean
   listUsers: () => readonly UserResponse[]
   validUsername: (name: string) => boolean

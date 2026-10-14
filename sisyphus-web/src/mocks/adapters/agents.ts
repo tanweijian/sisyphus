@@ -2,7 +2,7 @@ import { http, HttpResponse, delay } from 'msw'
 import type { AgentResponse, CreatedAgentResponse } from '@/api/types'
 import { jsonError } from '../policy'
 
-export interface AgentFixtures {
+interface AgentFixtures {
   listAgents: () => readonly AgentResponse[]
   findAgent: (name: string) => AgentResponse | undefined
   appendAgent: (agent: AgentResponse) => void
@@ -10,7 +10,7 @@ export interface AgentFixtures {
   cacheEntriesOf: (name: string) => readonly unknown[]
 }
 
-export interface AgentAdapterContext {
+interface AgentAdapterContext {
   fixtures: AgentFixtures
   guard: (request: Request) => ReturnType<typeof jsonError> | null
 }

@@ -16,6 +16,17 @@ import {
 import { createHandlers } from '../handlers'
 
 describe('API inventory reconciliation', () => {
+  it('registers every public method/path once in all browser and node modes', () => {
+    for (const authEnforced of [false, true]) {
+      for (const demo of [false, true]) {
+        const handlers = createHandlers({ authEnforced, demo })
+        const routes = handlers.map(handler => `${handler.info.method} ${handler.info.path}`)
+        expect(new Set(routes).size).toBe(routes.length)
+        expect(collectMockEndpoints(handlers)).toEqual([...sharedApiEndpoints].sort())
+      }
+    }
+  })
+
   // api:check 的差异文本是维护者直接消费的命令接口；精确断言保证失败时
   // 能从输出直接定位待补/待删的 method/path，而不是只得到布尔失败。
   it('reports concrete missing and unexpected method/path entries', () => {

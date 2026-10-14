@@ -9,7 +9,7 @@ import type {
 import { jsonError, parseOffsetPage, parsePage, validationError } from '../policy'
 import { storageCandidate, type BuildStorageState } from '../buildStorage'
 
-export interface ArtifactFixtures {
+interface ArtifactFixtures {
   demoS3Backend: { endpoint: string; region: string; bucket: string; prefix: string; path_style: boolean }
   projectId: (name: string) => number
   projectRoleOf: (user: string, project: string) => unknown
@@ -25,7 +25,7 @@ export interface ArtifactFixtures {
   markLogArchiveLost: (jobId: number, attempt: number, reason: string, actor: string) => ArchiveStatus | null
 }
 
-export interface ArtifactAdapterContext {
+interface ArtifactAdapterContext {
   options: { demo?: boolean }
   fixtures: ArtifactFixtures
   storage: BuildStorageState

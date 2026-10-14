@@ -4,8 +4,8 @@ import { runtimeDefaults, validRetentionDays } from '@/api/runtimePolicy'
 import type { BuildStorageState, storageCandidate } from '../buildStorage'
 import type { jsonError } from '../policy'
 
-export interface AuthAdapterState { setupReady: boolean; setupStarted: boolean; setupBackend: 'unselected' | 'sqlite' | 'postgresql'; setupFailed: boolean; setupPostgres: { host: string; port: number; database: string; username: string; password: string; tls: string; ca_path: string }; setupAuthorized: boolean; setupCompleted: boolean }
-export interface AuthAdapterContext { options: { authEnforced: boolean; demo?: boolean }; sessions: Set<string>; sessionUser: (request: Request) => string | null; jsonError: typeof jsonError; sessionCookie: string; state: AuthAdapterState; fixtures: { findUser: (username: string) => { username: string; is_admin: boolean } | undefined; activateInitialRuntimePolicy: (policy: Parameters<typeof import('../db').activateInitialRuntimePolicy>[0]) => void }; initialization: { storage: BuildStorageState; storageCandidate: typeof storageCandidate } }
+interface AuthAdapterState { setupReady: boolean; setupStarted: boolean; setupBackend: 'unselected' | 'sqlite' | 'postgresql'; setupFailed: boolean; setupPostgres: { host: string; port: number; database: string; username: string; password: string; tls: string; ca_path: string }; setupAuthorized: boolean; setupCompleted: boolean }
+interface AuthAdapterContext { options: { authEnforced: boolean; demo?: boolean }; sessions: Set<string>; sessionUser: (request: Request) => string | null; jsonError: typeof jsonError; sessionCookie: string; state: AuthAdapterState; fixtures: { findUser: (username: string) => { username: string; is_admin: boolean } | undefined; activateInitialRuntimePolicy: (policy: Parameters<typeof import('../fixtures/admin').activateInitialRuntimePolicy>[0]) => void }; initialization: { storage: BuildStorageState; storageCandidate: typeof storageCandidate } }
 
 export function createAuthHandlers(ctx: AuthAdapterContext) {
   const { options, sessionUser, jsonError, sessions, sessionCookie, state, fixtures, initialization } = ctx
@@ -60,7 +60,7 @@ export function createAuthHandlers(ctx: AuthAdapterContext) {
         remember_me?: boolean
       }
       // 演示便利：任意非空账号密码均可登录（仍是真实 POST 往返；空凭据
-      // 走 401 失败路径）。固定演示账号见 db.USERS（admin 为管理员）。
+      // 走 401 失败路径）。固定演示账号见 fixtures/users（admin 为管理员）。
       const username = body.username?.trim() ?? ''
       if (username === '' || !body.password) {
         return jsonError(401, 'INVALID_CREDENTIALS', '用户名或密码错误')
