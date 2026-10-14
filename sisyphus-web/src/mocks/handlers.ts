@@ -1,4 +1,4 @@
-import { runtimeDefaults, runtimeFields, validRuntimePolicy, validRetentionDays } from '@/api/runtimePolicy'
+import { runtimeFields, validRuntimePolicy } from '@/api/runtimePolicy'
 // MSW 契约 handlers（ADR-0024，票 #101）：严格按前端 api 层类型/ADR-0005 REST
 // 契约实现「登录 → 概览 → 项目/流水线 → 构建列表/详情/产物 → Agent 清单」
 // 核心链路 + 触发/取消/重跑。同一套 handlers 供 dev worker（authEnforced=true，
@@ -22,15 +22,11 @@ import type {
   BuildListResponse,
   BuildSummaryResponse,
   CreatedAgentResponse,
-  CreateProjectRequest,
   DeletionJobResponse,
   MemberAssignment,
   ProjectResponse,
-  ScmBranchesRequest,
-  ScmProbeRequest,
   UpdateProjectRequest,
 } from '@/api/types'
-import type { MeResponse } from '@/api/http'
 import type { Pipeline as ModelPipelineDef } from '@/model/pipeline'
 import { validatePipeline } from '@/model/validate'
 import * as db from './db'
@@ -42,12 +38,13 @@ import {
   parseOffsetPage,
   paginate,
   paginatePage,
-  scmValidationError,
   stableSortByUpdatedAt,
   stableSort,
   validationError,
 } from './policy'
 import { createDomainHandlerRegistry } from './registry'
+import { createAuthHandlers } from './adapters/auth'
+import { createProjectHandlers } from './adapters/projects'
 import {
   allDynamicSummaries,
   cancelBuild,
@@ -94,39 +91,28 @@ function isErrorFixture(name: string): boolean {
   return name === 'error-demo'
 }
 
-/** 创建期 SCM 探测 fixture（与 server/api/scm.rs 的错误码和响应字段同形）。
- *  fixture URL 让 demo 与契约测试可以稳定覆盖成功、空仓库、失败和凭据错误，
- * 但永远不把 username/password 写入响应或错误消息。 */
-function scmProbeFailure(
-  url: string,
-  username?: string | null,
-  password?: string | null,
-): ReturnType<typeof jsonError> | null {
-  if (url.includes('private') && Boolean(username?.trim() || password)) {
-    return jsonError(422, 'SCM_PROBE_FAILED', '认证失败：凭据或权限不足，请检查 SCM 凭据与仓库访问权限')
-  }
-  if (url.includes('missing') || url.includes('fail')) {
-    return jsonError(422, 'SCM_PROBE_FAILED', '仓库不存在或不可达，请检查仓库 URL')
-  }
-  return null
+const authFixtures = {
+  findUser: (username: string) => db.USERS.find((user) => user.username === username),
+  activateInitialRuntimePolicy: (policy: Parameters<typeof db.activateInitialRuntimePolicy>[0]) => db.activateInitialRuntimePolicy(policy),
 }
 
-function scmHead(scmType: string | undefined, url: string): string | null {
-  if (scmType === 'none') return null
-  if (url.includes('empty')) return null
-  if (scmType === 'svn') return '42'
-  return 'abc123deadbeef'
-}
-
-function scmBranches(url: string) {
-  if (url.includes('empty')) return { branches: [], default_branch: null }
-  return {
-    branches: [
-      { name: 'main', head: 'abc123deadbeef' },
-      { name: 'dev', head: 'def456' },
-    ],
-    default_branch: 'main',
-  }
+const projectFixtures = {
+  listProjects: () => db.PROJECTS,
+  appendProject: (project: ProjectResponse) => { db.PROJECTS.push(project) },
+  findProject: (name: string) => db.PROJECTS.find((project) => project.name === name),
+  projectRoleOf: (user: string, name: string) => db.projectRoleOf(user, name),
+  pipelineCountOf: (name: string) => db.pipelineCountOf(name),
+  pipelinesForProject: (name: string) => db.PIPELINES.filter((pipeline) => pipeline.project === name),
+  enqueueProjectDeletion: (name: string) => db.enqueueProjectDeletion(name),
+  listProjectDeletionsAndAdvance: () => db.listProjectDeletionsAndAdvance(),
+  retryProjectDeletion: (id: number) => db.retryProjectDeletion(id),
+  membersOf: (name: string) => db.membersOf(name),
+  unknownMemberOf: (body: MemberAssignment[]) => db.unknownMemberOf(body),
+  replaceMembersOf: (name: string, body: MemberAssignment[]) => db.replaceMembersOf(name, body),
+  isAnyProjectAdmin: (user: string) => db.isAnyProjectAdmin(user),
+  listUsers: () => db.USERS.map((user) => ({ id: user.id, username: user.username })),
+  mulberry32: (seed: number) => db.mulberry32(seed),
+  updateProject: (name: string, patch: UpdateProjectRequest) => db.updateProject(name, patch),
 }
 
 /** fixture + 动态构建合并（同号动态优先——from_failed 重跑以动态态接管）。
@@ -155,42 +141,19 @@ function mergedProjectSummaries(project: string): BuildSummaryResponse[] {
 }
 
 export function createHandlers(options: MockHandlerOptions) {
-  let effectiveStorage: BuildStorageView = { build_data_backend: options.demo ? 's3' : 'local', s3: options.demo ? { ...db.DEMO_S3_BACKEND, ca_path: null, credentials_configured: true } : null }
-  let savedStorage = structuredClone(effectiveStorage)
-  let savedCredentialsChanged = false
+  const authStorage = { effectiveStorage: { build_data_backend: options.demo ? 's3' : 'local', s3: options.demo ? { ...db.DEMO_S3_BACKEND, ca_path: null, credentials_configured: true } : null } as BuildStorageView, savedStorage: undefined as unknown as BuildStorageView, savedCredentialsChanged: false }
+  authStorage.savedStorage = structuredClone(authStorage.effectiveStorage)
   const storageState = () => {
     const pending_restart: string[] = []
-    if (savedStorage.build_data_backend !== effectiveStorage.build_data_backend) pending_restart.push('build_data_backend')
-    if (JSON.stringify(savedStorage.s3) !== JSON.stringify(effectiveStorage.s3) || savedCredentialsChanged) pending_restart.push('s3')
-    const connection = effectiveStorage.s3
-    return { configured: connection != null, ...(connection ? { config: { endpoint: connection.endpoint, region: connection.region, bucket: connection.bucket, prefix: connection.prefix, path_style: connection.path_style } } : {}), saved: savedStorage, effective: effectiveStorage, pending_restart, restart_required: pending_restart.length > 0 }
+    if (authStorage.savedStorage.build_data_backend !== authStorage.effectiveStorage.build_data_backend) pending_restart.push('build_data_backend')
+    if (JSON.stringify(authStorage.savedStorage.s3) !== JSON.stringify(authStorage.effectiveStorage.s3) || authStorage.savedCredentialsChanged) pending_restart.push('s3')
+    const connection = authStorage.effectiveStorage.s3
+    return { configured: connection != null, ...(connection ? { config: { endpoint: connection.endpoint, region: connection.region, bucket: connection.bucket, prefix: connection.prefix, path_style: connection.path_style } } : {}), saved: authStorage.savedStorage, effective: authStorage.effectiveStorage, pending_restart, restart_required: pending_restart.length > 0 }
   }
-  let setupReady = false
-  let setupStarted = false
-  let setupBackend: 'unselected' | 'sqlite' | 'postgresql' = 'unselected'
-  let setupFailed = false
-  let setupPostgres = { host: '', port: 5432, database: '', username: '', password: '', tls: 'verify-full', ca_path: '' }
-  let setupAuthorized = false
-  let setupCompleted = false
-  const setupValue = <T>(value: T, editable = true) => ({ value, source: 'default', editable })
-  const setupConfig = () => ({
-    state: setupReady ? 'database_ready' : setupFailed ? 'preparation_failed' : 'unselected',
-    database: { backend: setupValue(setupBackend, !setupReady), postgres: {
-      host: setupValue(setupPostgres.host, !setupReady), port: setupValue(setupPostgres.port, !setupReady),
-      database: setupValue(setupPostgres.database, !setupReady), username: setupValue(setupPostgres.username, !setupReady),
-      password: { configured: !!setupPostgres.password, source: 'default', editable: !setupReady },
-      tls: setupValue(setupPostgres.tls, !setupReady), ca_path: setupValue(setupPostgres.ca_path, !setupReady),
-    } },
-    config_dir: setupValue('/config', false), data_dir: setupValue('/data', false),
-    local_artifacts: setupValue('/data/artifacts', false), master_key_path: setupValue('/data/master.key', false),
-    retention_days: { ...setupValue(30), restart_required: false }, log_retention_days: { ...setupValue(30), restart_required: false },
-    build_data_backend: setupValue('local'),
-    s3: { configured: false, endpoint: setupValue(''), region: setupValue(''), bucket: setupValue(''), prefix: setupValue(''),
-      ca_path: setupValue(''), path_style: setupValue(true),
-      access_key_id: { configured: false, source: 'default', editable: true }, secret_access_key: { configured: false, source: 'default', editable: true },
-    }, restart_required: false,
-  })
+  const authState = { setupReady: false, setupStarted: false, setupBackend: 'unselected' as 'unselected' | 'sqlite' | 'postgresql', setupFailed: false, setupPostgres: { host: '', port: 5432, database: '', username: '', password: '', tls: 'verify-full', ca_path: '' }, setupAuthorized: false, setupCompleted: false }
   const h = {
+    ...createAuthHandlers({ options, sessions, sessionUser, jsonError, sessionCookie: SESSION_COOKIE, state: authState, fixtures: authFixtures, initialization: { storage: authStorage, storageCandidate } }),
+    ...createProjectHandlers({ fixtures: projectFixtures, sessionUser, guard: (request) => guard(options, request), jsonError, validationError, globalAdminGuard, projectAdminGuard, isErrorFixture, mergedSummaries }),
     smtpSettingsGet: http.get('/api/v1/config/smtp', ({ request }) => {
       const denied = guard(options, request) ?? globalAdminGuard(request)
       return denied ?? HttpResponse.json(db.getSmtpSettings())
@@ -250,134 +213,6 @@ export function createHandlers(options: MockHandlerOptions) {
       return HttpResponse.json(db.saveInstanceSettings(update as import('@/api/types').InstanceSettingsUpdate, sessionUser(request) ?? 'admin'))
     }),
     // ----- 认证（后端 api/auth.rs，ADR-0014）-----
-    login: http.post('/api/v1/auth/login', async ({ request }) => {
-      await delay(300)
-      const body = (await request.json()) as {
-        username?: string
-        password?: string
-        remember_me?: boolean
-      }
-      // 演示便利：任意非空账号密码均可登录（仍是真实 POST 往返；空凭据
-      // 走 401 失败路径）。固定演示账号见 db.USERS（admin 为管理员）。
-      const username = body.username?.trim() ?? ''
-      if (username === '' || !body.password) {
-        return jsonError(401, 'INVALID_CREDENTIALS', '用户名或密码错误')
-      }
-      const user = db.USERS.find((u) => u.username === username) ?? {
-        id: 0,
-        username,
-        password: '',
-        is_admin: username === 'admin',
-      }
-      sessions.add(user.username)
-      return HttpResponse.json(
-        { username: user.username, is_admin: user.is_admin } satisfies MeResponse,
-        {
-          status: 200,
-          // 注意：mock 会话 cookie 不带 HttpOnly——MSW worker 经 document.cookie
-          // 落 cookie，HttpOnly 属性会被浏览器丢弃导致会话立不住。
-          // remember_me（契约先行，票 #114）：勾选带 30 天 Max-Age（保持登录），
-          // 否则会话级 cookie（关浏览器即失效）。
-          headers: {
-            'Set-Cookie': `${SESSION_COOKIE}=${encodeURIComponent(user.username)}; Path=/; SameSite=Lax${
-              body.remember_me ? '; Max-Age=2592000' : ''
-            }`,
-          },
-        },
-      )
-    }),
-
-    logout: http.post('/api/v1/auth/logout', ({ request }) => {
-      sessions.delete(sessionUser(request) ?? '')
-      return new HttpResponse(null, {
-        status: 204,
-        headers: { 'Set-Cookie': `${SESSION_COOKIE}=; Path=/; SameSite=Lax; Max-Age=0` },
-      })
-    }),
-
-    me: http.get('/api/v1/auth/me', ({ request }) => {
-      const user = sessionUser(request)
-      if (options.authEnforced && user == null) {
-        return jsonError(401, 'UNAUTHORIZED', '未登录或会话已过期')
-      }
-      const known = db.USERS.find((u) => u.username === (user ?? 'admin'))
-      return HttpResponse.json({
-        username: known?.username ?? 'admin',
-        is_admin: known?.is_admin ?? true,
-      } satisfies MeResponse)
-    }),
-
-    // Demo fixture has an initialized instance.
-    setupStatus: http.get('/api/v1/auth/setup-status', () =>
-      HttpResponse.json({ setup_needed: setupStarted && !setupCompleted })),
-
-    setupVerify: http.post('/api/v1/auth/setup/verify', async () => {
-      if (setupCompleted) return jsonError(404, 'NOT_FOUND', '初始化已完成')
-      setupAuthorized = true
-      setupStarted = true
-      return new HttpResponse(null, { status: 204 })
-    }),
-    setupConfig: http.get('/api/v1/auth/setup/config', () => setupCompleted
-      ? jsonError(404, 'NOT_FOUND', '初始化已完成') : !setupAuthorized
-        ? jsonError(401, 'UNAUTHORIZED', '需要 Setup 授权') : HttpResponse.json(setupConfig())),
-    setupDatabase: http.post('/api/v1/auth/setup/database', async ({ request }) => {
-      if (setupCompleted) return jsonError(404, 'NOT_FOUND', '初始化已完成')
-      if (!setupAuthorized) return jsonError(401, 'UNAUTHORIZED', '需要 Setup 授权')
-      const body = await request.json() as { database_backend?: string; postgres?: Partial<typeof setupPostgres>; build_data_backend?: string; s3?: Record<string, unknown> }
-      if (body.database_backend !== 'sqlite' && body.database_backend !== 'postgresql') return jsonError(422, 'VALIDATION_FAILED', '请选择数据库')
-      if (setupReady && setupBackend !== body.database_backend) return jsonError(422, 'VALIDATION_FAILED', '数据库已就绪，不能切换后端')
-      if (body.database_backend === 'postgresql') {
-        const candidate = { ...setupPostgres, ...body.postgres }
-        if (setupReady && Object.keys(candidate).some(key => candidate[key as keyof typeof candidate] !== setupPostgres[key as keyof typeof candidate])) {
-          return jsonError(422, 'VALIDATION_FAILED', '数据库已就绪，不能切换初始化目标')
-        }
-        if (!candidate.host.trim() || !candidate.database.trim() || !candidate.username.trim() || !candidate.password.trim() ||
-            !Number.isInteger(candidate.port) || candidate.port < 1 || candidate.port > 65535 || !['verify-full', 'disable'].includes(candidate.tls)) {
-          setupFailed = true
-          return jsonError(422, 'VALIDATION_FAILED', 'PostgreSQL 连接参数无效')
-        }
-        setupPostgres = candidate
-      }
-      setupBackend = body.database_backend
-      setupReady = true
-      setupFailed = false
-      return HttpResponse.json(setupConfig())
-    }),
-    setupComplete: http.post('/api/v1/auth/setup/complete', async ({ request }) => {
-      if (setupCompleted) return jsonError(404, 'NOT_FOUND', '初始化已完成')
-      if (!setupAuthorized) return jsonError(401, 'UNAUTHORIZED', '需要 Setup 授权')
-      if (!setupReady) return jsonError(422, 'VALIDATION_FAILED', '请先初始化数据库')
-      await delay(250)
-      const body = (await request.json()) as { username?: string; password?: string; database_backend?: string; postgres?: Partial<typeof setupPostgres>; retention_days?: number; log_retention_days?: number; build_data_backend?: string; s3?: Record<string, unknown> }
-      if (body.database_backend && body.database_backend !== setupBackend) return jsonError(422, 'VALIDATION_FAILED', '数据库已就绪，不能切换后端')
-      if (body.postgres && Object.keys(body.postgres).some(key => body.postgres![key as keyof typeof setupPostgres] !== setupPostgres[key as keyof typeof setupPostgres])) {
-        return jsonError(422, 'VALIDATION_FAILED', '数据库已就绪，不能切换初始化目标')
-      }
-      for (const field of ['retention_days', 'log_retention_days'] as const) {
-        if (body[field] != null && !validRetentionDays(body[field])) return jsonError(422, 'VALIDATION_FAILED', '保留期超出有效范围')
-      }
-      const username = body.username?.trim() ?? ''
-      if (username === '' || !body.password || body.password.length < 8) {
-        return jsonError(422, 'VALIDATION_FAILED', '凭据输入校验失败')
-      }
-      const candidate = storageCandidate({ build_data_backend: body.build_data_backend ?? 'local', s3: body.s3 ? { prefix: '', path_style: true, ca_path: null, ...body.s3 } : null }, savedStorage)
-      if (!candidate) return jsonError(422, 'VALIDATION_FAILED', '构建存储配置校验失败')
-      // Recheck after asynchronous parsing/delay so concurrent completions
-      // still have one winner, like the real initialization transaction.
-      if (setupCompleted) return jsonError(404, 'NOT_FOUND', '初始化已完成')
-      savedStorage = candidate.view
-      effectiveStorage = structuredClone(candidate.view)
-      savedCredentialsChanged = false
-      setupAuthorized = false
-      db.activateInitialRuntimePolicy({ ...runtimeDefaults, retention_days: body.retention_days ?? 30, log_retention_days: body.log_retention_days ?? 30 })
-      setupCompleted = true
-      return HttpResponse.json(
-        { state: 'completed', username, is_admin: true, restart_required: false },
-        { status: 201 },
-      )
-    }),
-
-    // ----- 首装引导 / 页面动作：建 Agent / 建项目（fixture 增量追加）-----
     agentCreate: http.post('/api/v1/agents', async ({ request }) => {
       const denied = guard(options, request)
       if (denied != null) return denied
@@ -421,83 +256,6 @@ export function createHandlers(options: MockHandlerOptions) {
       )
     }),
 
-    projectsList: http.get('/api/v1/projects', async ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      await delay(150)
-      const permission = new URL(request.url).searchParams.get('permission')
-      if (permission != null && permission !== 'admin') {
-        return validationError([{ path: 'permission', message: 'permission 只支持 admin' }])
-      }
-      const user = sessionUser(request) ?? 'admin'
-      return HttpResponse.json(db.PROJECTS.filter(project => {
-        const role = db.projectRoleOf(user, project.name)
-        return permission === 'admin' ? role === 'admin' : role != null
-      }).map(project => ({
-        ...project,
-        pipeline_count: db.pipelineCountOf(project.name),
-      })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-    }),
-
-    projectCreate: http.post('/api/v1/projects', async ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      await delay(250)
-      const body = (await request.json()) as CreateProjectRequest
-      if (body.scm_type !== 'none' && body.scm_url.trim() === '') {
-        return validationError([{ path: 'scm_url', message: '仓库 URL 不能为空' }])
-      }
-      if (body.scm_type === 'none' && body.default_branch != null) {
-        return validationError([{ path: 'default_branch', message: '该项目类型无分支概念，不支持默认分支' }])
-      }
-      const project: ProjectResponse = {
-        id: db.PROJECTS.length + 1,
-        name: body.name,
-        scm_type: body.scm_type,
-        scm_url: body.scm_url,
-        default_branch: body.default_branch ?? null,
-        created_at: Date.now(),
-        updated_at: Date.now(),
-        pipeline_count: 0,
-      }
-      db.PROJECTS.push(project)
-      return HttpResponse.json(project, { status: 201 })
-    }),
-
-    // ----- 创建期 SCM 探测（后端 api/scm.rs，票 #138）-----
-    // 测试连接和默认分支预填都必须由 demo 的 MSW 闭环承接；请求体中的
-    // ad-hoc 凭据只用于选择 fixture，绝不回显到响应或错误消息。
-    scmProbe: http.post('/api/v1/projects/scm-probe', async ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const globalDenied = globalAdminGuard(request)
-      if (globalDenied != null) return globalDenied
-      await delay(180)
-      const body = (await request.json()) as ScmProbeRequest
-      if (body.scm_type !== 'none' && body.scm_url.trim() === '') {
-        return scmValidationError([{ path: 'scm_url', message: '仓库 URL 不能为空' }])
-      }
-      const failed = scmProbeFailure(body.scm_url, body.username, body.password)
-      if (failed != null) return failed
-      return HttpResponse.json({ head: scmHead(body.scm_type, body.scm_url) })
-    }),
-
-    scmBranches: http.post('/api/v1/projects/scm-branches', async ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const globalDenied = globalAdminGuard(request)
-      if (globalDenied != null) return globalDenied
-      await delay(180)
-      const body = (await request.json()) as ScmBranchesRequest
-      if (body.scm_url.trim() === '') {
-        return scmValidationError([{ path: 'scm_url', message: '仓库 URL 不能为空' }])
-      }
-      const failed = scmProbeFailure(body.scm_url, body.username, body.password)
-      if (failed != null) return failed
-      return HttpResponse.json(scmBranches(body.scm_url))
-    }),
-
-    // ----- 概览（后端 api/overview.rs，ADR-0019）-----
     overview: http.get('/api/v1/overview', async ({ request }) => {
       const denied = guard(options, request)
       if (denied != null) return denied
@@ -554,177 +312,6 @@ export function createHandlers(options: MockHandlerOptions) {
     // ----- 项目详情 / 编辑 / 成员 / 用户目录 / SCM 凭据（票 #108；成员+凭据
     //       端点属后端 members.rs/scm.rs 既有 REST 面，编辑项目为契约先行——
     //       本票即契约冻结点，后端阶段照单实现）-----
-    projectGet: http.get('/api/v1/projects/:name', async ({ request, params }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const name = String(params.name)
-      await delay(150)
-      if (isErrorFixture(name)) {
-        return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-      }
-      const user = sessionUser(request) ?? 'admin'
-      const role = db.projectRoleOf(user, name)
-      const p = db.PROJECTS.find((x) => x.name === name)
-      // 无角色与不存在同形 404（B2b-T5：不暴露存在性）。
-      if (p == null || role == null) return jsonError(404, 'NOT_FOUND', '项目不存在')
-      return HttpResponse.json({ ...p, effective_role: role })
-    }),
-
-    // 编辑项目（契约先行）：PATCH 语义 + create 同规则校验（svn 无分支；
-    //  scm_url 提交即整段替换、非空）。项目 admin 档守卫见 projectAdminGuard。
-    projectPatch: http.patch('/api/v1/projects/:name', async ({ request, params }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const name = String(params.name)
-      await delay(250)
-      if (isErrorFixture(name)) {
-        return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-      }
-      const user = sessionUser(request) ?? 'admin'
-      const deniedAdmin = projectAdminGuard(user, name)
-      if (deniedAdmin != null) return deniedAdmin
-      const body = (await request.json()) as UpdateProjectRequest
-      const current = db.PROJECTS.find((x) => x.name === name)
-      const issues: { path: string; message: string }[] = []
-      if (body.scm_url != null && body.scm_url.trim() === '') {
-        issues.push({ path: 'scm_url', message: '仓库 URL 不能为空' })
-      }
-      if (current?.scm_type === 'svn' && body.default_branch != null) {
-        issues.push({ path: 'default_branch', message: 'svn 项目无分支概念，不支持默认分支' })
-      }
-      if (issues.length > 0) return validationError(issues)
-      const updated = db.updateProject(name, {
-        scm_url: body.scm_url?.trim(),
-        default_branch: body.default_branch,
-      })
-      return HttpResponse.json(updated)
-    }),
-
-    projectRemove: http.delete('/api/v1/projects/:name', async ({ request, params }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const deniedAdmin = globalAdminGuard(request)
-      if (deniedAdmin != null) return deniedAdmin
-      const name = String(params.name)
-      await delay(200)
-      const project = db.PROJECTS.find((item) => item.name === name)
-      if (project == null) return jsonError(404, 'NOT_FOUND', `项目 ${name} 不存在`)
-      const hasLiveBuild = db.PIPELINES
-        .filter((pipeline) => pipeline.project === name)
-        .some((pipeline) => mergedSummaries(name, pipeline.name)
-          .some((build) => build.status === 'queued' || build.status === 'running'))
-      if (hasLiveBuild) {
-        return jsonError(409, 'CONFLICT', '项目仍有排队或运行中的构建')
-      }
-      const job = db.enqueueProjectDeletion(name)
-      if (job == null) return jsonError(404, 'NOT_FOUND', `项目 ${name} 不存在`)
-      return HttpResponse.json(job, { status: 202 })
-    }),
-
-    projectDeletionsList: http.get('/api/v1/project-deletions', async ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const deniedAdmin = globalAdminGuard(request)
-      if (deniedAdmin != null) return deniedAdmin
-      await delay(150)
-      return HttpResponse.json({ items: db.listProjectDeletionsAndAdvance() })
-    }),
-
-    projectDeletionRetry: http.post('/api/v1/project-deletions/:id/retry', async ({ request, params }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const deniedAdmin = globalAdminGuard(request)
-      if (deniedAdmin != null) return deniedAdmin
-      await delay(150)
-      const job = db.retryProjectDeletion(Number(params.id))
-      if (job == null) return jsonError(404, 'NOT_FOUND', '项目删除任务不存在')
-      return HttpResponse.json(job, { status: 202 })
-    }),
-
-    projectMembersList: http.get('/api/v1/projects/:name/members', async ({ request, params }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const name = String(params.name)
-      await delay(150)
-      if (isErrorFixture(name)) {
-        return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-      }
-      const user = sessionUser(request) ?? 'admin'
-      const deniedAdmin = projectAdminGuard(user, name)
-      if (deniedAdmin != null) return deniedAdmin
-      return HttpResponse.json(db.membersOf(name))
-    }),
-
-    projectMembersReplace: http.put('/api/v1/projects/:name/members', async ({ request, params }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const name = String(params.name)
-      await delay(250)
-      if (isErrorFixture(name)) {
-        return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-      }
-      const user = sessionUser(request) ?? 'admin'
-      const deniedAdmin = projectAdminGuard(user, name)
-      if (deniedAdmin != null) return deniedAdmin
-      const body = (await request.json()) as MemberAssignment[]
-      // server members.rs:156 同义——整组替换含不存在用户即 400。
-      const unknown = db.unknownMemberOf(body)
-      if (unknown != null) {
-        return jsonError(400, 'BAD_REQUEST', `用户不存在：${unknown}`)
-      }
-      return HttpResponse.json(db.replaceMembersOf(name, body))
-    }),
-
-    usersDirectory: http.get('/api/v1/users/directory', async ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      await delay(120)
-      const user = sessionUser(request) ?? 'admin'
-      // server users.rs directory：全局 admin 或任一项目 admin，其余 403。
-      if (!db.isAnyProjectAdmin(user)) {
-        return jsonError(403, 'FORBIDDEN', '用户目录仅项目或全局管理员可读（成员分配用）')
-      }
-      return HttpResponse.json(db.USERS.map((u) => ({ id: u.id, username: u.username })))
-    }),
-
-    projectScmCredential: http.put(
-      '/api/v1/projects/:name/scm-credential',
-      async ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        const name = String(params.name)
-        await delay(200)
-        if (isErrorFixture(name)) {
-          return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-        }
-        const user = sessionUser(request) ?? 'admin'
-        const deniedAdmin = projectAdminGuard(user, name)
-        if (deniedAdmin != null) return deniedAdmin
-        // 204 空体（凭据任何端点不回显，ADR-0015/0016）。
-        return new HttpResponse(null, { status: 204 })
-      },
-    ),
-
-    projectTestConnection: http.post(
-      '/api/v1/projects/:name/test-connection',
-      async ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        const name = String(params.name)
-        await delay(300)
-        if (isErrorFixture(name)) {
-          return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-        }
-        const user = sessionUser(request) ?? 'admin'
-        const deniedAdmin = projectAdminGuard(user, name)
-        if (deniedAdmin != null) return deniedAdmin
-        // 确定性 head（按项目名散列）：页面徽章「连接成功，当前 head：…」可演示。
-        const rng = db.mulberry32([...name].reduce((s, c) => s + c.charCodeAt(0), 0))
-        const head = Array.from({ length: 12 }, () => '0123456789abcdef'[Math.floor(rng() * 16)]).join('')
-        return HttpResponse.json({ head })
-      },
-    ),
-
     pipelineDefinition: http.get(
       '/api/v1/projects/:name/pipelines/:pipeline',
       async ({ request, params }) => {
@@ -1110,7 +697,7 @@ export function createHandlers(options: MockHandlerOptions) {
         if (entry == null || entry.kind !== 'file') return jsonError(404, 'NOT_FOUND', '产物文件不存在')
         if (entry.state !== 'ready') return jsonError(409, 'CONFLICT', '产物正文尚未就绪')
         const filename = entry.path.split('/').pop() ?? 'artifact.bin'
-        return new HttpResponse(`demo artifact set ${setId}: ${entry.path}\n`, {
+        return new HttpResponse(`demo artifact set ${setId}: ${entry.path}`, {
           status: 200,
           headers: {
             'Content-Type': 'application/octet-stream',
@@ -1149,7 +736,7 @@ export function createHandlers(options: MockHandlerOptions) {
         if (isErrorFixture(String(params.name))) {
           return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
         }
-        return new HttpResponse(`mock artifact: ${String(params.artifact)}\n`, {
+        return new HttpResponse(`mock artifact: ${String(params.artifact)}`, {
           status: 200,
           headers: {
             'Content-Type': 'application/octet-stream',
@@ -1288,16 +875,16 @@ export function createHandlers(options: MockHandlerOptions) {
       if (denied) return denied
       let body: unknown
       try { body = await request.json() } catch { return jsonError(422, 'VALIDATION_FAILED', '构建存储配置校验失败') }
-      const candidate = storageCandidate(body, savedStorage)
+      const candidate = storageCandidate(body, authStorage.savedStorage)
       if (!candidate) return jsonError(422, 'VALIDATION_FAILED', '构建存储配置校验失败')
-      if (effectiveStorage.build_data_backend === 's3' && (['endpoint', 'region', 'bucket', 'prefix'] as const).some(field => candidate.view.s3?.[field] !== effectiveStorage.s3?.[field])) {
+      if (authStorage.effectiveStorage.build_data_backend === 's3' && (['endpoint', 'region', 'bucket', 'prefix'] as const).some(field => candidate.view.s3?.[field] !== authStorage.effectiveStorage.s3?.[field])) {
         return jsonError(409, 'CONFLICT', '当前 S3 快照仍可创建构建；请先保存本地共同后端并重启，再修改或清除 S3 身份')
       }
-      const changed = JSON.stringify(candidate.view) !== JSON.stringify(savedStorage) || candidate.credentialsChanged
-      const before = savedStorage
-      savedStorage = candidate.view
-      savedCredentialsChanged = savedStorage.s3 != null && (savedCredentialsChanged || candidate.credentialsChanged)
-      if (changed) db.insertAudit(sessionUser(request) ?? 'admin', 'instance_settings_changed', null, { group: 'build_storage', before, after: savedStorage, credentials_changed: candidate.credentialsChanged })
+      const changed = JSON.stringify(candidate.view) !== JSON.stringify(authStorage.savedStorage) || candidate.credentialsChanged
+      const before = authStorage.savedStorage
+      authStorage.savedStorage = candidate.view
+      authStorage.savedCredentialsChanged = authStorage.savedStorage.s3 != null && (authStorage.savedCredentialsChanged || candidate.credentialsChanged)
+      if (changed) db.insertAudit(sessionUser(request) ?? 'admin', 'instance_settings_changed', null, { group: 'build_storage', before, after: authStorage.savedStorage, credentials_changed: candidate.credentialsChanged })
       return HttpResponse.json(storageState())
     }),
     s3TestConnection: http.post('/api/v1/config/s3/test-connection', async ({ request }) => {
@@ -1309,8 +896,8 @@ export function createHandlers(options: MockHandlerOptions) {
       if (body.trim()) {
         let input: unknown
         try { input = JSON.parse(body) } catch { return jsonError(422, 'VALIDATION_FAILED', '构建存储配置校验失败') }
-        if (!storageCandidate(input, savedStorage)?.view.s3) return jsonError(422, 'VALIDATION_FAILED', '构建存储配置校验失败')
-      } else if (!effectiveStorage.s3) return jsonError(409, 'CONFLICT', '未配置 S3 后端，无法测试连接')
+        if (!storageCandidate(input, authStorage.savedStorage)?.view.s3) return jsonError(422, 'VALIDATION_FAILED', '构建存储配置校验失败')
+      } else if (!authStorage.effectiveStorage.s3) return jsonError(409, 'CONFLICT', '未配置 S3 后端，无法测试连接')
       return HttpResponse.json({
         ok: true,
         checks: [
