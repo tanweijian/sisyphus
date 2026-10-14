@@ -15,13 +15,11 @@ import { runtimeFields, validRuntimePolicy } from '@/api/runtimePolicy'
 import { http, HttpResponse, delay } from 'msw'
 import { artifactTransferFields, artifactTransferValidationIssues } from '@/utils/artifactTransferSettings'
 
-import { AUDIT_EVENTS, type AuditEventDto, type BuildStatusDto } from '@/api/types'
+import { type BuildStatusDto } from '@/api/types'
 import type {
-  AgentResponse,
   BuildAcceptedResponse,
   BuildListResponse,
   BuildSummaryResponse,
-  CreatedAgentResponse,
   DeletionJobResponse,
   MemberAssignment,
   ProjectResponse,
@@ -35,8 +33,6 @@ import type { BuildStorageView } from '@/api/types'
 import {
   createMockPolicy,
   jsonError,
-  parseOffsetPage,
-  paginate,
   paginatePage,
   stableSortByUpdatedAt,
   stableSort,
@@ -45,6 +41,8 @@ import {
 import { createDomainHandlerRegistry } from './registry'
 import { createAuthHandlers } from './adapters/auth'
 import { createProjectHandlers } from './adapters/projects'
+import { createAgentHandlers } from './adapters/agents'
+import { createAdminHandlers } from './adapters/admin'
 import {
   allDynamicSummaries,
   cancelBuild,
@@ -115,6 +113,36 @@ const projectFixtures = {
   updateProject: (name: string, patch: UpdateProjectRequest) => db.updateProject(name, patch),
 }
 
+const agentFixtures = {
+  listAgents: () => db.AGENTS,
+  findAgent: (name: string) => db.AGENTS.find((agent) => agent.name === name),
+  appendAgent: (agent: import('@/api/types').AgentResponse) => { db.AGENTS.push(agent) },
+  workspaceEntriesOf: (name: string) => db.workspaceEntriesOf(name),
+  cacheEntriesOf: (name: string) => db.cacheEntriesOf(name),
+}
+
+const adminFixtures = {
+  hasUser: (username: string) => db.USERS.some((user) => user.username === username),
+  listUsers: () => db.listUsers(),
+  validUsername: (name: string) => db.validUsername(name),
+  createUser: (username: string, password: string, isAdmin: boolean) => db.createUser(username, password, isAdmin),
+  patchUser: (name: string, disabled: boolean) => db.patchUser(name, disabled),
+  resetUserPassword: (name: string, password: string) => db.resetUserPassword(name, password),
+  patsOf: (user: string) => db.patsOf(user),
+  addPat: (user: string, name: string, expiresAt: number | null) => db.addPat(user, name, expiresAt),
+  revokePat: (user: string, id: number) => db.revokePat(user, id),
+  uploadUpgradePackage: (name: string, size: number) => db.uploadUpgradePackage(name, size),
+  deleteUpgradePackage: (name: string) => db.deleteUpgradePackage(name),
+  upgradeAllAgents: (pkg: import('@/api/types').UpgradePackageResponse) => db.upgradeAllAgents(pkg),
+  upgradeOneAgent: (name: string, pkg: import('@/api/types').UpgradePackageResponse) => db.upgradeOneAgent(name, pkg),
+  listUpgradePackages: () => db.UPGRADE_PACKAGES,
+  findUpgradePackage: (name: string) => db.UPGRADE_PACKAGES.find((pkg) => pkg.package_name === name),
+  insertAudit: (actor: string, event: import('@/api/types').AuditEventDto, project: string | null, detail: Record<string, unknown> | null) => db.insertAudit(actor, event, project, detail),
+  queryAudit: (filter: Parameters<typeof db.queryAudit>[0]) => db.queryAudit(filter),
+  isGlobalAdmin: (username: string) => db.isGlobalAdmin(username),
+  serverVersion: db.SERVER_VERSION,
+}
+
 /** fixture + 动态构建合并（同号动态优先——from_failed 重跑以动态态接管）。
  *  构建列表与统计端点共用的单一合并点。 */
 function mergedSummaries(project: string, pipeline: string): BuildSummaryResponse[] {
@@ -154,6 +182,8 @@ export function createHandlers(options: MockHandlerOptions) {
   const h = {
     ...createAuthHandlers({ options, sessions, sessionUser, jsonError, sessionCookie: SESSION_COOKIE, state: authState, fixtures: authFixtures, initialization: { storage: authStorage, storageCandidate } }),
     ...createProjectHandlers({ fixtures: projectFixtures, sessionUser, guard: (request) => guard(options, request), jsonError, validationError, globalAdminGuard, projectAdminGuard, isErrorFixture, mergedSummaries }),
+    ...createAgentHandlers({ fixtures: agentFixtures, guard: (request) => guard(options, request) }),
+    ...createAdminHandlers({ fixtures: adminFixtures, guard: (request) => guard(options, request), globalAdminGuard, sessionUser }),
     smtpSettingsGet: http.get('/api/v1/config/smtp', ({ request }) => {
       const denied = guard(options, request) ?? globalAdminGuard(request)
       return denied ?? HttpResponse.json(db.getSmtpSettings())
@@ -212,50 +242,6 @@ export function createHandlers(options: MockHandlerOptions) {
       const update = { ...(security ? { registration_enabled: values.registration_enabled, metrics_auth: values.metrics_auth } : {}), ...(runtime ? { runtime: values.runtime } : {}) }
       return HttpResponse.json(db.saveInstanceSettings(update as import('@/api/types').InstanceSettingsUpdate, sessionUser(request) ?? 'admin'))
     }),
-    // ----- 认证（后端 api/auth.rs，ADR-0014）-----
-    agentCreate: http.post('/api/v1/agents', async ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      await delay(250)
-      const body = (await request.json()) as {
-        name?: string
-        custom_labels?: string[]
-        max_concurrency?: number
-      }
-      const name = body.name?.trim() || `build-${db.AGENTS.length + 1}`
-      const agent: AgentResponse = {
-        name,
-        online: false,
-        disabled: false,
-        system_labels: ['linux', 'docker'],
-        custom_labels: body.custom_labels ?? [],
-        max_concurrency: body.max_concurrency ?? 4,
-        active_jobs: 0,
-        last_seen_at: null,
-        disk_usage: null,
-        agent_version: null,
-        version_compatible: true,
-        draining: false,
-        upgrade_phase: null,
-        upgrade_error: null,
-        // 未上线无心跳：利用率无值（「—」路径，契约票 #102）。
-        cpu_usage: null,
-        memory_usage: null,
-        created_at: Date.now(),
-        updated_at: Date.now(),
-      }
-      db.AGENTS.push(agent)
-      // token 与注册码明文仅此一次返回（ADR-0010）。
-      return HttpResponse.json(
-        {
-          token: `sis_${Array.from({ length: 43 }, () => 'abcdefghijklmnopqrstuvwxyz234567'[Math.floor(Math.random() * 32)]).join('')}`,
-          register_code: `sisyphus register ${name} --code ${Math.random().toString(36).slice(2, 10).toUpperCase()}`,
-          agent,
-        } satisfies CreatedAgentResponse,
-        { status: 201 },
-      )
-    }),
-
     overview: http.get('/api/v1/overview', async ({ request }) => {
       const denied = guard(options, request)
       if (denied != null) return denied
@@ -984,114 +970,6 @@ export function createHandlers(options: MockHandlerOptions) {
       },
     ),
 
-    // ----- Agent 清单（后端 api/agents.rs；构建机页消费）-----
-    agentsList: http.get('/api/v1/agents', async ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      await delay(150)
-      return HttpResponse.json(db.AGENTS)
-    }),
-
-    // ----- 构建机详情 / 编辑停用 / 工作区 / 缓存（票 #106，M1/M4 契约缺口：
-    //       后端阶段照单实现；形态按 api/agents.rs 既有契约）-----
-    agentDetail: http.get('/api/v1/agents/:name', async ({ request, params }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      await delay(150)
-      const agent = db.AGENTS.find((a) => a.name === String(params.name))
-      if (agent == null) {
-        return jsonError(404, 'AGENT_NOT_FOUND', `构建机 ${String(params.name)} 不存在`)
-      }
-      return HttpResponse.json(agent)
-    }),
-
-    agentPatch: http.patch('/api/v1/agents/:name', async ({ request, params }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      await delay(250)
-      const agent = db.AGENTS.find((a) => a.name === String(params.name))
-      if (agent == null) {
-        return jsonError(404, 'AGENT_NOT_FOUND', `构建机 ${String(params.name)} 不存在`)
-      }
-      const body = (await request.json()) as {
-        disabled?: boolean
-        max_concurrency?: number
-        custom_labels?: string[]
-      }
-      if (body.disabled != null) {
-        agent.disabled = body.disabled
-        // 停用即踢线（ADR-0008：停用 Agent 不再参与调度，连接关闭）。
-        // 重新启用不就地恢复 online——真实语义是等 Agent 进程重连心跳
-        // （mock 会话内无心跳源，启用后保持离线是正确形态，非缺陷）。
-        if (body.disabled) {
-          agent.online = false
-          agent.active_jobs = 0
-        }
-      }
-      if (body.max_concurrency != null) agent.max_concurrency = body.max_concurrency
-      if (body.custom_labels != null) agent.custom_labels = body.custom_labels
-      agent.updated_at = Date.now()
-      return HttpResponse.json(agent)
-    }),
-
-    // 工作区 / 缓存走通道往返（ADR-0011/0012）：离线 → 409，fire-and-forget
-    // 清理/删除 → 202 空体。fixture 只给在线机器造条目（离线机器列表不可达）。
-    agentWorkspaceList: http.post('/api/v1/agents/:name/workspace/list', async ({ request, params }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      await delay(300)
-      const agent = db.AGENTS.find((a) => a.name === String(params.name))
-      if (agent == null) {
-        return jsonError(404, 'AGENT_NOT_FOUND', `构建机 ${String(params.name)} 不存在`)
-      }
-      if (!agent.online) {
-        return jsonError(409, 'AGENT_OFFLINE', '构建机离线，无法经通道查询工作区')
-      }
-      return HttpResponse.json({ entries: db.workspaceEntriesOf(agent.name) })
-    }),
-
-    agentWorkspaceClean: http.post('/api/v1/agents/:name/workspace/clean', async ({ request, params }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      await delay(200)
-      const agent = db.AGENTS.find((a) => a.name === String(params.name))
-      if (agent == null) {
-        return jsonError(404, 'AGENT_NOT_FOUND', `构建机 ${String(params.name)} 不存在`)
-      }
-      if (!agent.online) {
-        return jsonError(409, 'AGENT_OFFLINE', '构建机离线，无法经通道下发清理指令')
-      }
-      return new HttpResponse(null, { status: 202 })
-    }),
-
-    agentCacheList: http.post('/api/v1/agents/:name/cache/list', async ({ request, params }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      await delay(300)
-      const agent = db.AGENTS.find((a) => a.name === String(params.name))
-      if (agent == null) {
-        return jsonError(404, 'AGENT_NOT_FOUND', `构建机 ${String(params.name)} 不存在`)
-      }
-      if (!agent.online) {
-        return jsonError(409, 'AGENT_OFFLINE', '构建机离线，无法经通道查询缓存')
-      }
-      return HttpResponse.json({ entries: db.cacheEntriesOf(agent.name) })
-    }),
-
-    agentCacheDelete: http.post('/api/v1/agents/:name/cache/delete', async ({ request, params }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      await delay(200)
-      const agent = db.AGENTS.find((a) => a.name === String(params.name))
-      if (agent == null) {
-        return jsonError(404, 'AGENT_NOT_FOUND', `构建机 ${String(params.name)} 不存在`)
-      }
-      if (!agent.online) {
-        return jsonError(409, 'AGENT_OFFLINE', '构建机离线，无法经通道下发删除指令')
-      }
-      return new HttpResponse(null, { status: 202 })
-    }),
-
     // ----- 机密（spec #110，后端 api/secrets.rs 契约同形；项目 admin 档）-----
     // 值只写不读：PUT body 的 value 在 handler 即被丢弃（db 只记名），任何
     // 响应无值形态；写/删同步落审计（detail 只记名——audit 演示同源闭环）。
@@ -1159,283 +1037,29 @@ export function createHandlers(options: MockHandlerOptions) {
         return new HttpResponse(null, { status: 204 })
       },
     ),
-
-    // ----- 升级包 / Agent 升级指令（spec #111；升级端点后端已交付——票 #76
-    //       B5-T4/ADR-0017，此处 mock 与 api/upgrade_packages.rs、agents.rs
-    //       契约同形：raw octet 上传 + X-Sisyphus-Filename 头、窗口 409、
-    //       文件名非法 422、全量 issued/skipped 汇总、单台已在目标版本 409）-----
-    upgradePackagesList: http.get('/api/v1/upgrade-packages', async ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const deniedAdmin = globalAdminGuard(request)
-      if (deniedAdmin != null) return deniedAdmin
-      await delay(150)
-      return HttpResponse.json(db.UPGRADE_PACKAGES)
-    }),
-
-    upgradePackageUpload: http.post('/api/v1/upgrade-packages', async ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const user = sessionUser(request) ?? 'admin'
-      const deniedAdmin = globalAdminGuard(request)
-      if (deniedAdmin != null) return deniedAdmin
-      await delay(300)
-      // 包名在 X-Sisyphus-Filename 头（raw octet body 只有包字节）。
-      const packageName = request.headers.get('x-sisyphus-filename')?.trim() ?? ''
-      if (packageName === '') {
-        return validationError([{ path: 'filename', message: '缺少 X-Sisyphus-Filename 头' }])
-      }
-      const bytes = await request.arrayBuffer()
-      const result = db.uploadUpgradePackage(packageName, bytes.byteLength)
-      if ('error' in result) {
-        if (result.error === 'window') {
-          return jsonError(409, 'CONFLICT', `版本窗外（须 ≥ N-1 且 ≤ Server ${db.SERVER_VERSION.major}.${db.SERVER_VERSION.minor}.${db.SERVER_VERSION.patch}）：${packageName}`)
-        }
-        return validationError([
-          { path: 'filename', message: `文件名不可解析（ADR-0010 规范 sisyphus-agent-<ver>-<os>-<arch>）：${packageName}` },
-        ])
-      }
-      db.insertAudit(user, 'upgrade_package_uploaded', null, { package: packageName })
-      return HttpResponse.json(result.ok, { status: 201 })
-    }),
-
-    upgradePackageDelete: http.delete(
-      '/api/v1/upgrade-packages/:name',
-      async ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        const user = sessionUser(request) ?? 'admin'
-        const deniedAdmin = globalAdminGuard(request)
-        if (deniedAdmin != null) return deniedAdmin
-        await delay(200)
-        const name = String(params.name)
-        if (!db.deleteUpgradePackage(name)) {
-          return jsonError(404, 'NOT_FOUND', `升级包不存在：${name}`)
-        }
-        db.insertAudit(user, 'upgrade_package_deleted', null, { package: name })
-        return new HttpResponse(null, { status: 204 })
-      },
-    ),
-
-    agentsUpgradeAll: http.post('/api/v1/agents/upgrade', async ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const user = sessionUser(request) ?? 'admin'
-      const deniedAdmin = globalAdminGuard(request)
-      if (deniedAdmin != null) return deniedAdmin
-      await delay(300)
-      const body = (await request.json()) as { package_name?: string }
-      const pkgRow = db.UPGRADE_PACKAGES.find((p) => p.package_name === body.package_name)
-      if (pkgRow == null) {
-        return jsonError(404, 'NOT_FOUND', `升级包不存在：${body.package_name ?? ''}`)
-      }
-      const { issued, skipped, targets } = db.upgradeAllAgents(pkgRow)
-      db.insertAudit(user, 'upgrade_command_issued', null, { package: pkgRow.package_name, agents: targets })
-      return HttpResponse.json(
-        { package_name: pkgRow.package_name, issued, skipped },
-        { status: 202 },
-      )
-    }),
-
-    agentsUpgradeOne: http.post('/api/v1/agents/:name/upgrade', async ({ request, params }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const user = sessionUser(request) ?? 'admin'
-      const deniedAdmin = globalAdminGuard(request)
-      if (deniedAdmin != null) return deniedAdmin
-      await delay(300)
-      const name = String(params.name)
-      const body = (await request.json()) as { package_name?: string }
-      const pkgRow = db.UPGRADE_PACKAGES.find((p) => p.package_name === body.package_name)
-      if (pkgRow == null) {
-        return jsonError(404, 'NOT_FOUND', `升级包不存在：${body.package_name ?? ''}`)
-      }
-      const result = db.upgradeOneAgent(name, pkgRow)
-      if (result == null) {
-        return jsonError(404, 'AGENT_NOT_FOUND', `构建机 ${name} 不存在`)
-      }
-      if (result === 'already') {
-        return jsonError(409, 'CONFLICT', `构建机 ${name} 已在目标版本`)
-      }
-      db.insertAudit(user, 'upgrade_command_issued', null, { package: pkgRow.package_name, agents: [name] })
-      return HttpResponse.json(result, { status: 202 })
-    }),
-
-    // ----- 用户管理（spec #111；后端 api/users.rs 契约同形：全局 admin 专属、
-    //       建号 409 重名/422 校验、禁用即踢线级联删 PAT、代办重置密码）-----
-    usersList: http.get('/api/v1/users', async ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const deniedAdmin = globalAdminGuard(request)
-      if (deniedAdmin != null) return deniedAdmin
-      await delay(150)
-      return HttpResponse.json(db.listUsers())
-    }),
-
-    userCreate: http.post('/api/v1/users', async ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const user = sessionUser(request) ?? 'admin'
-      const deniedAdmin = globalAdminGuard(request)
-      if (deniedAdmin != null) return deniedAdmin
-      await delay(250)
-      const body = (await request.json()) as {
-        username?: string
-        password?: string
-        is_admin?: boolean
-      }
-      const username = body.username?.trim() ?? ''
-      const issues: { path: string; message: string }[] = []
-      if (!db.validUsername(username)) {
-        issues.push({ path: 'username', message: '用户名须为 1-64 位字母数字或 _ . -' })
-      }
-      if ((body.password ?? '').length < 8) {
-        issues.push({ path: 'password', message: '密码最小长度 8 位' })
-      }
-      if (issues.length > 0) return validationError(issues)
-      if (db.USERS.some((u) => u.username === username)) {
-        return jsonError(409, 'CONFLICT', `用户名已存在：${username}`)
-      }
-      const created = db.createUser(username, body.password ?? '', body.is_admin ?? false)
-      db.insertAudit(user, 'user_created', null, { username })
-      return HttpResponse.json(created, { status: 201 })
-    }),
-
-    userPatch: http.patch('/api/v1/users/:name', async ({ request, params }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const actor = sessionUser(request) ?? 'admin'
-      const deniedAdmin = globalAdminGuard(request)
-      if (deniedAdmin != null) return deniedAdmin
-      await delay(200)
-      const name = String(params.name)
-      const body = (await request.json()) as { disabled?: boolean }
-      const updated = db.patchUser(name, body.disabled === true)
-      if (updated === 'last_enabled_admin') {
-        return jsonError(412, 'PRECONDITION_FAILED', '不能禁用最后一位仍启用的全局管理员')
-      }
-      if (updated == null) {
-        return jsonError(404, 'NOT_FOUND', `用户不存在：${name}`)
-      }
-      db.insertAudit(actor, body.disabled ? 'user_disabled' : 'user_enabled', null, { username: name })
-      return HttpResponse.json(updated)
-    }),
-
-    userResetPassword: http.put('/api/v1/users/:name/password', async ({ request, params }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const actor = sessionUser(request) ?? 'admin'
-      const deniedAdmin = globalAdminGuard(request)
-      if (deniedAdmin != null) return deniedAdmin
-      await delay(200)
-      const name = String(params.name)
-      const body = (await request.json()) as { new_password?: string }
-      if ((body.new_password ?? '').length < 8) {
-        return validationError([{ path: 'new_password', message: '密码最小长度 8 位' }])
-      }
-      if (!db.resetUserPassword(name, body.new_password ?? '')) {
-        return jsonError(404, 'NOT_FOUND', `用户不存在：${name}`)
-      }
-      db.insertAudit(actor, 'password_reset', null, { username: name })
-      return new HttpResponse(null, { status: 204 })
-    }),
-
-    // ----- PAT（spec #111；后端 api/tokens.rs 契约同形：权限 = owner 本人、
-    //       值仅创建响应一次（此后任何端点不回显）、吊销 id+属主双条件 404
-    //       同形、过期时间须晚于当前时间 422）-----
-    tokensList: http.get('/api/v1/auth/tokens', async ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      await delay(120)
-      const user = sessionUser(request) ?? 'admin'
-      return HttpResponse.json(db.patsOf(user))
-    }),
-
-    tokenCreate: http.post('/api/v1/auth/tokens', async ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const user = sessionUser(request) ?? 'admin'
-      await delay(250)
-      const body = (await request.json()) as { name?: string; expires_at?: number | null }
-      const name = body.name?.trim() ?? ''
-      const issues: { path: string; message: string }[] = []
-      if (name === '') {
-        issues.push({ path: 'name', message: '令牌名不能为空' })
-      }
-      if (body.expires_at != null && body.expires_at <= Date.now()) {
-        issues.push({ path: 'expires_at', message: '过期时间须晚于当前时间' })
-      }
-      if (issues.length > 0) return validationError(issues)
-      const row = db.addPat(user, name, body.expires_at ?? null)
-      db.insertAudit(user, 'pat_created', null, { name })
-      // 完整令牌仅此一次返回（db 只记行——值不落 fixture，任何端点不再回显）。
-      const token = `sis_${Array.from({ length: 43 }, () => 'abcdefghijklmnopqrstuvwxyz234567'[Math.floor(Math.random() * 32)]).join('')}`
-      return HttpResponse.json(
-        {
-          token,
-          id: row.id,
-          name: row.name,
-          expires_at: row.expires_at,
-          created_at: row.created_at,
-        },
-        { status: 201 },
-      )
-    }),
-
-    tokenRevoke: http.delete('/api/v1/auth/tokens/:id', async ({ request, params }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const user = sessionUser(request) ?? 'admin'
-      await delay(200)
-      const row = db.revokePat(user, Number(params.id))
-      if (row == null) {
-        return jsonError(404, 'NOT_FOUND', '令牌不存在')
-      }
-      db.insertAudit(user, 'pat_revoked', null, { name: row.name })
-      return new HttpResponse(null, { status: 204 })
-    }),
-
-
-    // 参数合法性同 parse_filter/parse_paging：未知事件类型 422、limit 越界
-    // 422、offset 负 422；user/project trim 后空串视为未过滤。
-    auditList: http.get('/api/v1/audit', async ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      await delay(150)
-      const user = sessionUser(request) ?? 'admin'
-      if (!db.USERS.find((u) => u.username === user)?.is_admin) {
-        return jsonError(403, 'FORBIDDEN', '非全局管理员（审计仅全局 admin 可读）')
-      }
-      const url = new URL(request.url)
-      // 事件类型取值域校验（AuditEvent::parse 同义：未知值 422，不静默放宽）。
-      const rawEvent = url.searchParams.get('event')
-      if (rawEvent != null && rawEvent !== '' && !AUDIT_EVENTS.includes(rawEvent as AuditEventDto)) {
-        return validationError([
-          { path: 'event', message: `未知事件类型：${rawEvent}（取值域见 OpenAPI enum）` },
-        ])
-      }
-      // 分页校验：limit 缺省 50、1..=200；offset 缺省 0、非负。非法 422。
-      const parsedPage = parseOffsetPage(url)
-      if (parsedPage.error) return parsedPage.error
-      const { limit, offset } = parsedPage.page!
-      const trim = (key: string): string | undefined => {
-        const raw = url.searchParams.get(key)?.trim()
-        return raw ? raw : undefined
-      }
-      const since = url.searchParams.get('since')
-      const until = url.searchParams.get('until')
-      const rows = db.queryAudit({
-        since: since != null && since !== '' ? Number(since) : undefined,
-        until: until != null && until !== '' ? Number(until) : undefined,
-        user: trim('user'),
-        project: trim('project'),
-        event: rawEvent != null && rawEvent !== '' ? (rawEvent as AuditEventDto) : undefined,
-        limit: Number.MAX_SAFE_INTEGER,
-        offset: 0,
-      })
-      return HttpResponse.json(paginate(rows, { limit, offset }))
-    }),
   }
 
-  return createDomainHandlerRegistry(h).compose()
+  return createDomainHandlerRegistry(h, {
+    agentCreate: 'agents',
+    agentsList: 'agents',
+    agentDetail: 'agents',
+    agentPatch: 'agents',
+    agentWorkspaceList: 'agents',
+    agentWorkspaceClean: 'agents',
+    agentCacheList: 'agents',
+    agentCacheDelete: 'agents',
+    upgradePackagesList: 'upgrades',
+    upgradePackageUpload: 'upgrades',
+    upgradePackageDelete: 'upgrades',
+    agentsUpgradeAll: 'upgrades',
+    agentsUpgradeOne: 'upgrades',
+    usersList: 'users',
+    userCreate: 'users',
+    userPatch: 'users',
+    userResetPassword: 'users',
+    tokensList: 'auth',
+    tokenCreate: 'auth',
+    tokenRevoke: 'auth',
+    auditList: 'audit',
+  }).compose()
 }

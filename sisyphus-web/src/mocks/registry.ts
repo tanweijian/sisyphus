@@ -32,10 +32,13 @@ function domainForHandler(name: string): MockContractDomain {
 }
 
 /** Group a handler map by contract domain while retaining its route order. */
-export function createDomainHandlerRegistry<T>(handlers: Readonly<Record<string, T>>) {
+export function createDomainHandlerRegistry<T>(
+  handlers: Readonly<Record<string, T>>,
+  ownership: Readonly<Record<string, MockContractDomain>> = {},
+) {
   const grouped: MockDomainHandlers<T> = {}
   for (const [name, handler] of Object.entries(handlers)) {
-    const domain = domainForHandler(name)
+    const domain = ownership[name] ?? domainForHandler(name)
     const existing = (grouped[domain] ?? []) as T[]
     existing.push(handler)
     grouped[domain] = existing
