@@ -15,25 +15,16 @@ import { runtimeFields, validRuntimePolicy } from '@/api/runtimePolicy'
 import { http, HttpResponse, delay } from 'msw'
 import { artifactTransferFields, artifactTransferValidationIssues } from '@/utils/artifactTransferSettings'
 
-import { type BuildStatusDto } from '@/api/types'
 import type {
-  BuildAcceptedResponse,
-  BuildListResponse,
-  BuildSummaryResponse,
   MemberAssignment,
   ProjectResponse,
   UpdateProjectRequest,
 } from '@/api/types'
-import type { Pipeline as ModelPipelineDef } from '@/model/pipeline'
-import { validatePipeline } from '@/model/validate'
 import * as db from './db'
 import { storageCandidate } from './buildStorage'
 import {
   createMockPolicy,
   jsonError,
-  paginatePage,
-  stableSortByUpdatedAt,
-  stableSort,
   validationError,
 } from './policy'
 import { createDomainHandlerRegistry } from './registry'
@@ -42,17 +33,9 @@ import { createProjectHandlers } from './adapters/projects'
 import { createAgentHandlers } from './adapters/agents'
 import { createAdminHandlers } from './adapters/admin'
 import { createArtifactHandlers, createBuildStorageState } from './adapters/artifacts'
-import {
-  allDynamicSummaries,
-  cancelBuild,
-  dynamicArtifacts,
-  dynamicBuild,
-  dynamicDetail,
-  dynamicSummaries,
-  removeBuild as removeDynamicBuild,
-  rerunFromFailed,
-  triggerBuild,
-} from './engine'
+import { allDynamicSummaries } from './engine'
+import { mergedSummaries, mergedBuildDetail, mergedBuildArtifacts } from './buildComposition'
+import { createPipelineBuildHandlers, type PipelineBuildFixtures } from './adapters/pipelineBuilds'
 
 /** mock 会话 cookie 名（浏览器态登录/登出/会话恢复）。 */
 export const SESSION_COOKIE = 'sisyphus_mock_session'
@@ -150,39 +133,31 @@ const artifactFixtures = {
   artifactSetsOf: (project: string, pipeline: string, number: number) => db.artifactSetsOf(project, pipeline, number),
   artifactSetOf: (project: string, pipeline: string, number: number, setId: number) => db.artifactSetOf(project, pipeline, number, setId),
   deleteArtifactSet: (project: string, pipeline: string, number: number, setId: number) => db.deleteArtifactSet(project, pipeline, number, setId),
-  artifactsOf: (project: string, pipeline: string, number: number) => db.artifactsOf(project, pipeline, number),
   artifactDeletionJobsOf: (project: string) => db.artifactDeletionJobsOf(project),
   retryArtifactDeletion: (project: string, id: number) => db.retryArtifactDeletion(project, id),
   insertAudit: (actor: string, event: import('@/api/types').AuditEventDto, project: string | null, detail: Record<string, unknown> | null) => db.insertAudit(actor, event, project, detail),
-  buildDetailOf: (project: string, pipeline: string, number: number) => db.buildDetailOf(project, pipeline, number),
   archiveStatusOf: (project: string, pipeline: string, number: number, job: string, attempt: number) => db.archiveStatusOf(project, pipeline, number, job, attempt),
   logArchiveBacklog: (agent: string | null, offset: number) => db.logArchiveBacklog(agent, offset),
   markLogArchiveLost: (jobId: number, attempt: number, reason: string, actor: string) => db.markLogArchiveLost(jobId, attempt, reason, actor),
 }
 
-/** fixture + 动态构建合并（同号动态优先——from_failed 重跑以动态态接管）。
- *  构建列表与统计端点共用的单一合并点。 */
-function mergedSummaries(project: string, pipeline: string): BuildSummaryResponse[] {
-  const byNumber = new Map<number, BuildSummaryResponse>()
-  for (const s of [...db.buildSummaries(project, pipeline), ...dynamicSummaries(project, pipeline)]) {
-    byNumber.set(s.number, s)
-  }
-  return [...byNumber.values()]
-}
-
-/** 项目级构建聚合：同一 pipeline/number 的动态构建覆盖 fixture，排序与服务端
- * 契约同形（updated_at DESC，pipeline/number 作为稳定次序）。 */
-function mergedProjectSummaries(project: string): BuildSummaryResponse[] {
-  const byRef = new Map<string, BuildSummaryResponse>()
-  for (const summary of db.projectBuildSummaries(project)) {
-    byRef.set(`${summary.pipeline_name}#${summary.number}`, summary)
-  }
-  for (const dynamic of allDynamicSummaries()) {
-    if (dynamic.project === project) {
-      byRef.set(`${dynamic.pipeline}#${dynamic.summary.number}`, dynamic.summary)
-    }
-  }
-  return [...byRef.values()]
+const pipelineBuildFixtures: PipelineBuildFixtures = {
+  favoritesOf: db.favoritesOf,
+  favoriteResponse: db.favoriteResponse,
+  latestBuildOf: db.latestBuildOf,
+  addFavorite: db.addFavorite,
+  removeFavorite: db.removeFavorite,
+  projectRoleOf: db.projectRoleOf,
+  getPipelineDefinition: db.getPipelineDefinition,
+  savePipelineDefinition: db.savePipelineDefinition,
+  pipelineListItemsFor: db.pipelineListItemsFor,
+  findPipeline: db.findPipeline,
+  STATS_WINDOW_DEFAULT: db.STATS_WINDOW_DEFAULT,
+  pipelineStatsFrom: db.pipelineStatsFrom,
+  cancelFixtureBuild: db.cancelFixtureBuild,
+  buildSummaryAt: db.buildSummaryAt,
+  deleteBuildRecord: db.deleteBuildRecord,
+  projectExists: (project) => db.PROJECTS.some((item) => item.name === project),
 }
 
 export function createHandlers(options: MockHandlerOptions) {
@@ -193,7 +168,8 @@ export function createHandlers(options: MockHandlerOptions) {
     ...createProjectHandlers({ fixtures: projectFixtures, sessionUser, guard: (request) => guard(options, request), jsonError, validationError, globalAdminGuard, projectAdminGuard, isErrorFixture, mergedSummaries }),
     ...createAgentHandlers({ fixtures: agentFixtures, guard: (request) => guard(options, request) }),
     ...createAdminHandlers({ fixtures: adminFixtures, guard: (request) => guard(options, request), globalAdminGuard, sessionUser }),
-    ...createArtifactHandlers({ options, fixtures: artifactFixtures, storage: authStorage, guard: (request) => guard(options, request), globalAdminGuard, projectAdminGuard, sessionUser, isErrorFixture, storageCandidate, dynamicDetail, dynamicArtifacts }),
+    ...createArtifactHandlers({ options, fixtures: artifactFixtures, storage: authStorage, guard: (request) => guard(options, request), globalAdminGuard, projectAdminGuard, sessionUser, isErrorFixture, storageCandidate, buildDetail: mergedBuildDetail, buildArtifacts: mergedBuildArtifacts }),
+    ...createPipelineBuildHandlers({ fixtures: pipelineBuildFixtures, guard: (request) => guard(options, request), sessionUser, projectAdminGuard, isErrorFixture }),
     smtpSettingsGet: http.get('/api/v1/config/smtp', ({ request }) => {
       const denied = guard(options, request) ?? globalAdminGuard(request)
       return denied ?? HttpResponse.json(db.getSmtpSettings())
@@ -263,357 +239,6 @@ export function createHandlers(options: MockHandlerOptions) {
       // 队列深度同口径）——触发成功后前端刷新快照即见新构建（W2 闭环）。
       return HttpResponse.json(db.overviewSnapshot(allDynamicSummaries()))
     }),
-
-    // ----- 收藏流水线（契约票 #104，W8 裁定；用户级，按会话用户归属）-----
-    favoritesList: http.get('/api/v1/user/pipeline-favorites', async ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      await delay(150)
-      const user = sessionUser(request) ?? 'admin'
-      return HttpResponse.json(
-        db.favoritesOf(user).map((f) =>
-          db.favoriteResponse(
-            f,
-            db.latestBuildOf(mergedSummaries(f.project, f.pipeline)),
-          ),
-        ),
-      )
-    }),
-
-    favoriteAdd: http.put(
-      '/api/v1/user/pipeline-favorites/:project/:pipeline',
-      async ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        await delay(150)
-        const user = sessionUser(request) ?? 'admin'
-        const ok = db.addFavorite(user, String(params.project), String(params.pipeline))
-        if (!ok) return jsonError(404, 'NOT_FOUND', '流水线不存在')
-        return new HttpResponse(null, { status: 204 })
-      },
-    ),
-
-    favoriteRemove: http.delete(
-      '/api/v1/user/pipeline-favorites/:project/:pipeline',
-      async ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        await delay(150)
-        const user = sessionUser(request) ?? 'admin'
-        db.removeFavorite(user, String(params.project), String(params.pipeline))
-        return new HttpResponse(null, { status: 204 })
-      },
-    ),
-
-    // ----- 项目详情 / 编辑 / 成员 / 用户目录 / SCM 凭据（票 #108；成员+凭据
-    //       端点属后端 members.rs/scm.rs 既有 REST 面，编辑项目为契约先行——
-    //       本票即契约冻结点，后端阶段照单实现）-----
-    pipelineDefinition: http.get(
-      '/api/v1/projects/:name/pipelines/:pipeline',
-      async ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        const name = String(params.name)
-        const pipeline = String(params.pipeline)
-        await delay(120)
-        if (isErrorFixture(name)) {
-          return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-        }
-        // viewer 档（server policy.rs 判定序列同形）：无成员角色与项目不存在同形 404。
-        const user = sessionUser(request) ?? 'admin'
-        if (db.projectRoleOf(user, name) == null) {
-          return jsonError(404, 'NOT_FOUND', '项目不存在')
-        }
-        const stored = db.getPipelineDefinition(name, pipeline)
-        if (stored == null) return jsonError(404, 'NOT_FOUND', '流水线不存在')
-        return HttpResponse.json({
-          definition: stored.definition,
-          revision: stored.revision,
-          operator: stored.operator,
-          updated_at: stored.updated_at,
-        })
-      },
-    ),
-
-    // ----- Pipeline 定义保存（票 #109 编辑器闭环）：admin 档守卫 + model 校验
-    // 422 整组透传 + overlay 持久化（保存→重载 revision 递增演示闭环）-----
-    pipelineDefinitionSave: http.put(
-      '/api/v1/projects/:name/pipelines/:pipeline',
-      async ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        const name = String(params.name)
-        const pipeline = String(params.pipeline)
-        await delay(200)
-        if (isErrorFixture(name)) {
-          return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-        }
-        const user = sessionUser(request) ?? 'admin'
-        // admin 档守卫（server pipelines.rs RequireAdmin 同形）：无角色 404 同形
-        // （不泄露存在性）/ 档位不足 403。
-        const deniedAdmin = projectAdminGuard(user, name)
-        if (deniedAdmin != null) return deniedAdmin
-        // 形态错也是校验失败（server parse_body 同形：path="$"），不落 model 校验。
-        const body = (await request.json()) as ModelPipelineDef
-        if (
-          body == null ||
-          !Array.isArray(body.parameters) ||
-          !Array.isArray(body.env) ||
-          !Array.isArray(body.stages)
-        ) {
-          return validationError([{ path: '$', message: '请求体形态不符 model Pipeline' }])
-        }
-        // model 校验失败 422 整组透传（与前端本地校验同一 TS 端口——单一事实源，
-        // server InvalidDefinition 同义；ValidationError 的 code 字段经
-        // validationError 剥离，响应形态与 server ValidationIssue 同形）。
-        const errors = validatePipeline(body)
-        if (errors.length > 0) {
-          return validationError(errors)
-        }
-        // 检查到写入之间不得 await：与服务端单条 INSERT 的原子首建同义。
-        if (request.headers.get('If-None-Match')?.trim() === '*' && db.getPipelineDefinition(name, pipeline) != null) {
-          return jsonError(412, 'PRECONDITION_FAILED', `流水线 ${name}/${pipeline} 已存在`)
-        }
-        const stored = db.savePipelineDefinition(name, pipeline, body, user)
-        return HttpResponse.json({
-          revision: stored.revision,
-          operator: stored.operator,
-          updated_at: stored.updated_at,
-        })
-      },
-    ),
-
-    // ----- 流水线清单（契约票 #105，P1 裁定：跨项目权威清单，替代前端探测）-----
-    pipelinesList: http.get('/api/v1/pipelines', async ({ request }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      await delay(150)
-      return HttpResponse.json(db.pipelineListItemsFor(sessionUser(request) ?? 'admin'))
-    }),
-
-    // ----- 流水线统计（契约票 #102：fixture + 动态合并聚合，口径同构建列表）-----
-    pipelineStats: http.get(
-      '/api/v1/projects/:name/pipelines/:pipeline/stats',
-      async ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        const name = String(params.name)
-        const pipeline = String(params.pipeline)
-        await delay(120)
-        if (isErrorFixture(name)) {
-          return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-        }
-        if (db.findPipeline(name, pipeline) == null) {
-          return jsonError(404, 'NOT_FOUND', '流水线不存在')
-        }
-        const url = new URL(request.url)
-        const rawWindow = url.searchParams.get('window')
-        // 窗口钳制单点在 db.pipelineStatsFrom（缺省/非数值 → 缺省 20；越界 → 边界）。
-        const window =
-          rawWindow != null && rawWindow !== '' ? Number(rawWindow) : db.STATS_WINDOW_DEFAULT
-        const all = mergedSummaries(name, pipeline)
-        return HttpResponse.json(db.pipelineStatsFrom(all, all.length, window))
-      },
-    ),
-
-    // ----- 构建（后端 api/builds.rs，ADR-0006/0008/0013）-----
-    projectBuildList: http.get('/api/v1/projects/:name/builds', async ({ request, params }) => {
-      const denied = guard(options, request)
-      if (denied != null) return denied
-      const name = String(params.name)
-      await delay(150)
-      if (isErrorFixture(name)) {
-        return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-      }
-      if (!db.PROJECTS.some((project) => project.name === name) || db.projectRoleOf(sessionUser(request) ?? 'admin', name) == null) {
-        return jsonError(404, 'NOT_FOUND', '项目不存在')
-      }
-      const url = new URL(request.url)
-      const statusParam = url.searchParams.get('status')
-      const validStatuses: BuildStatusDto[] = ['queued', 'running', 'succeeded', 'failed', 'cancelled', 'timeout']
-      if (statusParam != null && statusParam !== '' && !validStatuses.includes(statusParam as BuildStatusDto)) {
-        return validationError([{ path: 'status', message: `未知状态：${statusParam}` }])
-      }
-      const pageRaw = Number(url.searchParams.get('page') ?? '1')
-      const limitRaw = Number(url.searchParams.get('limit') ?? '20')
-      if (!Number.isInteger(pageRaw) || pageRaw < 1 || !Number.isInteger(limitRaw) || limitRaw < 1 || limitRaw > 100) {
-        return validationError([{ path: pageRaw < 1 ? 'page' : 'limit', message: '分页参数非法' }])
-      }
-      const pipeline = url.searchParams.get('pipeline')?.trim() || null
-      const all = mergedProjectSummaries(name)
-        .filter((summary) => pipeline == null || summary.pipeline_name === pipeline)
-        .filter((summary) => statusParam == null || statusParam === '' || summary.status === statusParam)
-      const sorted = stableSortByUpdatedAt(all, [
-        (a, b) => b.pipeline_name.localeCompare(a.pipeline_name),
-        (a, b) => b.number - a.number,
-      ])
-      const items = paginatePage(sorted, pageRaw, limitRaw)
-      return HttpResponse.json({ items, total: sorted.length, page: pageRaw, limit: limitRaw } satisfies BuildListResponse)
-    }),
-    buildList: http.get(
-      '/api/v1/projects/:name/pipelines/:pipeline/builds',
-      async ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        const name = String(params.name)
-        const pipeline = String(params.pipeline)
-        await delay(150)
-        if (isErrorFixture(name)) {
-          return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-        }
-        if (db.findPipeline(name, pipeline) == null) {
-          return jsonError(404, 'NOT_FOUND', '流水线不存在')
-        }
-        const url = new URL(request.url)
-        const statusParam = url.searchParams.get('status')
-        const status = (statusParam === '' || statusParam == null ? null : statusParam) as
-          | BuildStatusDto
-          | null
-        const page = Math.max(1, Number(url.searchParams.get('page') ?? '1'))
-        const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') ?? '20')))
-
-        const all = mergedSummaries(name, pipeline)
-          .filter((s) => status == null || s.status === status)
-        const sorted = stableSort(all, (a, b) => b.number - a.number)
-        const items = paginatePage(sorted, page, limit)
-        return HttpResponse.json({
-          items,
-          total: sorted.length,
-          page,
-          limit,
-        } satisfies BuildListResponse)
-      },
-    ),
-
-    buildDetail: http.get(
-      '/api/v1/projects/:name/pipelines/:pipeline/builds/:number',
-      async ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        const name = String(params.name)
-        const pipeline = String(params.pipeline)
-        const number = Number(params.number)
-        await delay(120)
-        if (isErrorFixture(name)) {
-          return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-        }
-        const dyn = dynamicDetail(name, pipeline, number)
-        if (dyn != null) return HttpResponse.json(dyn)
-        const detail = db.buildDetailOf(name, pipeline, number)
-        if (detail == null) return jsonError(404, 'NOT_FOUND', '构建不存在')
-        return HttpResponse.json(detail)
-      },
-    ),
-
-    trigger: http.post(
-      '/api/v1/projects/:name/pipelines/:pipeline/builds',
-      async ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        const name = String(params.name)
-        const pipeline = String(params.pipeline)
-        await delay(250)
-        if (isErrorFixture(name)) {
-          return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-        }
-        const body = (await request.json().catch(() => ({}))) as {
-          params?: Record<string, string>
-        }
-        const accepted = triggerBuild(name, pipeline, {
-          params: body.params,
-          triggerBy: sessionUser(request) ?? 'admin',
-        })
-        if (accepted == null) return jsonError(404, 'NOT_FOUND', '流水线不存在')
-        return HttpResponse.json(accepted, { status: 202 })
-      },
-    ),
-
-    cancel: http.post(
-      '/api/v1/projects/:name/pipelines/:pipeline/builds/:number/cancel',
-      async ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        const name = String(params.name)
-        const pipeline = String(params.pipeline)
-        const number = Number(params.number)
-        await delay(200)
-        if (isErrorFixture(name)) {
-          return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-        }
-        // 动态构建：排队/运行置 cancelled（活跃日志流推 job_end 终态关流）；
-        // fixture 构建：queued/running 迁移 cancelled 终态，终态幂等 202。
-        const dyn = cancelBuild(name, pipeline, number)
-        if (dyn != null) return HttpResponse.json(dyn, { status: 202 })
-        const summary = db.cancelFixtureBuild(name, pipeline, number)
-        if (summary == null) return jsonError(404, 'NOT_FOUND', '构建不存在')
-        return HttpResponse.json(
-          {
-            number: summary.number,
-            build_id: summary.number,
-            attempt: summary.attempt,
-            status: summary.status,
-          } satisfies BuildAcceptedResponse,
-          { status: 202 },
-        )
-      },
-    ),
-
-    rerun: http.post(
-      '/api/v1/projects/:name/pipelines/:pipeline/builds/:number/rerun',
-      async ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        const name = String(params.name)
-        const pipeline = String(params.pipeline)
-        const number = Number(params.number)
-        await delay(250)
-        if (isErrorFixture(name)) {
-          return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-        }
-        const body = (await request.json().catch(() => ({}))) as { mode?: string }
-        if (body.mode === 'from_failed') {
-          const current = dynamicBuild(name, pipeline, number) ?? db.buildSummaryAt(name, pipeline, number)
-          const status = current?.status ?? null
-          if (status !== 'failed') {
-            return jsonError(409, 'CONFLICT', '仅失败终态可从失败任务重跑')
-          }
-          const accepted = rerunFromFailed(name, pipeline, number, sessionUser(request) ?? 'admin')
-          if (accepted == null) return jsonError(404, 'NOT_FOUND', '构建不存在')
-          return HttpResponse.json(accepted, { status: 202 })
-        }
-        // from_scratch：从头重跑 = 新号触发。
-        const accepted = triggerBuild(name, pipeline, { triggerBy: sessionUser(request) ?? 'admin' })
-        if (accepted == null) return jsonError(404, 'NOT_FOUND', '流水线不存在')
-        return HttpResponse.json(accepted, { status: 202 })
-      },
-    ),
-
-    removeBuild: http.delete(
-      '/api/v1/projects/:name/pipelines/:pipeline/builds/:number',
-      async ({ request, params }) => {
-        const denied = guard(options, request)
-        if (denied != null) return denied
-        const name = String(params.name)
-        const pipeline = String(params.pipeline)
-        const number = Number(params.number)
-        await delay(200)
-        if (isErrorFixture(name)) {
-          return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-        }
-        const live = dynamicDetail(name, pipeline, number)
-        if (live != null && (live.status === 'queued' || live.status === 'running')) {
-          return jsonError(409, 'CONFLICT', '运行中/排队的构建不可删除')
-        }
-        const removed =
-          db.deleteBuildRecord(name, pipeline, number) ||
-          dynamicBuild(name, pipeline, number) != null
-        if (!removed) return jsonError(404, 'NOT_FOUND', '构建不存在')
-        removeDynamicBuild(name, pipeline, number)
-        // 成功 204：该构建的日志与产物全删、列表/详情/产物随之不可见
-        // （fixture 记录保留在源数据，mock 可见面摘除——ADR-0013 语义）。
-        return new HttpResponse(null, { status: 204 })
-      },
-    ),
 
     // ----- 机密（spec #110，后端 api/secrets.rs 契约同形；项目 admin 档）-----
     // 值只写不读：PUT body 的 value 在 handler 即被丢弃（db 只记名），任何
@@ -685,6 +310,20 @@ export function createHandlers(options: MockHandlerOptions) {
   }
 
   return createDomainHandlerRegistry(h, {
+    favoritesList: 'pipelines',
+    favoriteAdd: 'pipelines',
+    favoriteRemove: 'pipelines',
+    pipelineDefinition: 'pipelines',
+    pipelineDefinitionSave: 'pipelines',
+    pipelinesList: 'pipelines',
+    pipelineStats: 'pipelines',
+    projectBuildList: 'builds',
+    buildList: 'builds',
+    buildDetail: 'builds',
+    trigger: 'builds',
+    cancel: 'builds',
+    rerun: 'builds',
+    removeBuild: 'builds',
     agentCreate: 'agents',
     agentsList: 'agents',
     agentDetail: 'agents',

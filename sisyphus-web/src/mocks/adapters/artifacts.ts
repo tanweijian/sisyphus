@@ -17,11 +17,9 @@ export interface ArtifactFixtures {
   artifactSetsOf: (project: string, pipeline: string, number: number) => ArtifactSetsResponse['items']
   artifactSetOf: (project: string, pipeline: string, number: number, setId: number) => ArtifactSetsResponse['items'][number] | null
   deleteArtifactSet: (project: string, pipeline: string, number: number, setId: number) => boolean
-  artifactsOf: (project: string, pipeline: string, number: number) => unknown[]
   artifactDeletionJobsOf: (project: string) => DeletionJobResponse[]
   retryArtifactDeletion: (project: string, id: number) => DeletionJobResponse | null
   insertAudit: (actor: string, event: import('@/api/types').AuditEventDto, project: string | null, detail: Record<string, unknown> | null) => void
-  buildDetailOf: (project: string, pipeline: string, number: number) => { stages: { jobs: { name: string; attempt: number }[] }[] } | null
   archiveStatusOf: (project: string, pipeline: string, number: number, job: string, attempt: number) => ArchiveStatus | null
   logArchiveBacklog: (agent: string | null, offset: number) => ArchiveStatus[]
   markLogArchiveLost: (jobId: number, attempt: number, reason: string, actor: string) => ArchiveStatus | null
@@ -37,8 +35,8 @@ export interface ArtifactAdapterContext {
   sessionUser: (request: Request) => string | null
   isErrorFixture: (project: string) => boolean
   storageCandidate: typeof storageCandidate
-  dynamicDetail: (project: string, pipeline: string, number: number) => { stages: { jobs: { name: string; attempt: number }[] }[] } | null
-  dynamicArtifacts: (project: string, pipeline: string, number: number) => unknown[] | null
+  buildDetail: (project: string, pipeline: string, number: number) => { stages: { jobs: { name: string; attempt: number }[] }[] } | null
+  buildArtifacts: (project: string, pipeline: string, number: number) => unknown[] | null
 }
 
 export function createBuildStorageState(options: { demo?: boolean }, demoBackend: ArtifactFixtures['demoS3Backend']): BuildStorageState {
@@ -63,7 +61,7 @@ function storageState(storage: BuildStorageState) {
 
 /** Artifact, build storage, consistency and log archive contract adapter. */
 export function createArtifactHandlers(ctx: ArtifactAdapterContext) {
-  const { options, fixtures, storage, guard, globalAdminGuard, projectAdminGuard, sessionUser, isErrorFixture, storageCandidate, dynamicDetail, dynamicArtifacts } = ctx
+  const { options, fixtures, storage, guard, globalAdminGuard, projectAdminGuard, sessionUser, isErrorFixture, storageCandidate, buildDetail, buildArtifacts } = ctx
   return {
     artifactSets: http.get('/api/v1/projects/:name/pipelines/:pipeline/builds/:number/artifact-sets', async ({ request, params }) => {
       const denied = guard(request)
@@ -105,10 +103,9 @@ export function createArtifactHandlers(ctx: ArtifactAdapterContext) {
       const name = String(params.name); const pipeline = String(params.pipeline); const number = Number(params.number)
       await delay(120)
       if (isErrorFixture(name)) return jsonError(500, 'INTERNAL', '服务内部错误（mock 错误态演示）')
-      const dynamic = dynamicArtifacts(name, pipeline, number)
-      if (dynamic != null) return HttpResponse.json({ items: dynamic })
-      if (fixtures.buildSummaryAt(name, pipeline, number) == null) return jsonError(404, 'NOT_FOUND', '构建不存在')
-      return HttpResponse.json({ items: fixtures.artifactsOf(name, pipeline, number) })
+      const items = buildArtifacts(name, pipeline, number)
+      if (items == null) return jsonError(404, 'NOT_FOUND', '构建不存在')
+      return HttpResponse.json({ items })
     }),
 
     artifactDownload: http.get('/api/v1/projects/:name/pipelines/:pipeline/builds/:number/artifacts/:artifact', ({ request, params }) => {
@@ -184,7 +181,7 @@ export function createArtifactHandlers(ctx: ArtifactAdapterContext) {
       const denied = guard(request); if (denied != null) return denied
       const name = String(params.name); if (fixtures.projectRoleOf(sessionUser(request) ?? 'admin', name) == null) return jsonError(404, 'NOT_FOUND', '项目不存在')
       const pipeline = String(params.pipeline); const buildNumber = Number(params.number); const job = String(params.job); const attempt = Number(params.attempt)
-      const detail = dynamicDetail(name, pipeline, buildNumber) ?? fixtures.buildDetailOf(name, pipeline, buildNumber)
+      const detail = buildDetail(name, pipeline, buildNumber)
       if (detail == null) return jsonError(404, 'NOT_FOUND', '构建不存在')
       if (!detail.stages.some(stage => stage.jobs.some(item => item.name === job && item.attempt === attempt))) return jsonError(404, 'NOT_FOUND', `任务 ${job}（attempt ${attempt}）不存在`)
       return HttpResponse.json(fixtures.archiveStatusOf(name, pipeline, buildNumber, job, attempt))

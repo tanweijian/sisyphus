@@ -7,8 +7,8 @@
 // - 非日志流 URL 的 EventSource 构造模拟首连失败（error → 客户端落
 //   degraded 退化态），不吞调用侧的退化标注纪律。
 
-import { logHistory, subscribeLogs } from './engine'
-import { archivedLogHistory } from './db'
+import { subscribeLogs } from './engine'
+import { mergedBuildLogHistory } from './buildComposition'
 
 const STREAM_URL_RE =
   /^\/api\/v1\/projects\/([^/]+)\/pipelines\/([^/]+)\/builds\/(\d+)\/jobs\/([^/]+)\/attempts\/(\d+)\/logs\/stream$/
@@ -46,22 +46,13 @@ export class MockEventSource {
       this.readyState = MockEventSource.OPEN
       this.dispatch('open', '')
       // 先补历史（seq > from，模拟 DB 回放），再订阅实时尾随。
-      const dynamicHistory = logHistory(
+      const history = mergedBuildLogHistory(
         project as string,
         pipeline as string,
         Number(number),
         job as string,
         Number(attempt),
       )
-      const history = dynamicHistory.length > 0
-        ? dynamicHistory
-        : archivedLogHistory(
-            project as string,
-            pipeline as string,
-            Number(number),
-            job as string,
-            Number(attempt),
-          )
       for (const event of history) {
         if (this.closed) return
         if (event.seq > from) this.dispatch(event.type, JSON.stringify(event))
