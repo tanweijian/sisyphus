@@ -37,6 +37,18 @@ import * as db from './db'
 import { storageCandidate } from './buildStorage'
 import type { BuildStorageView } from '@/api/types'
 import {
+  createMockPolicy,
+  jsonError,
+  parseOffsetPage,
+  paginate,
+  paginatePage,
+  scmValidationError,
+  stableSortByUpdatedAt,
+  stableSort,
+  validationError,
+} from './policy'
+import { createDomainHandlerRegistry } from './registry'
+import {
   allDynamicSummaries,
   cancelBuild,
   dynamicArtifacts,
@@ -59,85 +71,22 @@ export interface MockHandlerOptions {
   demo?: boolean
 }
 
-function jsonError(status: number, code: string, message: string) {
-  return HttpResponse.json({ code, message, detail: null }, { status })
-}
-
-/** 校验失败 422（server projects.rs validate 同形：detail.errors 错误清单）。 */
-function validationError(
-  errors: { path: string; message: string }[],
-  message = '项目输入校验失败',
-) {
-  // 契约序列化只取 path/message（调用方传 ValidationError 等超集形态时剥掉
-  // 规则码等前端内部字段——响应形态与 server ValidationIssue 严格同形）。
-  const items = errors.map(({ path, message }) => ({ path, message }))
-  return HttpResponse.json(
-    { code: 'VALIDATION_FAILED', message, detail: { errors: items } },
-    { status: 422 },
-  )
-}
-
-/** SCM 探测校验 422（server api/scm.rs 的错误消息与项目创建校验不同）。 */
-function scmValidationError(errors: { path: string; message: string }[]) {
-  const items = errors.map(({ path, message }) => ({ path, message }))
-  return HttpResponse.json(
-    { code: 'VALIDATION_FAILED', message: 'SCM 探测输入校验失败', detail: { errors: items } },
-    { status: 422 },
-  )
-}
-
-/** 项目域授权守卫（server policy.rs 判定序列同形，票 B2b-T5/ADR-0014）：
- *  无成员角色（或项目不存在）→ 404 同形（不可借 403/404 之辨探测存在性）；
- *  有角色但档位不足 admin → 403；admin → null 放行。 */
-function projectAdminGuard(user: string, name: string): ReturnType<typeof jsonError> | null {
-  // 全局 admin 隐含全部真实项目的 admin 档，但不能让该捷径把未知项目
-  // 误判为可见；后端 RequireAdmin 对未知/不可见项目统一返回 404。
-  if (!db.PROJECTS.some((project) => project.name === name)) {
-    return jsonError(404, 'NOT_FOUND', '项目不存在')
-  }
-  const role = db.projectRoleOf(user, name)
-  if (role == null) return jsonError(404, 'NOT_FOUND', '项目不存在')
-  if (role !== 'admin') return jsonError(403, 'FORBIDDEN', '项目权限不足')
-  return null
-}
-
-/** 全局 admin 守卫（server policy.rs RequireGlobalAdmin 同形）：非全局
- *  admin → 403。node 模式缺省用户 admin（与 handlers 既有缺省一致）。 */
-function globalAdminGuard(request: Request): ReturnType<typeof jsonError> | null {
-  const user = sessionUser(request) ?? 'admin'
-  if (!db.isGlobalAdmin(user)) {
-    return jsonError(403, 'FORBIDDEN', '非全局管理员')
-  }
-  return null
-}
-
-function sessionUser(request: Request): string | null {
-  // 会话读取三处来源按序：①浏览器态 document.cookie（SW 的 fetch 事件请求
-  //  不带 Cookie 头，cookie 由网络栈在 SW 之后附加）；②请求 Cookie 头（node
-  //  直连态）；③mock-only 测试缝 `x-sisyphus-mock-user`（undici 按 Fetch 规范
-  //  丢弃 Cookie 头、且 jsdom 的 document.cookie 恒为空——角色分流测试显式
-  //  声明；浏览器 worker 永不携带此头）。jsdom 环境下两处 cookie 源皆空，
-  //  顺序兼容三种宿主。
-  const sources: string[] = []
-  if (typeof document !== 'undefined') sources.push(document.cookie)
-  sources.push(request.headers.get('cookie') ?? '')
-  for (const raw of sources) {
-    const match = raw
-      .split(';')
-      .map((c) => c.trim())
-      .find((c) => c.startsWith(`${SESSION_COOKIE}=`))
-    if (match) return decodeURIComponent(match.slice(SESSION_COOKIE.length + 1))
-  }
-  return request.headers.get('x-sisyphus-mock-user')
-}
-
 const sessions = new Set<string>()
+
+const policy = createMockPolicy({
+  sessionCookie: SESSION_COOKIE,
+  isGlobalAdmin: (user) => db.isGlobalAdmin(user),
+  projectExists: (name) => db.PROJECTS.some((project) => project.name === name),
+  projectRoleOf: (user, name) => db.projectRoleOf(user, name),
+})
+
+const sessionUser = policy.sessionUser
+const projectAdminGuard = policy.projectAdminGuard
+const globalAdminGuard = policy.globalAdminGuard
 
 /** 会话守卫（authEnforced 时未登录一律 401，与真后端 401 形态一致）。 */
 function guard(options: MockHandlerOptions, request: Request) {
-  if (!options.authEnforced) return null
-  if (sessionUser(request) != null) return null
-  return jsonError(401, 'UNAUTHORIZED', '未登录或会话已过期')
+  return policy.guard(options.authEnforced, request)
 }
 
 /** 错误态 fixture：error-demo 项目全端点 500（演示整页报错/重试）。 */
@@ -911,9 +860,12 @@ export function createHandlers(options: MockHandlerOptions) {
       const all = mergedProjectSummaries(name)
         .filter((summary) => pipeline == null || summary.pipeline_name === pipeline)
         .filter((summary) => statusParam == null || statusParam === '' || summary.status === statusParam)
-        .sort((a, b) => b.updated_at - a.updated_at || b.pipeline_name.localeCompare(a.pipeline_name) || b.number - a.number)
-      const items = all.slice((pageRaw - 1) * limitRaw, pageRaw * limitRaw)
-      return HttpResponse.json({ items, total: all.length, page: pageRaw, limit: limitRaw } satisfies BuildListResponse)
+      const sorted = stableSortByUpdatedAt(all, [
+        (a, b) => b.pipeline_name.localeCompare(a.pipeline_name),
+        (a, b) => b.number - a.number,
+      ])
+      const items = paginatePage(sorted, pageRaw, limitRaw)
+      return HttpResponse.json({ items, total: sorted.length, page: pageRaw, limit: limitRaw } satisfies BuildListResponse)
     }),
     buildList: http.get(
       '/api/v1/projects/:name/pipelines/:pipeline/builds',
@@ -939,11 +891,11 @@ export function createHandlers(options: MockHandlerOptions) {
 
         const all = mergedSummaries(name, pipeline)
           .filter((s) => status == null || s.status === status)
-          .sort((a, b) => b.number - a.number)
-        const items = all.slice((page - 1) * limit, page * limit)
+        const sorted = stableSort(all, (a, b) => b.number - a.number)
+        const items = paginatePage(sorted, page, limit)
         return HttpResponse.json({
           items,
-          total: all.length,
+          total: sorted.length,
           page,
           limit,
         } satisfies BuildListResponse)
@@ -1876,20 +1828,9 @@ export function createHandlers(options: MockHandlerOptions) {
         ])
       }
       // 分页校验：limit 缺省 50、1..=200；offset 缺省 0、非负。非法 422。
-      const pagingIssues: { path: string; message: string }[] = []
-      const rawLimit = url.searchParams.get('limit')
-      const rawOffset = url.searchParams.get('offset')
-      const limit = rawLimit == null || rawLimit === '' ? 50 : Number(rawLimit)
-      const offset = rawOffset == null || rawOffset === '' ? 0 : Number(rawOffset)
-      if (!Number.isFinite(limit) || !Number.isInteger(limit) || limit < 1 || limit > 200) {
-        pagingIssues.push({ path: 'limit', message: 'limit 须在 1..=200 之间' })
-      }
-      if (!Number.isFinite(offset) || !Number.isInteger(offset) || offset < 0) {
-        pagingIssues.push({ path: 'offset', message: 'offset 不能为负' })
-      }
-      if (pagingIssues.length > 0) {
-        return validationError(pagingIssues)
-      }
+      const parsedPage = parseOffsetPage(url)
+      if (parsedPage.error) return parsedPage.error
+      const { limit, offset } = parsedPage.page!
       const trim = (key: string): string | undefined => {
         const raw = url.searchParams.get(key)?.trim()
         return raw ? raw : undefined
@@ -1902,12 +1843,12 @@ export function createHandlers(options: MockHandlerOptions) {
         user: trim('user'),
         project: trim('project'),
         event: rawEvent != null && rawEvent !== '' ? (rawEvent as AuditEventDto) : undefined,
-        limit,
-        offset,
+        limit: Number.MAX_SAFE_INTEGER,
+        offset: 0,
       })
-      return HttpResponse.json(rows)
+      return HttpResponse.json(paginate(rows, { limit, offset }))
     }),
   }
 
-  return Object.values(h)
+  return createDomainHandlerRegistry(h).compose()
 }
