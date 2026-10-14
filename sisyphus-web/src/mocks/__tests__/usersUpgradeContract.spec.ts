@@ -92,6 +92,7 @@ describe('用户/PAT/升级包域 mock 契约（票 #111）', () => {
   })
 
   it('禁用/启用：PATCH 200 落定；未知用户 404；禁用即踢线级联删该用户全部 PAT', async () => {
+    expect((await api('/users', 'POST', { username: 'contract-user', password: 'contractpass1' })).status).toBe(201)
     const patched = await api('/users/contract-user', 'PATCH', { disabled: true })
     expect(patched.status).toBe(200)
     expect(((await patched.json()) as { disabled: boolean }).disabled).toBe(true)

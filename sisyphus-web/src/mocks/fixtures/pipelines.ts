@@ -4,6 +4,7 @@ import type { Job as ModelJob, Pipeline as ModelPipelineDef } from '@/model/pipe
 
 import { projectRoleOf } from './projects'
 import { NOW } from './shared'
+import { collectionReset } from './reset'
 
 // ---------------------------------------------------------------------------
 // 流水线定义（model Pipeline JSON 形态的 fixture：参数 + 阶段/任务声明）
@@ -384,3 +385,9 @@ export function pipelineStatsFrom(
 
 export function allPipelines(): readonly FixturePipeline[] { return PIPELINES }
 export function pipelinesForProject(name: string) { return PIPELINES.filter(pipeline => pipeline.project === name) }
+
+const resetFavorites = collectionReset(FAVORITES)
+export function resetPipelineFixtures() {
+  savedDefinitions.clear()
+  resetFavorites()
+}

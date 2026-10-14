@@ -69,6 +69,22 @@ let nextBuildId = 900000
 
 type LogSubscriber = (event: LogStreamEvent) => void
 const LOG_SUBSCRIBERS = new Map<string, Set<LogSubscriber>>()
+const pendingSleeps = new Map<ReturnType<typeof setTimeout>, () => void>()
+
+/** Stop old lifecycle continuations before restoring fixture slots in tests. */
+export function resetEngine() {
+  for (const bucket of BUILDS.values()) {
+    for (const build of bucket.values()) build.cancelled = true
+  }
+  for (const [timer, resolve] of pendingSleeps) {
+    clearTimeout(timer)
+    resolve()
+  }
+  pendingSleeps.clear()
+  BUILDS.clear()
+  LOG_SUBSCRIBERS.clear()
+  nextBuildId = 900000
+}
 
 function buildKey(project: string, pipeline: string, number: number): string {
   return `${project}/${pipeline}#${number}`
@@ -80,7 +96,11 @@ function logKey(job: string, attempt: number): string {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
-    const t = setTimeout(resolve, ms)
+    const t = setTimeout(() => {
+      pendingSleeps.delete(t)
+      resolve()
+    }, ms)
+    pendingSleeps.set(t, resolve)
     ;(t as unknown as { unref?: () => void }).unref?.()
   })
 }

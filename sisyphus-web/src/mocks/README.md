@@ -19,8 +19,12 @@ MSW 生命周期与 opt-in 规则遵循 ADR-0024；生产包不启用 mock。
 使用命名能力。`*.capabilities.ts` 汇总 adapter 的窄能力，保留必要的跨域组合，
 避免将 fixture 初始化互相依赖成环。共享时间、随机数与脱敏 S3 常量在 shared.ts。
 构建同号合并遵循动态态优先，空动态产物列表也覆盖 fixture；日志保留原有
-非空动态历史优先规则。fixture 仍按模块实例初始化，各测试文件隔离，文件内
-的 mutation 共享既有状态；不新增持久化或 reset 生命周期。
+非空动态历史优先规则。fixture 仍按模块实例确定性初始化；Vitest 的共享
+`src/test/setup.ts` 在每个用例前调用 `resetMockState`，由各域恢复自己的种子，
+engine 停止旧构建并清理定时器/订阅，再经 `createHandlers` 重建
+Setup、storage 和 session 闭包。`server.resetHandlers()` 本身仍只负责
+MSW 路由，浏览器 demo 仍在刷新时重建。测试须自行通过 HTTP 准备前置数据，
+不得依赖前一个测试的 mutation。
 
 共享 policy 的消费者：所有受保护 adapter 使用 session guard；Project、
 Pipeline/Build 与 Artifact 使用项目 admin guard；Auth 的错误响应，以及
@@ -42,6 +46,8 @@ mock 内独自增加业务规则。
   迁移前 `caeca39` 响应快照；覆盖分页/错误、空态、状态矩阵与脱敏。
 - `buildCompositionContract.spec.ts`：fixture-only、dynamic-only、同号接管、
   取消/重跑、Artifact 和 EventSource 日志的外部行为。
+- `fixtureIsolationContract.spec.ts`：通过真实 client 验证用例间 fixture 隔离，
+  以及相同构建 identity 重用后旧定时器、槽位和日志订阅不会泄漏。
 - `npm run typecheck`、`npm run api:check`、`npm run i18n:check`、`npm run build`。
 - `npm run smoke`：生产产物与懒加载验收。
 - `node scripts/mock-contract-smoke.mjs`：自行启动 demo，真实 worker 的登录、

@@ -4,15 +4,7 @@ import { buildLogStreamUrl, openLogStream, type LogStreamEvent } from '@/api/sse
 import { logArchivesApi } from '@/api/logArchives'
 import { server } from '@/mocks/node'
 import { installMockEventSource } from '@/mocks/eventSource'
-
-// Advance the real HTTP/MSW request delays alongside the same engine clock.
-async function request<T>(promise: Promise<T>): Promise<T> {
-  let settled = false
-  void promise.then(() => { settled = true }, () => { settled = true })
-  for (let i = 0; i < 200 && !settled; i++) await vi.advanceTimersByTimeAsync(25)
-  if (!settled) throw new Error('HTTP request did not settle')
-  return promise
-}
+import { request } from '@/test/mockClock'
 
 describe('Pipeline/Build composition through HTTP and EventSource (#227)', () => {
   const created: { pipeline: string; number: number }[] = []

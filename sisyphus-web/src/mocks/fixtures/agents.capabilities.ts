@@ -1,3 +1,3 @@
-import { listAgents, findAgent, appendAgent, workspaceEntriesOf, cacheEntriesOf } from './agents'
+import { listAgents, findAgent, appendAgent, patchAgent, workspaceEntriesOf, cacheEntriesOf } from './agents'
 
-export const agentFixtures = { listAgents, findAgent, appendAgent, workspaceEntriesOf, cacheEntriesOf }
+export const agentFixtures = { listAgents, findAgent, appendAgent, patchAgent, workspaceEntriesOf, cacheEntriesOf }

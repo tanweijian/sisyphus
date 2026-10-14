@@ -2,6 +2,7 @@ import type { ArchiveStatus, ArtifactResponse, ArtifactSetsResponse, DeletionJob
 import type { LogStreamEvent } from '@/api/sse'
 
 import { NOW, mulberry32 } from './shared'
+import { collectionReset } from './reset'
 
 import { buildDetailOf } from './builds'
 import { findPipeline } from './pipelines'
@@ -351,4 +352,12 @@ export function archivedLogHistory(
 ): ArchivedLogEvent[] {
   const status = archiveStatusOf(project, pipeline, buildNumber, job, attempt)
   return status?.state === 'ready' ? READY_ARCHIVE_LOG : []
+}
+
+const resetDeletions = collectionReset(ARTIFACT_DELETION_JOBS)
+const resetArchives = collectionReset(LOG_ARCHIVES)
+export function resetArtifactFixtures() {
+  resetDeletions()
+  resetArchives()
+  DELETED_ARTIFACT_SETS.clear()
 }

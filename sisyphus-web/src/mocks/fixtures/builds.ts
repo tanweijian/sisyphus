@@ -2,6 +2,7 @@ import type { BuildStatusDto, BuildSummaryResponse, JobStatusDto, TriggerSourceD
 
 import { allPipelines, GPU_JOB_PROJECT, findPipeline } from './pipelines'
 import { mulberry32, NOW } from './shared'
+import { collectionReset } from './reset'
 
 // ---------------------------------------------------------------------------
 // 构建 fixture：per-pipeline 概要列表（真实规模 + 全状态矩阵），详情/产物
@@ -126,6 +127,18 @@ export function projectBuildSummaries(project: string): BuildSummaryResponse[] {
 /** fixture 构建删除（手动删构建，ADR-0013）：记录保留不可真删，改为从
  *  mock 可见面摘除（列表/详情/产物一律 404）。 */
 const DELETED_BUILDS = new Set<string>()
+
+const resetRecords = collectionReset(ALL_RECORDS)
+export function resetBuildFixtures() {
+  resetRecords()
+  BUILD_RECORDS.clear()
+  for (const record of ALL_RECORDS) {
+    const bucket = BUILD_RECORDS.get(record.key) ?? []
+    bucket.push(record)
+    BUILD_RECORDS.set(record.key, bucket)
+  }
+  DELETED_BUILDS.clear()
+}
 
 function buildRef(project: string, number: number): string {
   return `${project}#${number}`

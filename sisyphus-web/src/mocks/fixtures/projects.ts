@@ -1,6 +1,7 @@
 import type { DeletionJobResponse, MemberAssignment, MemberResponse, MemberRoleDto, ProjectResponse, UpdateProjectRequest } from '@/api/types'
 
 import { NOW } from './shared'
+import { collectionReset } from './reset'
 import { findUser } from './users'
 
 function project(
@@ -256,3 +257,16 @@ export function deleteSecret(project: string, name: string): boolean {
 export function listProjects(): readonly ProjectResponse[] { return PROJECTS }
 export function findProject(name: string) { return PROJECTS.find(project => project.name === name) }
 export function appendProject(project: ProjectResponse) { PROJECTS.push(project) }
+
+const resetProjects = collectionReset(PROJECTS)
+const resetDeletions = collectionReset(PROJECT_DELETIONS)
+const resetMembers = collectionReset(PROJECT_MEMBERS)
+const resetSecrets = collectionReset(SECRETS)
+export function resetProjectFixtures() {
+  resetProjects()
+  resetDeletions()
+  resetMembers()
+  resetSecrets()
+  PROJECT_DELETION_FAIL_ONCE.clear()
+  nextProjectDeletionId = 1_000
+}

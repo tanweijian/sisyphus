@@ -1,6 +1,7 @@
 import type { UserResponse } from '@/api/types'
 
 import { NOW } from './shared'
+import { collectionReset } from './reset'
 
 /** 用户行（含 mock 登录用的明文密码；UserResponse 映射永不带 password）。 */
 interface FixtureUser {
@@ -116,7 +117,7 @@ let nextPatId = 4
 
 /** 某用户的 PAT 清单（owner 本人语义由 handler 守卫；值形态不存在）。 */
 export function patsOf(user: string): FixturePat[] {
-  return PATS.get(user) ?? []
+  return structuredClone(PATS.get(user) ?? [])
 }
 
 /** 建 PAT 行（handler 生成一次性令牌返回；fixture 只记行）。 */
@@ -142,3 +143,11 @@ export function revokePat(user: string, id: number): FixturePat | null {
 
 export function findUser(username: string) { return USERS.find(user => user.username === username) }
 export function userDirectory() { return USERS.map(({ id, username }) => ({ id, username })) }
+
+const resetUsers = collectionReset(USERS)
+const resetPats = collectionReset(PATS)
+export function resetUserFixtures() {
+  resetUsers()
+  resetPats()
+  nextPatId = 4
+}

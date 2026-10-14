@@ -1,11 +1,12 @@
 import { http, HttpResponse, delay } from 'msw'
-import type { AgentResponse, CreatedAgentResponse } from '@/api/types'
+import type { AgentResponse, CreatedAgentResponse, PatchAgentRequest } from '@/api/types'
 import { jsonError } from '../policy'
 
 interface AgentFixtures {
   listAgents: () => readonly AgentResponse[]
   findAgent: (name: string) => AgentResponse | undefined
   appendAgent: (agent: AgentResponse) => void
+  patchAgent: (name: string, patch: PatchAgentRequest) => AgentResponse | null
   workspaceEntriesOf: (name: string) => readonly unknown[]
   cacheEntriesOf: (name: string) => readonly unknown[]
 }
@@ -86,18 +87,8 @@ export function createAgentHandlers(ctx: AgentAdapterContext) {
       const name = String(params.name)
       const agent = fixtures.findAgent(name)
       if (agent == null) return agentNotFound(name)
-      const body = (await request.json()) as { disabled?: boolean; max_concurrency?: number; custom_labels?: string[] }
-      if (body.disabled != null) {
-        agent.disabled = body.disabled
-        if (body.disabled) {
-          agent.online = false
-          agent.active_jobs = 0
-        }
-      }
-      if (body.max_concurrency != null) agent.max_concurrency = body.max_concurrency
-      if (body.custom_labels != null) agent.custom_labels = body.custom_labels
-      agent.updated_at = Date.now()
-      return HttpResponse.json(agent)
+      const body = (await request.json()) as PatchAgentRequest
+      return HttpResponse.json(fixtures.patchAgent(name, body))
     }),
 
     agentWorkspaceList: http.post('/api/v1/agents/:name/workspace/list', async ({ request, params }) => {

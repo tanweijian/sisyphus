@@ -1,6 +1,7 @@
-import type { AgentResponse, CacheEntry, UpgradePackageResponse, VersionDto, WorkspaceEntry } from '@/api/types'
+import type { AgentResponse, PatchAgentRequest, CacheEntry, UpgradePackageResponse, VersionDto, WorkspaceEntry } from '@/api/types'
 
 import { NOW, mulberry32 } from './shared'
+import { collectionReset } from './reset'
 
 // ---------------------------------------------------------------------------
 // Agent fixture（多状态：在线/离线/停用/排空升级中/版本不兼容）
@@ -366,9 +367,26 @@ export function cacheEntriesOf(agentName: string): CacheEntry[] {
   })
 }
 
-export function listAgents(): readonly AgentResponse[] { return AGENTS }
-export function findAgent(name: string) { return AGENTS.find(agent => agent.name === name) }
+export function listAgents(): readonly AgentResponse[] { return structuredClone(AGENTS) }
+export function findAgent(name: string) { return structuredClone(AGENTS.find(agent => agent.name === name)) }
 export function appendAgent(agent: AgentResponse) { AGENTS.push(agent) }
+
+/** Agent mutations stay with their fixture owner, including disable side effects. */
+export function patchAgent(name: string, patch: PatchAgentRequest): AgentResponse | null {
+  const agent = AGENTS.find(agent => agent.name === name)
+  if (agent == null) return null
+  if (patch.disabled != null) {
+    agent.disabled = patch.disabled
+    if (patch.disabled) {
+      agent.online = false
+      agent.active_jobs = 0
+    }
+  }
+  if (patch.max_concurrency != null) agent.max_concurrency = patch.max_concurrency
+  if (patch.custom_labels != null) agent.custom_labels = [...patch.custom_labels]
+  agent.updated_at = Date.now()
+  return structuredClone(agent)
+}
 /** Engine lifecycle changes slots through the Agent owner. */
 export function adjustAgentLoad(agentId: number | null, delta: number): void {
   if (agentId == null) return
@@ -379,3 +397,10 @@ export function adjustAgentLoad(agentId: number | null, delta: number): void {
 }
 export function listUpgradePackages(): readonly UpgradePackageResponse[] { return UPGRADE_PACKAGES }
 export function findUpgradePackage(name: string) { return UPGRADE_PACKAGES.find(pkg => pkg.package_name === name) }
+
+const resetAgents = collectionReset(AGENTS)
+const resetPackages = collectionReset(UPGRADE_PACKAGES)
+export function resetAgentFixtures() {
+  resetAgents()
+  resetPackages()
+}

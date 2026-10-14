@@ -3,6 +3,7 @@ import type { InstanceSettings, InstanceSettingsUpdate, RuntimePolicy, InstanceS
 import { runtimeDefaults, runtimeFields } from '@/api/runtimePolicy'
 import { artifactTransferFields, defaultArtifactTransferLimits } from '@/utils/artifactTransferSettings'
 import { NOW } from './shared'
+import { collectionReset } from './reset'
 
 // ---------------------------------------------------------------------------
 // 审计日志（spec #110，ADR-0015）：全局 admin 安全事件回放 fixture。
@@ -157,4 +158,15 @@ export function saveSmtpSettings(input: import('@/api/types').SmtpConfigRequest,
 export function activateInitialRuntimePolicy(runtime: RuntimePolicy) {
   savedInstanceSettings.runtime = { ...runtime }
   effectiveInstanceSettings = structuredClone(savedInstanceSettings)
+}
+
+const resetAudit = collectionReset(AUDIT)
+const initialInstanceSettings = structuredClone(effectiveInstanceSettings)
+export function resetAdminFixtures() {
+  resetAudit()
+  auditNextId = AUDIT.length + 1
+  savedArtifactTransfer = { ...effectiveArtifactTransfer }
+  effectiveInstanceSettings = structuredClone(initialInstanceSettings)
+  savedInstanceSettings = structuredClone(initialInstanceSettings)
+  smtpSettings = undefined
 }

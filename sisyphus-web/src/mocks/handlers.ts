@@ -26,7 +26,6 @@ export interface MockHandlerOptions {
   /** Browser demo starts with S3; node defaults to local storage. */
   demo?: boolean
 }
-const sessions = new Set<string>()
 const policy = createMockPolicy({
   sessionCookie: SESSION_COOKIE,
   isGlobalAdmin,
@@ -35,6 +34,7 @@ const policy = createMockPolicy({
 })
 
 export function createHandlers(options: MockHandlerOptions) {
+  const sessions = new Set<string>()
   const storage = createBuildStorageState(options, artifactFixtures.demoS3Backend)
   const state = { setupReady: false, setupStarted: false, setupBackend: 'unselected' as 'unselected' | 'sqlite' | 'postgresql', setupFailed: false, setupPostgres: { host: '', port: 5432, database: '', username: '', password: '', tls: 'verify-full', ca_path: '' }, setupAuthorized: false, setupCompleted: false }
   const { sessionUser, projectAdminGuard, globalAdminGuard } = policy
