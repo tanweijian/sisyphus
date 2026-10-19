@@ -92,11 +92,22 @@ docker logs sisyphus-server  # 从启动输出读取 Setup Token
 
 随后打开 Web Setup 输入 Token 并创建首位超级管理员。
 
+也可在仓库根目录使用 Docker Compose 部署官方镜像：
+
+```bash
+docker compose up -d
+docker compose logs server  # 从启动输出读取 Setup Token
+```
+
+若此前使用 `examples/docker-compose.yml` 部署，移动后需沿用原 Compose 项目名，以复用已有数据卷。例如此前使用默认项目名 `examples`，现在执行 `docker compose -p examples up -d`；若原先指定了项目名，则继续使用该名称，后续 `logs`、`down` 等命令也使用相同的 `-p` 参数。
+
 镜像显式设置 `SISYPHUS_CONFIG_DIR=/config` 和 `SISYPHUS_DATA_DIR=/data`，两个卷均须持久化。命名卷初次挂载保留镜像内非 root 服务账号的目录所有权；使用 bind mount 时，需预先为同一账号授予两个宿主机目录的读写权限，配置目录也需支持原子替换。更改目录时同步调整对应环境变量和卷挂载，显式 CLI 优先；Setup 不迁移已有数据。
 
 验证持久化时，在首次 Setup 中选择数据库并保存实例设置后执行 `docker compose down`（不要带 `--volumes`），再执行 `docker compose up -d`；数据库选择、安装身份、主密钥和实例设置应继续存在。若使用 `docker run`，同样保留 `sisyphus-config` 与 `sisyphus-data` 两个命名卷；删除任一卷即表示删除对应实例数据。
 
-官方镜像 `ghcr.io/godreach/sisyphus-server:latest` 为 linux/amd64 + arm64 多架构 manifest（由 release 工作流在各平台原生构建）；本地 `docker build` 产单架构镜像。需要远端 Agent 经 gRPC 接入时，覆盖 `SISYPHUS_GRPC_ADDR=0.0.0.0:50051` 并发布 50051 端口——完整示例见 [examples/docker-compose.yml](examples/docker-compose.yml)。
+官方镜像 `ghcr.io/godreach/sisyphus-server:latest` 为 linux/amd64 + arm64 多架构 manifest（由 release 工作流在各平台原生构建）；本地 `docker build` 产单架构镜像。需要远端 Agent 经 gRPC 接入时，覆盖 `SISYPHUS_GRPC_ADDR=0.0.0.0:50051` 并发布 50051 端口——完整配置见 [docker-compose.yml](docker-compose.yml)。
+
+镜像健康检查默认访问 `/healthz`，自动跟随 `SISYPHUS_REST_ADDR`，并将通配监听地址 `0.0.0.0` / `[::]` 转为对应的回环地址。若通过 CLI 或 `config.toml` 修改监听地址，需同时设置 `SISYPHUS_HEALTHCHECK_URL` 为容器内可访问的完整探测 URL；该变量优先于自动推导。例如监听 `0.0.0.0:8081` 时，设置 `SISYPHUS_HEALTHCHECK_URL=http://127.0.0.1:8081/healthz`，并将端口映射的容器端口同步改为 `8081`。仅修改宿主机端口（例如 `9090:8080`）无需调整健康检查。
 
 ### 测试
 

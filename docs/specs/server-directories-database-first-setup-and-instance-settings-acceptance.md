@@ -17,7 +17,7 @@
 
 | 验收项 | 实施与证据 |
 | --- | --- |
-| systemd、Windows、Docker/Compose 的双目录、启动配置来源和权限 | [systemd 模板](../../examples/sisyphus-server.service)、[Windows 指引](../operations/service-windows.md)、[Compose 示例](../../examples/docker-compose.yml)、[Dockerfile](../../Dockerfile)。实例设置来源在示例中明确为数据库。 |
+| systemd、Windows、Docker/Compose 的双目录、启动配置来源和权限 | [systemd 模板](../../examples/sisyphus-server.service)、[Windows 指引](../operations/service-windows.md)、[Compose 配置](../../docker-compose.yml)、[Dockerfile](../../Dockerfile)。实例设置来源在示例中明确为数据库。 |
 | 普通服务账号、沙箱和受限机密文件 | systemd 使用 `User/Group=sisyphus`、`ProtectSystem=strict`、`ReadWritePaths`、`NoNewPrivileges`、`UMask=0077`；Windows 使用专用普通账号 ACL；启动时配置与主密钥按 0600/受限 ACL 写入。 |
 | 官方容器非 root 与持久卷 | Dockerfile 创建并使用 `sisyphus`，声明 `/config`、`/data` 卷；Compose 为两卷启用 `no-new-privileges`。重建验证步骤见 [README](../../README.md)。 |
 | 平台目录、首启恢复、完成后重启、实例互斥和权限失败 | `platform_directories`、`setup_startup`、`single_instance` 使用真实 Server 子进程；目录定位失败不回退工作目录。 |
@@ -30,7 +30,7 @@
 - `platform_directories`：6 passed；`setup_startup`：3 passed、1 个 PostgreSQL 用例按环境忽略；`single_instance`：1 passed、1 个 PostgreSQL 用例按环境忽略。
 - SQLite `rest_contract`：12 passed、5 个 PostgreSQL 用例按环境忽略；其中包含首建原子性、设置保存/重启生效、SMTP、S3/构建后端和传输限额契约。
 - `sisyphus-web/npm run check`：65 个测试文件、521 个测试通过，i18n 对账 1031 keys 通过；`cargo test --workspace` 退出码 0。
-- `docker compose -f examples/docker-compose.yml config` 通过；静态检查确认 Dockerfile 使用 `USER sisyphus`、声明 `/config`/`/data` 卷并设置两个目录环境变量，Compose 映射两个命名卷，systemd 含 `User=sisyphus`、`ProtectSystem=strict`、`ReadWritePaths` 和 `UMask=0077`。
+- `docker compose config` 通过；静态检查确认 Dockerfile 使用 `USER sisyphus`、声明 `/config`/`/data` 卷并设置两个目录环境变量，Compose 映射两个命名卷，systemd 含 `User=sisyphus`、`ProtectSystem=strict`、`ReadWritePaths` 和 `UMask=0077`。
 - 最近一次包含 PostgreSQL 14/18 矩阵的完整 CI（基线 `d56db20`）成功：[CI run 37658521354](https://github.com/Godreach/sisyphus/actions/runs/37658521354)。本提交为部署文档和示例收口，未改变该矩阵中的业务代码。
 - 旧实例设置来源的回归证据包括 `setup_startup::saved_settings_change_real_process_behavior_after_restart_and_ignore_old_env`、`user_admin::registration_file_override_is_rejected` 及配置未知字段测试；它们确认启动覆盖层不会写回或覆盖数据库实例设置。
 
@@ -92,7 +92,7 @@ PostgreSQL 用例需要 CI 提供的 `SISYPHUS_TEST_POSTGRES_*` 连接参数和�
   --test rest_contract --test openapi_snapshot` 为 28 passed、0 failed、5 ignored；
   覆盖开发文档路由、未知 API 的 JSON 404、静态资源与共享 Setup 契约。
 - Web `npm run check`、`npm run build` 通过；`cargo run -p sisyphus-codegen -- check`
-  对账 4 个生成文件通过；`docker compose -f examples/docker-compose.yml config --quiet` 通过。
+  对账 4 个生成文件通过；`docker compose config --quiet` 通过。
 - 实施基线 `21d6a22` 的 [CI run 37728614517](https://github.com/Godreach/sisyphus/actions/runs/37728614517)
   中，PostgreSQL 14/18 矩阵、Linux/Windows 平台目录与首启、前端 jobs 均已通过。
   此证据对应原实施基线；本次两项补齐未另行运行本地真实 PostgreSQL。

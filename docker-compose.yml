@@ -1,0 +1,24 @@
+services:
+  server:
+    image: ghcr.io/godreach/sisyphus-server:latest
+    container_name: sisyphus-server
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "8080:8080"
+      # 远端 Agent 接入时，同时启用此端口和下方的 gRPC 监听地址。
+      # - "50051:50051"
+    environment:
+      SISYPHUS_CONFIG_DIR: "/config"
+      SISYPHUS_DATA_DIR: "/data"
+      # SISYPHUS_GRPC_ADDR: "0.0.0.0:50051"
+      SISYPHUS_LOG_LEVEL: "info"
+      SISYPHUS_LOG_FORMAT: "json"
+    volumes:
+      - sisyphus-config:/config
+      - sisyphus-data:/data
+
+volumes:
+  sisyphus-config:
+  sisyphus-data:
