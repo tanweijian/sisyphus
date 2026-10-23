@@ -44,7 +44,7 @@
 - Before database selection, start only the setup-facing service surface. After successful selection and connection validation, persist configuration, initialize the selected backend, apply schema migrations, and continue the first-run flow.
 - Represent PostgreSQL configuration as separate host, port, database, account, password, TLS, and optional trusted-CA fields. Verify certificates by default. Persist editable credentials in a permission-restricted `config.toml`; never return passwords in Setup responses or logs.
 - Preserve configuration precedence: CLI, environment variables, `config.toml`, then defaults. Values supplied by CLI or environment variables are read-only in Setup.
-- Require PostgreSQL deployments to prepare a dedicated database and application account. The account is not a superuser and has DDL rights only in the application schema sufficient for automatic migrations.
+- Require PostgreSQL deployments to prepare a dedicated database and connection account with schema DDL rights sufficient for automatic migrations. Both non-superuser and superuser accounts are accepted; Setup validates actual schema privileges.
 - Verify connection and required privileges without leaving probe data. Persist the selected settings only after connection validation; keep Setup available and allow correction/retry when migration fails. Do not mark the instance initialized until its normal first-administrator transaction commits.
 - Preserve legacy behavior: an existing SQLite database without an explicit backend setting continues as SQLite. A new installation offers backend selection. Explicit PostgreSQL configuration combined with un-migrated SQLite data fails with a migration-required error.
 - Keep backend type immutable after initialization. Permit endpoint and credential changes within the same backend; persist and compare an installation identity in the local data directory and database before serving normal traffic. A change from SQLite to PostgreSQL or the reverse requires a future explicit migration tool.
@@ -70,7 +70,7 @@
 - MySQL, MariaDB, MongoDB, or other database backends.
 - Live backend switching, automatic SQLite-to-PostgreSQL data migration, and a cross-backend migration utility.
 - Multi-Server scheduling, Server clustering, database-based distributed scheduling, or high availability.
-- Automatic PostgreSQL database creation, superuser credential collection, or automated PostgreSQL backup/restore.
+- Automatic PostgreSQL database or role creation by Server, or automated PostgreSQL backup/restore.
 - Moving local files, artifacts, log archive bodies, or master keys into PostgreSQL.
 - Changing artifact, log archive, S3, or retention behavior as a consequence of database selection.
 

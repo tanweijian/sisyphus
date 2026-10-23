@@ -894,7 +894,7 @@ fn pg_error(error: PgError) -> Error {
             vec![],
         ),
         PgError::Privilege(_) => validation(
-            "PostgreSQL 需要非超级用户的专用应用账号，且该账号须拥有 public schema 建表权限",
+            "PostgreSQL 账号须拥有 public schema 建表及创建索引的权限",
             vec![],
         ),
         PgError::Migration(_) => validation(

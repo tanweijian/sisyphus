@@ -1,8 +1,14 @@
 services:
   server:
-    image: ghcr.io/godreach/sisyphus-server:latest
+    image: sisyphus-server:latest
+    pull_policy: never
     container_name: sisyphus-server
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
     security_opt:
       - no-new-privileges:true
     ports:
@@ -12,6 +18,14 @@ services:
     environment:
       SISYPHUS_CONFIG_DIR: "/config"
       SISYPHUS_DATA_DIR: "/data"
+      SISYPHUS_DATABASE_BACKEND: "postgresql"
+      SISYPHUS_POSTGRES_HOST: "postgres"
+      SISYPHUS_POSTGRES_PORT: "5432"
+      SISYPHUS_POSTGRES_DATABASE: "sisyphus"
+      SISYPHUS_POSTGRES_USERNAME: "sisyphus"
+      SISYPHUS_POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?请设置 POSTGRES_PASSWORD}"
+      # 同一 Compose 网络内连接自带的 PostgreSQL；外部数据库应配置 TLS。
+      SISYPHUS_POSTGRES_TLS: "disable"
       # SISYPHUS_GRPC_ADDR: "0.0.0.0:50051"
       SISYPHUS_LOG_LEVEL: "info"
       SISYPHUS_LOG_FORMAT: "json"
@@ -19,6 +33,49 @@ services:
       - sisyphus-config:/config
       - sisyphus-data:/data
 
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "sisyphus"
+      POSTGRES_USER: "sisyphus"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?请设置 POSTGRES_PASSWORD}"
+    volumes:
+      - sisyphus-postgres:/var/lib/postgresql
+    healthcheck:
+      # 使用 TCP，避免初始化期间的临时 Unix socket 服务提前通过检查。
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "sisyphus", "-d", "sisyphus"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  rustfs:
+    image: rustfs/rustfs:latest
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "9000:9000" # S3 API，须可被 Server、Agent 和浏览器共同访问。
+      - "9001:9001" # RustFS 管理控制台。
+    environment:
+      RUSTFS_VOLUMES: "/data"
+      RUSTFS_ADDRESS: "0.0.0.0:9000"
+      RUSTFS_CONSOLE_ADDRESS: "0.0.0.0:9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ACCESS_KEY: "${RUSTFS_ACCESS_KEY:?请设置 RUSTFS_ACCESS_KEY}"
+      RUSTFS_SECRET_KEY: "${RUSTFS_SECRET_KEY:?请设置 RUSTFS_SECRET_KEY}"
+    volumes:
+      - sisyphus-rustfs:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://127.0.0.1:9000/health && curl --fail --silent http://127.0.0.1:9001/rustfs/console/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+
 volumes:
   sisyphus-config:
   sisyphus-data:
+  sisyphus-postgres:
+  sisyphus-rustfs:

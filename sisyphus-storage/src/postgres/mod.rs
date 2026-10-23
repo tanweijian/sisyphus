@@ -106,18 +106,6 @@ pub(crate) async fn connect(connection: &Connection) -> Result<PgPool, PgError> 
         .map_err(|e| PgError::Connect(e.to_string()))
 }
 
-pub(crate) async fn ensure_application_account(pool: &PgPool) -> Result<(), PgError> {
-    let is_superuser: bool =
-        sqlx::query_scalar("SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user")
-            .fetch_one(pool)
-            .await
-            .map_err(|e| PgError::Connect(e.to_string()))?;
-    if is_superuser {
-        return Err(PgError::Privilege("请使用非超级用户的专用应用账号".into()));
-    }
-    Ok(())
-}
-
 impl crate::database::PostgresDatabase {
     /// Refuse a second Server attached to the same PostgreSQL database.
     pub async fn try_advisory_lock(

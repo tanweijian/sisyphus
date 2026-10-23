@@ -49,10 +49,9 @@ pub struct PostgresDatabase {
 }
 
 impl PostgresDatabase {
-    /// Connect using already-resolved settings and verify the application account.
+    /// Connect using already-resolved settings.
     pub async fn connect(connection: &Connection) -> Result<Self, PgError> {
         let pool = crate::postgres::connect(connection).await?;
-        crate::postgres::ensure_application_account(&pool).await?;
         Ok(Self { pool })
     }
 
@@ -103,6 +102,9 @@ mod tests {
             verify_tls: false,
             ca_path: None,
         };
+        PostgresDatabase::probe(&connection)
+            .await
+            .expect("schema privilege probe");
         let database = PostgresDatabase::connect(&connection)
             .await
             .expect("connect");

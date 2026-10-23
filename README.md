@@ -30,7 +30,7 @@ Server 的 Cargo 构建会自动执行 `npm run build`，前端源码或构建�
 
 首次启动自动生成 `config.toml`，进入数据库选择与 Setup。全新实例会在 Server 的专用启动输出中显示一次 Setup Token。打开 http://localhost:8080，在 Web 输入该 Token，先选择并初始化 SQLite 或 PostgreSQL，成功后可跳过高级设置，再创建首位超级管理员并直接登录，无需手动重启。数据库就绪后中断，下次启动验证新 Token 即可继续剩余引导。两种数据库后端都提供项目、Pipeline、Agent、构建执行、产物和日志关系数据；每次构建的产物与终态日志归档共用本地目录或 S3 对象存储，运行中日志仍由 Agent 本地缓冲。重启前未完成初始化时，旧 Token 失效，以本次启动输出为准。
 
-PostgreSQL 需事先创建数据库和非超级用户的专用应用账号，账号应拥有 `public` schema 的建表与后续迁移权限。Setup 默认验证服务端 TLS 证书及主机名；私有 CA 可填写 CA 文件路径，禁用 TLS 须显式选择。数据库密码存入受限权限的 `config.toml`，Setup 不回显密码；CLI 与环境变量覆盖文件配置且在 Setup 中只读。完成后可在同一后端轮换连接信息，Server 会校验本地与数据库的 installation ID；跨后端切换需要显式迁移。升级 PostgreSQL 前请自行备份数据库，SQLite 仍保留迁移前文件备份。
+PostgreSQL 需事先创建数据库和连接账号，账号应拥有 `public` schema 的建表与后续迁移权限，普通账号与超级用户均可使用。Setup 默认验证服务端 TLS 证书及主机名；私有 CA 可填写 CA 文件路径，禁用 TLS 须显式选择。数据库密码存入受限权限的 `config.toml`，Setup 不回显密码；CLI 与环境变量覆盖文件配置且在 Setup 中只读。完成后可在同一后端轮换连接信息，Server 会校验本地与数据库的 installation ID；跨后端切换需要显式迁移。升级 PostgreSQL 前请自行备份数据库，SQLite 仍保留迁移前文件备份。
 
 发布验收覆盖 PostgreSQL 14（当前支持范围的最低稳定主版本）和 PostgreSQL 18（最新稳定主版本）；正式发布按 PostgreSQL 上游仍支持的稳定主版本提供兼容性验证。Server 发行包同时包含 SQLite 和 PostgreSQL 驱动，Agent 发行包不携带数据库驱动。部署、备份、恢复和凭据轮换步骤见 [数据库后端运维](docs/operations/database-backend-operations.md)。
 
@@ -92,18 +92,40 @@ docker logs sisyphus-server  # 从启动输出读取 Setup Token
 
 随后打开 Web Setup 输入 Token 并创建首位超级管理员。
 
-也可在仓库根目录使用 Docker Compose 部署官方镜像：
+也可在仓库根目录使用 Docker Compose 一起部署本地 Server 镜像、PostgreSQL 18 和 RustFS 对象存储：
 
 ```bash
+export POSTGRES_PASSWORD='替换为你的数据库密码'
+export RUSTFS_ACCESS_KEY='替换为你的对象存储访问密钥'
+export RUSTFS_SECRET_KEY='替换为你的对象存储私密密钥，至少8个字符'
+docker build -t sisyphus-server:latest .
 docker compose up -d
 docker compose logs server  # 从启动输出读取 Setup Token
 ```
+
+Compose 直接使用 PostgreSQL 镜像首次启动时创建的 `sisyphus` 超级用户和同名数据库，并等待 PostgreSQL 健康后启动 Server。数据库仅供 Compose 网络内访问，不映射宿主机端口；Server 已通过环境变量配置 `postgres:5432` 及内部连接的 `TLS=disable`。打开 http://localhost:8080 输入 Setup Token，确认预填的 PostgreSQL 配置并完成初始化、管理员创建。数据库连接环境变量在 Web Setup 中只读。
+
+`POSTGRES_PASSWORD` 同时用于 PostgreSQL 初始化与 Server 连接；每次执行 Compose 命令前设置该变量。PostgreSQL 仅在数据卷为空时创建账号、设置密码；已有数据库轮换密码时，需先在数据库中修改对应角色密码，再同步环境变量并重建容器。如果之前已使用独立应用账号的版本初始化数据卷，继续使用原 `sisyphus` 账号的密码即可，无需改为超级用户。PostgreSQL 18 的持久化目录按[官方镜像说明](https://github.com/docker-library/docs/blob/master/postgres/README.md#pgdata)挂载到 `/var/lib/postgresql`。
+
+RustFS 按[官方容器部署方式](https://docs.rustfs.com/en/installation/container/docker)使用单节点和命名卷，Server 会等待其 S3 API 与控制台健康。每次执行 Compose 命令前也需设置 `RUSTFS_ACCESS_KEY`、`RUSTFS_SECRET_KEY`。打开 http://localhost:9001，使用这两项凭据登录控制台，创建私有 bucket `sisyphus`；再在 Sisyphus 的 Web Setup 高级设置或「实例设置 → 构建数据存储」中填写：
+
+| 字段 | 值 |
+| --- | --- |
+| Endpoint | `http://<部署主机的 IP 或域名>:9000` |
+| Region | `us-east-1` |
+| Bucket | `sisyphus` |
+| Path Style | 启用 |
+| Access Key / Secret Key | 对应的 `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` |
+
+Endpoint 须同时可由 Server 容器、需要直传的 Agent 和下载浏览器访问；`rustfs:9000` 仅能在 Compose 网络内解析，`localhost:9000` 在 Server 容器内则指向 Server 自身。测试连接成功后，将新构建共同后端选择为 `s3` 并保存；首次 Setup 完成后直接生效，已初始化实例需重启 Server。仅启动 RustFS 不会更改默认的本地存储，也不会自动迁移历史构建。RustFS 的对象数据保存在 `sisyphus-rustfs` 命名卷中，备份时须与关系数据库和 Server 数据卷一起保留。
+
+已有 SQLite 实例不能直接使用这份 PostgreSQL Compose 配置切换后端，需要先显式迁移数据；若继续使用 SQLite，应保留原部署配置。
 
 若此前使用 `examples/docker-compose.yml` 部署，移动后需沿用原 Compose 项目名，以复用已有数据卷。例如此前使用默认项目名 `examples`，现在执行 `docker compose -p examples up -d`；若原先指定了项目名，则继续使用该名称，后续 `logs`、`down` 等命令也使用相同的 `-p` 参数。
 
 镜像显式设置 `SISYPHUS_CONFIG_DIR=/config` 和 `SISYPHUS_DATA_DIR=/data`，两个卷均须持久化。命名卷初次挂载保留镜像内非 root 服务账号的目录所有权；使用 bind mount 时，需预先为同一账号授予两个宿主机目录的读写权限，配置目录也需支持原子替换。更改目录时同步调整对应环境变量和卷挂载，显式 CLI 优先；Setup 不迁移已有数据。
 
-验证持久化时，在首次 Setup 中选择数据库并保存实例设置后执行 `docker compose down`（不要带 `--volumes`），再执行 `docker compose up -d`；数据库选择、安装身份、主密钥和实例设置应继续存在。若使用 `docker run`，同样保留 `sisyphus-config` 与 `sisyphus-data` 两个命名卷；删除任一卷即表示删除对应实例数据。
+验证持久化时，在首次 Setup 完成并保存实例设置后执行 `docker compose down`（不要带 `--volumes`），再执行 `docker compose up -d`；数据库选择、安装身份、主密钥和实例设置应继续存在。Compose 部署需保留 `sisyphus-config`、`sisyphus-data`、`sisyphus-postgres` 和 `sisyphus-rustfs` 四个命名卷。若使用 `docker run`，同样保留 `sisyphus-config` 与 `sisyphus-data` 两个命名卷；删除任一卷即表示删除对应实例数据。
 
 官方镜像 `ghcr.io/godreach/sisyphus-server:latest` 为 linux/amd64 + arm64 多架构 manifest（由 release 工作流在各平台原生构建）；本地 `docker build` 产单架构镜像。需要远端 Agent 经 gRPC 接入时，覆盖 `SISYPHUS_GRPC_ADDR=0.0.0.0:50051` 并发布 50051 端口——完整配置见 [docker-compose.yml](docker-compose.yml)。
 

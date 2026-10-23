@@ -175,7 +175,7 @@ jobs:
           cargo test -p sisyphus-store --test backend_contract postgres_backend_business_contract -- --ignored
           cargo test -p sisyphus-store --test identity_contract postgres_historical_identity_rows_survive_reopen_and_disable -- --ignored
 
-      - name: Database infrastructure contract (PostgreSQL)
+      - name: Database infrastructure contract (PostgreSQL application account and superuser)
         env:
           SISYPHUS_TEST_POSTGRES_HOST: 127.0.0.1
           SISYPHUS_TEST_POSTGRES_PORT: 5432
@@ -183,7 +183,10 @@ jobs:
           SISYPHUS_TEST_POSTGRES_USERNAME: sisyphus_app
           SISYPHUS_TEST_POSTGRES_PASSWORD: test-app
           SISYPHUS_TEST_POSTGRES_TLS: disable
-        run: cargo test -p sisyphus-storage --lib postgres_caller_supplied_migrations_and_transaction_rollback -- --ignored
+        run: |
+          cargo test -p sisyphus-storage --lib postgres_caller_supplied_migrations_and_transaction_rollback -- --ignored
+          SISYPHUS_TEST_POSTGRES_USERNAME=postgres SISYPHUS_TEST_POSTGRES_PASSWORD=test-admin \
+            cargo test -p sisyphus-storage --lib postgres_caller_supplied_migrations_and_transaction_rollback -- --ignored
 
       - name: Setup persistence contract (PostgreSQL)
         env:
