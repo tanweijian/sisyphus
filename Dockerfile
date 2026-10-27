@@ -18,7 +18,7 @@ COPY sisyphus-server/ ./sisyphus-server/
 COPY sisyphus-agent/ ./sisyphus-agent/
 COPY sisyphus-codegen/ ./sisyphus-codegen/
 COPY --from=frontend /web/dist ./sisyphus-web/dist
-RUN SISYPHUS_SKIP_WEB_BUILD=1 cargo build --release -p sisyphus-server --no-default-features
+RUN SISYPHUS_SKIP_WEB_BUILD=1 cargo build --locked --release -p sisyphus-server --no-default-features
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
