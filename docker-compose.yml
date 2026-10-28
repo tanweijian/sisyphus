@@ -1,6 +1,6 @@
 services:
   server:
-    image: sisyphus-server:latest
+    image: sisyphus:latest
     pull_policy: never
     container_name: sisyphus-server
     restart: unless-stopped

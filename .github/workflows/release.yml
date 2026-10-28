@@ -103,7 +103,7 @@ jobs:
         run: cargo build --release -p sisyphus-${{ matrix.crate }} --no-default-features
 
       # 版本号取 tag 去 v 前缀，与 workspace.package.version 对齐。
-      - name: 解析版本号
+      - name: 解析发布信息
         id: ver
         shell: bash
         run: |
@@ -111,13 +111,17 @@ jobs:
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           pkg="sisyphus-${{ matrix.crate }}-${ver}-${{ matrix.target.os }}-${{ matrix.target.arch }}"
           echo "pkgname=$pkg" >> "$GITHUB_OUTPUT"
+          case "${{ matrix.crate }}" in
+            server) echo "binname=sisyphus" >> "$GITHUB_OUTPUT" ;;
+            agent) echo "binname=sisyphus-agent" >> "$GITHUB_OUTPUT" ;;
+          esac
 
       - name: 打包（unix tar.gz）
         if: matrix.target.ext == 'tar.gz'
         shell: bash
         run: |
           set -euo pipefail
-          src="target/release/sisyphus-${{ matrix.crate }}"
+          src="target/release/${{ steps.ver.outputs.binname }}"
           pkg="${{ steps.ver.outputs.pkgname }}"
           # 装进以包名命名的目录——解压即得同级可执行文件 + README 指针。
           mkdir -p "$pkg"
@@ -132,7 +136,7 @@ jobs:
         shell: pwsh
         run: |
           $pkg = "${{ steps.ver.outputs.pkgname }}"
-          $src = "target\release\sisyphus-${{ matrix.crate }}.exe"
+          $src = "target\release\${{ steps.ver.outputs.binname }}.exe"
           New-Item -ItemType Directory -Force -Path $pkg | Out-Null
           Copy-Item $src -Destination $pkg
           if (Test-Path README.md) { Copy-Item README.md -Destination $pkg }
@@ -201,9 +205,9 @@ jobs:
       - name: 构建 amd64 镜像
         run: |
           docker build --platform linux/amd64 \
-            -t ghcr.io/godreach/sisyphus-server:${{ steps.ver.outputs.version }}-amd64 \
+            -t ghcr.io/godreach/sisyphus:${{ steps.ver.outputs.version }}-amd64 \
             .
-          docker push ghcr.io/godreach/sisyphus-server:${{ steps.ver.outputs.version }}-amd64
+          docker push ghcr.io/godreach/sisyphus:${{ steps.ver.outputs.version }}-amd64
 
   docker-arm64:
     needs: build-matrix
@@ -222,9 +226,9 @@ jobs:
       - name: 构建 arm64 镜像（原生 runner，无 QEMU）
         run: |
           docker build --platform linux/arm64 \
-            -t ghcr.io/godreach/sisyphus-server:${{ steps.ver.outputs.version }}-arm64 \
+            -t ghcr.io/godreach/sisyphus:${{ steps.ver.outputs.version }}-arm64 \
             .
-          docker push ghcr.io/godreach/sisyphus-server:${{ steps.ver.outputs.version }}-arm64
+          docker push ghcr.io/godreach/sisyphus:${{ steps.ver.outputs.version }}-arm64
 
   # 合并双架构为多架构 manifest，打 :<version> 与 :latest。
   docker-manifest:
@@ -246,10 +250,10 @@ jobs:
           # 开启 docker manifest 实验性（buildx 时代默认可用，保险起见置 DOCKER_CLI_EXPERIMENTAL）。
           export DOCKER_CLI_EXPERIMENTAL=enabled
           for tag in "$ver" latest; do
-            docker manifest create "ghcr.io/godreach/sisyphus-server:$tag" \
-              "ghcr.io/godreach/sisyphus-server:$ver-amd64" \
-              "ghcr.io/godreach/sisyphus-server:$ver-arm64"
-            docker manifest annotate "ghcr.io/godreach/sisyphus-server:$tag" \
-              "ghcr.io/godreach/sisyphus-server:$ver-arm64" --os linux --arch arm64
-            docker manifest push "ghcr.io/godreach/sisyphus-server:$tag"
+            docker manifest create "ghcr.io/godreach/sisyphus:$tag" \
+              "ghcr.io/godreach/sisyphus:$ver-amd64" \
+              "ghcr.io/godreach/sisyphus:$ver-arm64"
+            docker manifest annotate "ghcr.io/godreach/sisyphus:$tag" \
+              "ghcr.io/godreach/sisyphus:$ver-arm64" --os linux --arch arm64
+            docker manifest push "ghcr.io/godreach/sisyphus:$tag"
           done

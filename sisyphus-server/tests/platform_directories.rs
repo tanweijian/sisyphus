@@ -20,7 +20,7 @@ struct Server {
 
 impl Server {
     fn command(root: &Path, cwd: &Path) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_sisyphus-server"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sisyphus"));
         command.current_dir(cwd);
         // Never inherit the real user's application locations or startup overrides.
         for (name, _) in std::env::vars_os() {

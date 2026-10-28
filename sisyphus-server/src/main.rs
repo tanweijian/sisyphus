@@ -1,4 +1,4 @@
-//! sisyphus-server bin 薄壳（ADR-0009）：模块实现在库面（`sisyphus_server`），
+//! sisyphus bin 薄壳（ADR-0009）：模块实现在库面（`sisyphus_server`），
 //! 这里只做启动路径：解析 CLI → 合并配置（ADR-0010）→ 初始化 tracing
 //! （ADR-0019）→ 存储底座开池+迁移（B2a-T2）→ 绑定双端口 →
 //! REST（axum）与 gRPC（tonic）并行 serve。
@@ -14,7 +14,7 @@ use sisyphus_store::SqliteStore;
 
 /// sisyphus Server
 #[derive(Parser, Debug)]
-#[command(name = "sisyphus-server", version, about)]
+#[command(name = "sisyphus", version, about)]
 struct Args {
     /// Relational backend (sqlite or postgresql).
     #[arg(long)]
@@ -213,7 +213,7 @@ async fn main() {
         grpc_addr = %grpc_addr,
         config_dir = %config.config_dir.display(),
         data_dir = %config.data_dir.display(),
-        "sisyphus-server 启动：REST + agent channel 双服务"
+        "sisyphus 启动：REST + agent channel 双服务"
     );
 
     // 并行 serve：expect 收在各自 async 块内——任一出错即 panic 带崩整个
@@ -271,10 +271,10 @@ mod tests {
 
     #[test]
     fn omitted_cli_data_dir_leaves_environment_eligible() {
-        let omitted = Args::try_parse_from(["sisyphus-server"]).expect("default arguments");
+        let omitted = Args::try_parse_from(["sisyphus"]).expect("default arguments");
         assert_eq!(omitted.data_dir, None);
-        let explicit = Args::try_parse_from(["sisyphus-server", "--data-dir", "/custom"])
-            .expect("explicit data dir");
+        let explicit =
+            Args::try_parse_from(["sisyphus", "--data-dir", "/custom"]).expect("explicit data dir");
         assert_eq!(explicit.data_dir, Some(PathBuf::from("/custom")));
     }
 
