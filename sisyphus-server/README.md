@@ -67,8 +67,6 @@ Storage 提供类型化数据库与通用对象能力；Store 拥有业务仓储
 
 ## 构建
 
-Cargo package 为 `sisyphus-server`，可执行文件为 `sisyphus`（Windows 为 `sisyphus.exe`）。
-
 ```bash
 cargo build -p sisyphus-server
 cargo test -p sisyphus-server

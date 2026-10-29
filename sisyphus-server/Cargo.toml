@@ -12,7 +12,7 @@ description = "sisyphus Server 二进制：单进程承载 web UI、REST API、�
 workspace = true
 
 [[bin]]
-name = "sisyphus"
+name = "sisyphus-server"
 path = "src/main.rs"
 
 [features]

@@ -29,7 +29,7 @@ RUN apt-get update \
 RUN useradd --system --create-home --home-dir /data --shell /usr/sbin/nologin sisyphus \
     && install -d -o sisyphus -g sisyphus -m 0700 /config /data
 
-COPY --from=builder /app/target/release/sisyphus /usr/local/bin/sisyphus
+COPY --from=builder /app/target/release/sisyphus-server /usr/local/bin/sisyphus-server
 
 USER sisyphus
 VOLUME ["/config", "/data"]
@@ -45,4 +45,4 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
 
 ENV SISYPHUS_CONFIG_DIR=/config
 ENV SISYPHUS_DATA_DIR=/data
-ENTRYPOINT ["/usr/bin/tini", "--", "sisyphus"]
+ENTRYPOINT ["/usr/bin/tini", "--", "sisyphus-server"]

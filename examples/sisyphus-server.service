@@ -30,7 +30,7 @@ Type=simple
 User=sisyphus
 Group=sisyphus
 # 二进制路径——按实际解压位置改：
-ExecStart=/usr/local/bin/sisyphus --config-dir /etc/sisyphus --data-dir /var/lib/sisyphus
+ExecStart=/usr/local/bin/sisyphus-server --config-dir /etc/sisyphus --data-dir /var/lib/sisyphus
 # 远端 Agent 经 gRPC 连接时取消注释（覆盖 loopback 默认 127.0.0.1:50051）：
 #Environment=SISYPHUS_GRPC_ADDR=0.0.0.0:50051
 Environment=SISYPHUS_LOG_LEVEL=info

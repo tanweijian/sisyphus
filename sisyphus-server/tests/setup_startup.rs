@@ -423,7 +423,7 @@ async fn start_runtime(
     drop(listener);
     let log = data_dir.join("process-test.log");
     let output = std::fs::File::create(&log).unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_sisyphus"))
+    let child = Command::new(env!("CARGO_BIN_EXE_sisyphus-server"))
         .args([
             "--rest-addr",
             &address.to_string(),
@@ -603,7 +603,7 @@ async fn saved_settings_change_real_process_behavior_after_restart_and_ignore_ol
     // test-side configuration loader.
     for flag in ["--registration-enabled", "--metrics-auth"] {
         assert!(
-            !Command::new(env!("CARGO_BIN_EXE_sisyphus"))
+            !Command::new(env!("CARGO_BIN_EXE_sisyphus-server"))
                 .args([flag, "true"])
                 .output()
                 .unwrap()
@@ -618,7 +618,7 @@ fn launch_once(data_dir: &Path) -> (String, String) {
     let address = listener.local_addr().unwrap();
     drop(listener);
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sisyphus"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sisyphus-server"))
         .arg("--config-dir")
         .arg(data_dir)
         .arg("--data-dir")

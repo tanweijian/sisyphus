@@ -5,7 +5,7 @@
 
 ## 前置
 
-- 解压 `sisyphus-server-<ver>-windows-x86_64.zip`，把 `sisyphus.exe`
+- 解压 `sisyphus-server-<ver>-windows-x86_64.zip`，把 `sisyphus-server.exe`
   放到固定目录（例 `C:\Program Files\sisyphus\`）。
 - 普通账号默认分别使用 `%LOCALAPPDATA%\sisyphus\config` 与 `%LOCALAPPDATA%\sisyphus\data`，不依赖工作目录；系统服务应显式使用独立配置目录和数据目录。配置目录保存 `config.toml` 和数据库连接参数，数据目录保存 SQLite、主密钥、身份、对象正文、备份和锁。
 - 两个目录分别支持 `--config-dir` / `SISYPHUS_CONFIG_DIR` 与 `--data-dir` / `SISYPHUS_DATA_DIR`，显式 CLI 优先；空 CLI 值报错，空白环境变量忽略。相对覆盖项以启动工作目录为基准，`LOCALAPPDATA` 须为绝对路径。路径定位或权限失败即退出，不使用工作目录兜底，不探测或迁移旧默认目录。
@@ -36,7 +36,7 @@ New-Item -ItemType Directory -Force -Path "$dataRoot\logs"
 ## 方案一：sc.exe（系统内置，原生服务）
 
 `sc.exe` 创建的是原生 Windows 服务，要求进程自身实现 Service Control 接口。
-**sisyphus v1 是普通控制台程序，未实现 SCM 接口**——直接 `sc create`
+**sisyphus-server v1 是普通控制台程序，未实现 SCM 接口**——直接 `sc create`
  起来后服务控制管理器无法正确启动它。故 Windows 上推荐方案二（NSSM）；
 `sc.exe` 仅作「已实现 SCM 接口的服务」的参考形态保留，本期不适用。
 
@@ -45,7 +45,7 @@ New-Item -ItemType Directory -Force -Path "$dataRoot\logs"
 下载 [NSSM](https://nssm.cc/)，管理员 PowerShell：
 
 ```powershell
-nssm install sisyphus-server "C:\Program Files\sisyphus\sisyphus.exe"
+nssm install sisyphus-server "C:\Program Files\sisyphus\sisyphus-server.exe"
 nssm set    sisyphus-server AppParameters "--config-dir C:\ProgramData\sisyphus\config --data-dir D:\sisyphus\data"
 nssm set    sisyphus-server AppDirectory "C:\Program Files\sisyphus"
 # 远端 Agent 经 gRPC 连接时放开 loopback（覆盖默认 127.0.0.1:50051）：
@@ -76,7 +76,7 @@ nssm remove  sisyphus-server confirm   # 卸载
 
 ## 升级顺序（ADR-0010）
 
-Server 先升、Agent 后升。升级 = 替换 `sisyphus.exe` 后重启服务
+Server 先升、Agent 后升。升级 = 替换 `sisyphus-server.exe` 后重启服务
 （`nssm restart sisyphus-server`）；启动自动跑前向迁移并迁移前自动备份
 db（`<data-dir>\backups\`）。不支持降级。N-1 兼容窗口：1.x Server 支持上一
 个 minor 的 Agent。
